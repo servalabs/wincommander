@@ -2728,6 +2728,67 @@ function Get-WinCommanderCalculatorShortcutFiles {
     }
 }
 
+# The calculator window runs under this AUMID; giving the cover the same one
+# makes the taskbar group and pin the cover, not the WinCommander executable.
+$WinCommanderCalculatorAppId = 'Calculator'
+
+function Initialize-WinCommanderLinkAppId {
+    if ('WinCommanderLinkAppId' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WinCommanderLinkAppId {
+    [StructLayout(LayoutKind.Sequential)] struct PropertyKey { public Guid Format; public uint Id; }
+    [StructLayout(LayoutKind.Explicit, Size = 24)] struct PropVariant { [FieldOffset(0)] public ushort Type; [FieldOffset(8)] public IntPtr Pointer; }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        void GetCount(out uint count);
+        void GetAt(uint index, out PropertyKey key);
+        void GetValue(ref PropertyKey key, out PropVariant value);
+        void SetValue(ref PropertyKey key, ref PropVariant value);
+        void Commit();
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHGetPropertyStoreFromParsingName(string path, IntPtr bindContext, int flags, ref Guid iid, out IPropertyStore store);
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant value);
+    static readonly Guid StoreId = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+    static PropertyKey AppIdKey() { return new PropertyKey { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 }; }
+    static IPropertyStore Open(string path, int flags) {
+        Guid iid = StoreId; IPropertyStore store;
+        SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, flags, ref iid, out store);
+        return store;
+    }
+    public static string Get(string path) {
+        IPropertyStore store = Open(path, 0);
+        try {
+            PropertyKey key = AppIdKey(); PropVariant value;
+            store.GetValue(ref key, out value);
+            try { return value.Type == 31 ? Marshal.PtrToStringUni(value.Pointer) : null; } finally { PropVariantClear(ref value); }
+        } finally { Marshal.ReleaseComObject(store); }
+    }
+    public static void Set(string path, string appId) {
+        IPropertyStore store = Open(path, 2);
+        try {
+            PropertyKey key = AppIdKey();
+            PropVariant value = new PropVariant { Type = 31, Pointer = Marshal.StringToCoTaskMemUni(appId) };
+            try { store.SetValue(ref key, ref value); store.Commit(); } finally { Marshal.FreeCoTaskMem(value.Pointer); }
+        } finally { Marshal.ReleaseComObject(store); }
+    }
+}
+'@
+}
+
+function Get-WinCommanderLinkAppId {
+    param([string]$Path)
+    try { Initialize-WinCommanderLinkAppId; return [WinCommanderLinkAppId]::Get($Path) } catch { return $null }
+}
+
+function Set-WinCommanderLinkAppId {
+    param([string]$Path, [string]$AppId)
+    Initialize-WinCommanderLinkAppId
+    [WinCommanderLinkAppId]::Set($Path, $AppId)
+}
+
 function Write-WinCommanderCalculatorShortcutState {
     param([string]$Path, $State)
     $temporary = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -2895,13 +2956,15 @@ function Set-WinCommanderCalculatorShortcuts {
                     $canMigrate = $exists -and $generated.ContainsKey($path) -and
                         $generated[$path] -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -and
                         $ownedTargets -contains $wsh.CreateShortcut($path).TargetPath
-                    if (-not $exists -or ($canMigrate -and $wsh.CreateShortcut($path).TargetPath -ine $launchExe)) {
+                    if (-not $exists -or ($canMigrate -and ($wsh.CreateShortcut($path).TargetPath -ine $launchExe -or (Get-WinCommanderLinkAppId $path) -cne $WinCommanderCalculatorAppId))) {
                         $link = $wsh.CreateShortcut($path)
                         $link.TargetPath = $launchExe
                         $link.WorkingDirectory = Split-Path -Parent $launchExe
                         $link.IconLocation = if ($launchExe -ine $exe) { "$launchExe,0" } else { "$env:SystemRoot\System32\calc.exe,0" }
                         $link.Description = [IO.Path]::GetFileNameWithoutExtension($path)
                         $link.Save()
+                        try { Set-WinCommanderLinkAppId $path $WinCommanderCalculatorAppId }
+                        catch { $warnings += "Calculator shortcut identity: $($_.Exception.Message)" }
                         $generated[$path] = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
                         $itemsChanged++
                     }
