@@ -43,7 +43,14 @@ const nsis = nsisCandidates.find((candidate) => existsSync(candidate));
 // inside a user-level harness. Only the Windows shell lookups are replaced:
 // shortcuts go to a temporary folder and the markers to a scratch HKCU key.
 // The produced setup is never started and no real shortcut or service is touched.
-function runScenario(options: { args: string[]; markers?: boolean; shortcuts?: Array<"start" | "desktop">; parked?: Array<"start" | "desktop"> }) {
+const concealmentFiles = {
+  hide: ["ProgramData", "WinCommander", "session_state.dat"],
+  calculator: ["AppData", "WinCommander", "calc_shortcut_state.json"],
+  legacyCalculator: ["ProgramData", "WinCommander", "calc_shortcut_state.json"],
+  sharedClaim: ["ProgramData", "WinCommanderSharedShortcuts", "state.json"],
+} as const;
+
+function runScenario(options: { args: string[]; markers?: boolean; shortcuts?: Array<"start" | "desktop">; parked?: Array<"start" | "desktop">; concealed?: Array<keyof typeof concealmentFiles> }) {
   const fixture = mkdtempSync(join(tmpdir(), "wc-installer-shortcuts-"));
   const key = `Software\\WinCommanderInstallerShortcutTest-${randomUUID()}`;
   const reg = (...args: string[]) => spawnSync("reg.exe", args, { encoding: "utf8", windowsHide: true });
@@ -53,7 +60,7 @@ function runScenario(options: { args: string[]; markers?: boolean; shortcuts?: A
     const functions = installer.slice(installer.indexOf("Function ShouldRestoreShortcut"));
     expect(functions).toContain("Function CreateOrUpdateDesktopShortcut");
     const tail = installer.slice(installer.indexOf("  ; Create start menu shortcut\n"), installer.indexOf("  !ifmacrodef NSIS_HOOK_POSTINSTALL"));
-    const shell = (text: string) => text.replaceAll("$SMPROGRAMS", "$INSTDIR\\sm").replaceAll("$DESKTOP", "$INSTDIR\\desk");
+    const shell = (text: string) => text.replaceAll("$SMPROGRAMS", "$INSTDIR\\sm").replaceAll("$DESKTOP", "$INSTDIR\\desk").replaceAll("$APPDATA", "$INSTDIR\\AppData");
     const source = `Unicode true
 Name "Shortcut fixture"
 OutFile "${join(fixture, "fixture.exe")}"
@@ -67,12 +74,14 @@ InstallDir "${fixture}"
 !define MAINBINARYNAME "wincommander-free"
 !define STARTMENUFOLDER "ServaLabs\\WinCommander"
 !define BUNDLEID "fixture"
+!define INSTALLMODE "currentUser"
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
 Var AppStartMenuFolder
+Var WCShortcutsConcealed
 !macro WC_LOAD_PROGRAMDATA_OR_ABORT stage
   StrCpy $R5 "$INSTDIR\\ProgramData"
 !macroend
@@ -124,6 +133,7 @@ SectionEnd
     };
     for (const name of options.shortcuts ?? []) place(name === "start" ? start : desktop);
     for (const name of options.parked ?? []) place(join(fixture, "ProgramData", "WinCommanderSharedShortcuts", `${name}.lnk`));
+    for (const name of options.concealed ?? []) place(join(fixture, ...concealmentFiles[name]));
     if (options.markers) {
       for (const name of ["StartMenuShortcutOffered", "DesktopShortcutOffered"]) reg("add", `HKCU\\${key}`, "/v", name, "/t", "REG_DWORD", "/d", "1", "/f");
     }
@@ -174,6 +184,22 @@ test.skipIf(harness)("/UPDATE leaves a shortcut the user removed after setup off
 
 test.skipIf(harness)("/UPDATE does not resurrect a shortcut that hide mode parked", () => {
   const result = runScenario({ args: ["/UPDATE", "/OLD"], parked: ["start", "desktop"] });
+  expect(result.start).toBeNull();
+  expect(result.desktop).toBeNull();
+});
+
+for (const mode of Object.keys(concealmentFiles) as Array<keyof typeof concealmentFiles>) {
+  test.skipIf(harness)(`/UPDATE creates no WinCommander shortcut while ${mode} conceals it, and defers the restore`, () => {
+    const result = runScenario({ args: ["/UPDATE", "/OLD"], concealed: [mode] });
+    expect(result.start).toBeNull();
+    expect(result.desktop).toBeNull();
+    // Unset markers let the first update after the mode ends restore each shortcut once.
+    expect(result.startOffered || result.desktopOffered).toBe(false);
+  });
+}
+
+test.skipIf(harness)("/UPDATE in Calculator mode keeps the existing cover and adds nothing beside it", () => {
+  const result = runScenario({ args: ["/UPDATE", "/OLD"], markers: true, concealed: ["calculator", "sharedClaim"] });
   expect(result.start).toBeNull();
   expect(result.desktop).toBeNull();
 });

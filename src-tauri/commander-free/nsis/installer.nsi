@@ -4,6 +4,7 @@
 ; WinCommander change: keep existing NSIS installations in place on setup/reinstall.
 ; WinCommander change: /UPDATE restores a missing shortcut that this installation never
 ; offered before (see ShouldRestoreShortcut), instead of never creating one.
+; WinCommander change: /UPDATE never restores a shortcut while hide/Calculator mode is on.
 ; Tauri 2.12 utilities require Restart Manager and an absolute installed image path.
 Unicode true
 ManifestDPIAware true
@@ -83,6 +84,7 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var WCShortcutsConcealed
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -755,8 +757,10 @@ Section Install
 
   ; Written after the shortcut calls above, which read it. A later /UPDATE
   ; then treats a missing shortcut as the user's choice.
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "StartMenuShortcutOffered" 1
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "DesktopShortcutOffered" 1
+  ${If} $WCShortcutsConcealed <> 1
+    WriteRegDWORD SHCTX "${UNINSTKEY}" "StartMenuShortcutOffered" 1
+    WriteRegDWORD SHCTX "${UNINSTKEY}" "DesktopShortcutOffered" 1
+  ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
@@ -954,9 +958,28 @@ Function ShouldRestoreShortcut
     Return
   ${EndIf}
   !insertmacro WC_LOAD_PROGRAMDATA_OR_ABORT "shortcut-restore"
-  ${IfNot} ${FileExists} "$R5\WinCommanderSharedShortcuts\$R2"
+  ${If} ${FileExists} "$R5\WinCommanderSharedShortcuts\$R2"
+    Return
+  ${EndIf}
+  ; Hide, Calculator or Stealth mode may conceal a shortcut that was never
+  ; parked; the marker stays unset so the first update after them restores it.
+  ${If} ${FileExists} "$R5\WinCommander\session_state.dat"
+  ${OrIf} ${FileExists} "$R5\WinCommander\calc_shortcut_state.json"
+  ${OrIf} ${FileExists} "$R5\WinCommanderSharedShortcuts\state.json"
+    StrCpy $WCShortcutsConcealed 1
+    Return
+  ${EndIf}
+  !if "${INSTALLMODE}" == "perMachine"
+    SetShellVarContext current
+  !endif
+  ${If} ${FileExists} "$APPDATA\WinCommander\calc_shortcut_state.json"
+    StrCpy $WCShortcutsConcealed 1
+  ${Else}
     StrCpy $R3 1
   ${EndIf}
+  !if "${INSTALLMODE}" == "perMachine"
+    SetShellVarContext all
+  !endif
 FunctionEnd
 
 Function CreateOrUpdateStartMenuShortcut
