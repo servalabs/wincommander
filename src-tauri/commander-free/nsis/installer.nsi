@@ -434,9 +434,17 @@ Var AppStartMenuFolder
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW HideRunCheckboxOnUpdate
 !insertmacro MUI_PAGE_FINISH
 
+Function HideRunCheckboxOnUpdate
+  ; An update relaunches by itself; the checkbox would offer a second copy.
+  ${IfThen} $UpdateMode = 1 ${|} ShowWindow $mui.FinishPage.Run ${SW_HIDE} ${|}
+FunctionEnd
+
 Function RunMainBinary
+  ; An update relaunches from .onInstSuccess; launching here too would start a second copy.
+  ${IfThen} $UpdateMode = 1 ${|} Return ${|}
   !ifdef WC_EXPERIMENTAL_SEARCH_FENCE
     !insertmacro WC_RELEASE_SEARCH_BEFORE_LAUNCH
   !endif
@@ -769,6 +777,15 @@ Section Install
 SectionEnd
 
 Function .onInstSuccess
+  ; Every update relaunches once. The old process's /ARGS are dropped: its --elevated-relaunch
+  ; made the de-elevated copy exit at once, and a forwarded file verb would run again.
+  ${If} $UpdateMode = 1
+    !ifdef WC_EXPERIMENTAL_SEARCH_FENCE
+      !insertmacro WC_RELEASE_SEARCH_BEFORE_LAUNCH
+    !endif
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--after-update"
+    Return
+  ${EndIf}
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
