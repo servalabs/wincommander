@@ -323,6 +323,16 @@ function Remove-WCWlanEntry {
     Initialize-WCWlanNative
     [WcCleanup.Wlan]::Delete($InterfaceId, $Name)
 }
+function Test-WCWlanNotInstalled {
+    # Only a PC without the WLAN service AND without stored profile files is
+    # verifiably free of Wi-Fi profiles; a missing adapter alone is not proof,
+    # because profiles of a removed adapter remain on disk.
+    if (Get-Service -Name 'WlanSvc' -ErrorAction SilentlyContinue) { return $false }
+    $store = Join-Path $env:ProgramData 'Microsoft\Wlansvc\Profiles'
+    try { return -not @(Get-ChildItem -LiteralPath $store -Recurse -File -Force -ErrorAction Stop).Count }
+    catch [System.Management.Automation.ItemNotFoundException] { return $true }
+    catch { return $false }
+}
 function Assert-WCWlanSnapshot {
     param($Snapshot)
     if ($null -eq $Snapshot -or [int]$Snapshot.InterfaceCount -le 0 -or $null -eq $Snapshot.Interfaces -or $null -eq $Snapshot.Profiles -or
@@ -342,6 +352,9 @@ function Assert-WCWlanSnapshot {
 function Invoke-WCWlanClear {
     param([string]$Name = '')
     $removed = 0; $failed = 0; $targets = @(); $coverageIncomplete = $false
+    if ($Name -eq '' -and (Test-WCWlanNotInstalled)) {
+        return @{ ok = $true; status = 'complete'; targeted = 0; removed = 0; failed = 0; coverageIncomplete = $false; stdout = 'ok: removed=0 failed=0; Wi-Fi is not installed' }
+    }
     try {
         $initial = Get-WCWlanSnapshot
         Assert-WCWlanSnapshot $initial

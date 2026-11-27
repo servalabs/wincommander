@@ -12,9 +12,10 @@ function Reset-Fixture {
         [pscustomobject]@{ InterfaceId=$adapterA; Name='Private'; Flags=2 },
         [pscustomobject]@{ InterfaceId=$adapterB; Name='Policy'; Flags=1 }
     )
-    $script:removed = @(); $script:reads=0; $script:failReadAt=0
+    $script:removed = @(); $script:reads=0; $script:failReadAt=0; $script:wlanNotInstalled=$false
     $script:failDelete=$false; $script:removeAdapterAfterDelete=$false; $script:addAfterDelete=$false
 }
+function Test-WCWlanNotInstalled { $script:wlanNotInstalled }
 function Get-WCWlanSnapshot {
     $script:reads++
     if ($script:reads -eq $script:failReadAt) { throw 'Synthetic enumeration failure' }
@@ -129,6 +130,16 @@ Reset-Fixture
 $script:adapters=@(); $script:profiles=@()
 $scan = Get-WlanProfiles
 Check ($scan.error -eq $true -and $null -eq $scan.profiles) 'Unavailable adapter was reported as an empty scan.'
+
+# Windows without the WLAN service or any stored profile (e.g. Server without
+# the wireless feature) has nothing to review or remove: not an error.
+Reset-Fixture
+$script:wlanNotInstalled=$true; $script:adapters=@(); $script:profiles=@()
+$scan = Get-WlanProfiles
+Check ($scan.status -eq 'not_applicable' -and $scan.noHardware -and $scan.total -eq 0 -and -not $scan.error) 'A PC without Wi-Fi was reported as a failed scan.'
+Check ($script:reads -eq 0) 'The not-installed check must not depend on the WLAN API.'
+$result = Invoke-WCWlanClear
+Check ($result.ok -and $result.removed -eq 0 -and $result.failed -eq 0) 'Clearing Wi-Fi on a PC without Wi-Fi was reported as a failure.'
 
 function Assert-AutoEraseAdmin {}
 function Initialize-SystemMaintenanceTaskFolder {}

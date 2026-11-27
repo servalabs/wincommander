@@ -127,6 +127,10 @@ const FLEET_LAB_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 // The service bounds its broker at 120 seconds; leave time for cleanup and
 // return an unknown outcome rather than waiting forever or replaying a mount.
 const VAULT_MUTATION_TIMEOUT: Duration = Duration::from_secs(180);
+/// The browser clear overwrites every cache and storage file before deleting it;
+/// a profile with a large cache took longer than the standard 120 s and kept
+/// running after the UI had already reported an unknown outcome.
+const BROWSER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 fn is_vault_mount_mutation(feature_id: &str) -> bool {
     [
@@ -164,6 +168,7 @@ fn request_timeout_for(feature_id: &str, args: &serde_json::Value) -> Option<Dur
             ),
         ),
         "scrub_metadata_paths" => Some(METADATA_SCRUB_REQUEST_TIMEOUT),
+        "Clear-BrowserFootprints" => Some(BROWSER_CLEANUP_TIMEOUT),
         "fleet_lab_join" => Some(FLEET_LAB_JOIN_TIMEOUT),
         _ => Some(SESSION_REQUEST_TIMEOUT),
     }
@@ -2569,6 +2574,14 @@ mod tests {
                 "{feature_id} must not receive the mount or creation timeout"
             );
         }
+    }
+
+    #[test]
+    fn browser_cleanup_outlasts_the_standard_timeout() {
+        assert_eq!(
+            request_timeout_for("Clear-BrowserFootprints", &serde_json::Value::Null),
+            Some(Duration::from_secs(15 * 60))
+        );
     }
 
 

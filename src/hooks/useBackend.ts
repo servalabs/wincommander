@@ -1952,7 +1952,6 @@ export function useBackend(retainCleanupScanErrors = false) {
     clearCredentialManager: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("CredentialManager"), { AllowDefaultExcluded: allowDefaultExcluded }),
     clearNetworkWizardHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("NetworkWizardHistory")),
     clearWERHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("WERHistory")),
-    clearInactiveUserProtectionMetadata: () => execute<{ ok: boolean; stdout: string }>(clearCommand("InactiveUserProtectionMetadata")),
     clearStickyNotes: () => execute<{ ok: boolean; stdout: string }>(clearCommand("StickyNotes")),
     clearOneDriveMetadata: () => execute<{ ok: boolean; stdout: string }>(clearCommand("OneDriveMetadata")),
     clearSpotlightCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("SpotlightCache")),
