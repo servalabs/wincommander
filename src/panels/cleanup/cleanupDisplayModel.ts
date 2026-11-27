@@ -259,7 +259,7 @@ export function summarizeCleanupResult(input: { id: string; count: number; items
     return { ...base, state: "empty", message: "Not applicable: no cellular adapter", nextStep: "This PC has no mobile broadband adapter, so there is no cellular connection history to review." };
   }
   if (input.id === "wlanProfiles" && raw.noHardware === true && raw.status === "not_applicable" && input.count === 0 && Array.isArray(raw.profiles) && raw.profiles.length === 0) {
-    return { ...base, state: "empty", message: "Not applicable: no Wi-Fi", nextStep: "Windows reports no Wi-Fi service or adapter on this PC, so there are no saved Wi-Fi networks to review." };
+    return { ...base, state: "empty", message: "Not applicable: Wi-Fi not in use", nextStep: "The Windows WLAN service is not running and no saved Wi-Fi networks exist on this PC, so there is nothing to review." };
   }
   if (groupedKey && (!accountActivity || Array.isArray(groupedValue))) {
     // Only compare counts that the producer defines in the same units.

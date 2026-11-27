@@ -644,7 +644,12 @@ function Get-DnsCacheEntries {
         foreach ($c in $cache) {
             $name = ([string]$c.Entry).Trim()
             if ($FleetFiltered -and (& $isBlockedDomain $name)) { continue }
-            if (-not $FleetFiltered -and $hostsNames.ContainsKey($name.ToLowerInvariant().TrimEnd('.'))) { continue }
+            if (-not $FleetFiltered) {
+                if ($hostsNames.ContainsKey($name.ToLowerInvariant().TrimEnd('.'))) { continue }
+                # Windows also derives a reverse (PTR) record for every hosts-file line.
+                $ptrTarget = ([string]$c.Data).Trim().ToLowerInvariant().TrimEnd('.')
+                if ([int]$c.Type -eq 12 -and $ptrTarget -and $hostsNames.ContainsKey($ptrTarget)) { continue }
+            }
 
             # Retain the historic Fleet scope; local cleanup displays every DNS record.
             if ($FleetFiltered -and ($name.EndsWith(".in-addr.arpa", [System.StringComparison]::InvariantCultureIgnoreCase) -or
@@ -2307,7 +2312,7 @@ function Get-WlanProfiles {
     )
     try {
         if (Test-WCWlanNotInstalled) {
-            return @{ profiles = @(); additionalProfiles = @(); total = 0; adapterCount = 0; noHardware = $true; status = 'not_applicable'; partial = $false; message = 'Windows reports no WLAN service and no saved Wi-Fi profiles.' }
+            return @{ profiles = @(); additionalProfiles = @(); total = 0; adapterCount = 0; noHardware = $true; status = 'not_applicable'; partial = $false; message = 'The WLAN service is not running and no saved Wi-Fi profiles exist.' }
         }
         $snapshot = Get-WCWlanSnapshot
         Assert-WCWlanSnapshot $snapshot

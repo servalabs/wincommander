@@ -11,11 +11,20 @@ function Get-DnsClientCache {
     param($ErrorAction)
     if ($script:denyDns) { throw 'DNS provider unavailable' }
     foreach ($name in @('ordinary.fixture.invalid', 'sub.blocked.fixture.invalid', '1.0.0.127.in-addr.arpa', '0.0.0.0', '.')) {
-        [pscustomobject]@{ Entry=$name; Data=$(if ($null -ne $script:dnsValue) { $script:dnsValue } else { 'fixture' }); RecordType=1; Status=0; TimeToLive=30; Section=1; DataLength=4; TimeStamp=0 }
+        [pscustomobject]@{ Entry=$name; Data=$(if ($null -ne $script:dnsValue) { $script:dnsValue } else { 'fixture' }); RecordType=1; Type=1; Status=0; TimeToLive=30; Section=1; DataLength=4; TimeStamp=0 }
+    }
+    if ($script:hostsPreload) {
+        # Windows preloads each hosts line as a forward record and a derived reverse (PTR) record.
+        [pscustomobject]@{ Entry='blocked.fixture.invalid'; Data='0.0.0.0'; RecordType=1; Type=1; Status=0; TimeToLive=86400; Section=1; DataLength=4; TimeStamp=0 }
+        [pscustomobject]@{ Entry='0.0.0.0.in-addr.arpa'; Data='blocked.fixture.invalid'; RecordType=12; Type=12; Status=0; TimeToLive=86400; Section=1; DataLength=8; TimeStamp=0 }
     }
 }
 $local = Get-DnsCacheEntries
 if ($local.error -or @($local.entries).Count -ne 5) { throw 'Local DNS details did not retain every returned entry.' }
+$script:hostsPreload = $true
+$local = Get-DnsCacheEntries
+if ($local.error -or @($local.entries).Count -ne 5 -or @($local.entries | Where-Object { $_.name -eq 'blocked.fixture.invalid' -or $_.data -eq 'blocked.fixture.invalid' }).Count) { throw 'Hosts-file records that Windows reloads after every flush must not count as lookup history.' }
+$script:hostsPreload = $false
 $fleet = Get-DnsCacheEntries -FleetFiltered
 if ($fleet.error -or @($fleet.entries).Count -ne 1 -or $fleet.entries[0].name -ne 'ordinary.fixture.invalid') { throw 'Fleet DNS filtering changed.' }
 $script:denyDns = $true

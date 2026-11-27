@@ -15,11 +15,12 @@ lists only a selection of those changes.
   only App Launch Cache, and a clear that deliberately left protected or in-use
   items in place shows why instead of "Failed". Scan fixes: Adobe Recent Files
   counts Reader's per-document `cRecentFiles\cN` entries (it always showed 0);
-  DNS Cache no longer counts hosts-file names, which Windows reloads straight
-  after a flush (the card could never reach 0); Geolocation counts per-app
-  usage times instead of the location permission settings; Embedded Browser
-  Cache never lists or clears WinCommander's own WebView profile; Wi-Fi shows
-  "Not applicable" when Windows has no WLAN service and no saved profiles. The
+  DNS Cache no longer counts hosts-file names or the reverse records Windows
+  derives from them, which it reloads straight after a flush (the card could
+  never reach 0); Geolocation counts per-app usage times instead of the
+  location permission settings; Embedded Browser Cache never lists or clears
+  WinCommander's own WebView profile; Wi-Fi shows "Not applicable" when the
+  WLAN service is not running and no saved profiles exist. The
   browser clear may run up to 15 minutes before the app reports an unknown
   outcome (was 120 seconds). Inactive User Protection Metadata is scan-only,
   matching the backend, which refuses that removal.

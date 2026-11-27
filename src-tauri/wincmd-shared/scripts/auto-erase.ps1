@@ -324,10 +324,12 @@ function Remove-WCWlanEntry {
     [WcCleanup.Wlan]::Delete($InterfaceId, $Name)
 }
 function Test-WCWlanNotInstalled {
-    # Only a PC without the WLAN service AND without stored profile files is
-    # verifiably free of Wi-Fi profiles; a missing adapter alone is not proof,
-    # because profiles of a removed adapter remain on disk.
-    if (Get-Service -Name 'WlanSvc' -ErrorAction SilentlyContinue) { return $false }
+    # Only a PC whose WLAN service is absent or not running AND that has no
+    # stored profile files is verifiably free of Wi-Fi profiles; a missing
+    # adapter alone is not proof, because profiles of a removed adapter remain
+    # on disk.
+    $service = Get-Service -Name 'WlanSvc' -ErrorAction SilentlyContinue
+    if ($service -and $service.Status -eq 'Running') { return $false }
     $store = Join-Path $env:ProgramData 'Microsoft\Wlansvc\Profiles'
     try { return -not @(Get-ChildItem -LiteralPath $store -Recurse -File -Force -ErrorAction Stop).Count }
     catch [System.Management.Automation.ItemNotFoundException] { return $true }
