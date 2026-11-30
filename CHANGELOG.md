@@ -24,6 +24,22 @@ lists only a selection of those changes.
   browser clear may run up to 15 minutes before the app reports an unknown
   outcome (was 120 seconds). Inactive User Protection Metadata is scan-only,
   matching the backend, which refuses that removal.
+- System Cleanup scheduled tasks (single-card and Auto-set), found by running
+  real schedules through Task Scheduler on a Windows Server 2025 VM:
+  - Files another process or the kernel holds open are scheduled for deletion
+    at restart (the restart request passed "" instead of NULL and was refused).
+    A live kernel trace log that even that refuses is reported as limited
+    coverage, not a failure.
+  - Recycle Bin no longer reports failure on an empty bin.
+  - Event Logs treats read-only channels (e.g. LiveId) as limited coverage.
+  - SSH State no longer fails when the Windows SSH agent is stopped.
+  - Remote Access Logs clears the same sources as its scan (AnyDesk
+    `connection_trace*.txt`, machine-wide TeamViewer).
+  - Geolocation clears per-app usage times in each signed-in user's hive and
+    keeps location permissions.
+  - Embedded Browser Cache no longer aborts at Windows' legacy junctions
+    (it never cleared anything before), never touches WinCommander's own
+    WebView profile, and removes an in-use profile at restart as a whole.
 
 - Share Safely (Scrub Meta): the results keep the two-column grid of file
   cards, but each card's "Will remove from this file" section is now one

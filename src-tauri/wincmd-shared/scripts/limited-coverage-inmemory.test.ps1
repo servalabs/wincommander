@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 # Execute only the first statement from each real payload. The remaining
 # cleanup commands are never executed by this in-memory test.
-foreach ($category in @('walFiles', 'embeddedWebCache', 'recallDb', 'communicationCaches', 'editorHistory', 'remoteAccessLogs', 'gameLauncherLogs', 'vpnPhonebooks', 'geolocationCache')) {
+foreach ($category in @('walFiles', 'embeddedWebCache', 'recallDb', 'communicationCaches', 'editorHistory', 'remoteAccessLogs', 'gameLauncherLogs', 'vpnPhonebooks')) {
     $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseInput($script:AutoEraseScripts[$category], [ref]$null, [ref]$errors)
     if ($errors.Count -or $ast.EndBlock.Statements.Count -eq 0) { throw "Invalid scheduled payload: $category" }

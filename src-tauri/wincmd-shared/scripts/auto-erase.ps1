@@ -47,7 +47,23 @@ $script:AutoEraseCoverageIncomplete = $false
 # needs admin (writes HKLM PendingFileRenameOperations) and degrades to a
 # counted failure when unelevated.
 if (-not ([System.Management.Automation.PSTypeName]'WcAutoErase.Native').Type) {
-    try { Add-Type -Namespace WcAutoErase -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileEx(string a, string b, int dwFlags);' } catch {}
+    # PowerShell converts $null to "" for string arguments, and MoveFileEx treats
+    # "" as a rename target; ScheduleDelete passes the NULL that requests deletion.
+    try { Add-Type -Namespace WcAutoErase -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileEx(string a, string b, int dwFlags); public static bool ScheduleDelete(string path) { return MoveFileEx(path, null, 4); }' } catch {}
+}
+function Test-AutoEraseFileHeld($Exception) {
+    # Sharing (32) / lock (33) violations, or access denied on a file the kernel
+    # holds open (e.g. an active trace log): Windows can delete it at restart.
+    $e = $Exception
+    while ($e) {
+        if ($e -is [System.IO.IOException] -and (($e.HResult -band 0xFFFF) -in 32, 33)) { return $true }
+        if ($e -is [System.UnauthorizedAccessException]) { return $true }
+        $e = $e.InnerException
+    }
+    return $false
+}
+function Request-AutoEraseRestartDelete([string]$Path) {
+    try { return [bool](('WcAutoErase.Native' -as [type]) -and [WcAutoErase.Native]::ScheduleDelete($Path)) } catch { return $false }
 }
 function Assert-AutoEraseAncestors {
     param([string]$Path)
@@ -63,6 +79,13 @@ function Assert-AutoEraseAncestors {
 function Erase-OneFile($p) {
     try { $f = Get-Item -LiteralPath $p -Force -ErrorAction Stop }
     catch [System.Management.Automation.ItemNotFoundException] { $Error.RemoveAt(0); return $false }
+    catch [System.UnauthorizedAccessException] {
+        # The kernel denies even metadata reads on some live files (e.g. an
+        # active trace log): delete at restart, or leave it as a coverage limit.
+        if ($Error.Count -gt 0) { $Error.RemoveAt(0) }
+        if (Request-AutoEraseRestartDelete $p) { $script:AutoEraseDeferred++ } else { $script:AutoEraseCoverageIncomplete = $true }
+        return $false
+    }
     catch { $script:AutoEraseFailed++; return $false }
     if (-not $f -or $f.PSIsContainer) { return $false }
     if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { $script:AutoEraseFailed++; return $false }
@@ -87,7 +110,19 @@ function Erase-OneFile($p) {
             # reach the disk before the GUID-rename + delete; a bare .Flush()
             # only empties the .NET buffer to the OS cache.
             $s.Flush($true)
-        } catch { $script:AutoEraseFailed++; return $false } finally {
+        } catch {
+            # A file another process (or the kernel) holds open cannot be
+            # overwritten now; Windows deletes it at restart instead. The handled
+            # error must not be counted again by the wrapper's $Error check.
+            $held = Test-AutoEraseFileHeld $_.Exception
+            $kernelHeld = $null -ne ($_.Exception, $_.Exception.InnerException | Where-Object { $_ -is [System.UnauthorizedAccessException] })
+            if ($Error.Count -gt 0) { $Error.RemoveAt(0) }
+            if ($held -and (Request-AutoEraseRestartDelete $p)) { $script:AutoEraseDeferred++ }
+            # A live kernel trace log refuses even a restart delete while its session runs.
+            elseif ($kernelHeld) { $script:AutoEraseCoverageIncomplete = $true }
+            else { $script:AutoEraseFailed++ }
+            return $false
+        } finally {
             if ($s) { try { $s.Close(); $s.Dispose() } catch {} }
             try { $rng.Dispose() } catch {}
         }
@@ -107,11 +142,7 @@ function Erase-OneFile($p) {
     catch { $script:AutoEraseFailed++; return $false }
     # Still on disk — a running process holds a handle. Fall back to a
     # delete-on-next-reboot so the trace is not left behind indefinitely.
-    try {
-        if (('WcAutoErase.Native' -as [type]) -and [WcAutoErase.Native]::MoveFileEx($target, $null, 4)) {
-            $script:AutoEraseDeferred++; return $false
-        }
-    } catch {}
+    if (Request-AutoEraseRestartDelete $target) { $script:AutoEraseDeferred++; return $false }
     $script:AutoEraseFailed++
     return $false
 }
@@ -1274,8 +1305,13 @@ if (@(`$credentials | Where-Object { `$_ -match '(?i)target=TERMSRV/' }).Count) 
 try { `$logs = @(Get-WinEvent -ListLog * -Force -ErrorAction Stop) }
 catch { `$script:AutoEraseFailed++; `$logs = @() }
 `$logs | Where-Object { `$_.RecordCount -gt 0 } | ForEach-Object {
-    try { [System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog(`$_.LogName) }
-    catch { `$script:AutoEraseFailed++ }
+    try { [System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog(`$_.LogName); `$script:AutoEraseRemoved++ }
+    catch {
+        # Some channels (e.g. LiveId) are read-only to every account, SYSTEM
+        # included: a coverage limit, not a failed clear.
+        `$denied = `$_.Exception -is [System.UnauthorizedAccessException] -or `$_.Exception.InnerException -is [System.UnauthorizedAccessException]
+        if (`$denied) { if (`$Error.Count -gt 0) { `$Error.RemoveAt(0) }; `$script:AutoEraseCoverageIncomplete = `$true } else { `$script:AutoEraseFailed++ }
+    }
 }
 "@
     'recentFiles'       = @"
@@ -1511,8 +1547,9 @@ foreach ($drive in $drives) {
 foreach (`$drv in `$drives) {
     `$binRoot = Join-Path `$drv.RootDirectory.FullName '`$Recycle.Bin'
     if (Test-Path -LiteralPath `$binRoot) {
-        Get-ChildItem -LiteralPath `$binRoot -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            Get-ChildItem -LiteralPath `$_.FullName -Force -ErrorAction SilentlyContinue |
+        # Other accounts' bins are not readable here and are out of this run's scope.
+        Get-ChildItem -LiteralPath `$binRoot -Directory -Force -ErrorAction Ignore | ForEach-Object {
+            Get-ChildItem -LiteralPath `$_.FullName -Force -ErrorAction Ignore |
                 Where-Object { `$_.Name -like '`$I*' -or `$_.Name -like '`$R*' } |
                 ForEach-Object {
                     if (`$_.PSIsContainer) { Erase-Dir `$_.FullName } else { Erase-OneFile `$_.FullName | Out-Null }
@@ -1522,7 +1559,9 @@ foreach (`$drv in `$drives) {
     # Refresh the shell's Recycle Bin state only after recoverable content and
     # metadata have been overwritten. Calling this first would unlink the files
     # before Erase-OneFile could reach them.
-    try { Clear-RecycleBin -DriveLetter `$drv.Name.TrimEnd('\').TrimEnd(':') -Force -ErrorAction SilentlyContinue } catch {}
+    # Ignore (not SilentlyContinue): an already-empty bin reports an error that
+    # would otherwise mark the whole scheduled run as failed.
+    try { Clear-RecycleBin -DriveLetter `$drv.Name.TrimEnd('\').TrimEnd(':') -Force -ErrorAction Ignore } catch { if (`$Error.Count -gt 0) { `$Error.RemoveAt(0) } }
 }
 "@
 
@@ -1729,7 +1768,34 @@ foreach (`$pattern in `$officePatterns) {
 "@
     'embeddedWebCache'   = @"
 `$script:AutoEraseCoverageIncomplete = `$true
-Get-AutoEraseDirectories -Path "`$env:LOCALAPPDATA" -Recurse -Filter 'EBWebView' -Depth 4 | ForEach-Object { Erase-Dir `$_.FullName }
+# Find WebView profiles to depth 4 without following links: %LOCALAPPDATA%
+# holds Windows' legacy junctions (e.g. 'Application Data'), which must be
+# skipped rather than abort the run. WinCommander's own profile holds this
+# app's interface state and is never cleared.
+`$pending = [Collections.Generic.Queue[object]]::new()
+`$pending.Enqueue(@{ path = `$env:LOCALAPPDATA; depth = 0 })
+while (`$pending.Count) {
+    `$current = `$pending.Dequeue()
+    foreach (`$directory in @(Get-ChildItem -LiteralPath `$current.path -Directory -Force -ErrorAction Ignore)) {
+        if (`$directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if (`$directory.Name -eq 'EBWebView') {
+            if ((Split-Path `$current.path -Leaf) -like 'com.servalabs.*') { continue }
+            # A running WebView host would break if its profile were deleted
+            # piecemeal, so an in-use profile is removed at restart as a whole.
+            `$lock = Join-Path `$directory.FullName 'lockfile'
+            `$inUse = `$false
+            if (Test-Path -LiteralPath `$lock) {
+                try { ([IO.File]::Open(`$lock, 'Open', 'ReadWrite', 'None')).Dispose() }
+                catch { `$inUse = Test-AutoEraseFileHeld `$_.Exception; if (`$Error.Count -gt 0) { `$Error.RemoveAt(0) } }
+            }
+            if (-not `$inUse) { Erase-Dir `$directory.FullName; continue }
+            `$entries = @(Get-ChildItem -LiteralPath `$directory.FullName -Recurse -Force -ErrorAction Stop)
+            if (@(`$entries | Where-Object { `$_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { `$script:AutoEraseFailed++; continue }
+            `$ordered = @(`$entries | Where-Object { -not `$_.PSIsContainer }) + @(`$entries | Where-Object { `$_.PSIsContainer } | Sort-Object { `$_.FullName.Length } -Descending) + @(`$directory)
+            foreach (`$entry in `$ordered) { if (Request-AutoEraseRestartDelete `$entry.FullName) { `$script:AutoEraseDeferred++ } else { `$script:AutoEraseFailed++ } }
+        } elseif (`$current.depth -lt 4) { `$pending.Enqueue(@{ path = `$directory.FullName; depth = `$current.depth + 1 }) }
+    }
+}
 "@
     'p2pUpdateCache'     = @"
 Invoke-AutoEraseWithServices -Names DoSvc -Body {
@@ -1747,17 +1813,23 @@ if (Test-Path `$racDir) {
 "@
     'remoteAccessLogs' = @'
 $script:AutoEraseCoverageIncomplete = $true
-$roots = @(
-    (Join-Path $env:APPDATA 'TeamViewer'),
-    (Join-Path $env:APPDATA 'AnyDesk'),
-    (Join-Path $env:ProgramData 'AnyDesk'),
-    (Join-Path $env:APPDATA 'RealVNC'),
-    (Join-Path $env:LOCALAPPDATA 'Google\Chrome Remote Desktop')
+# Same sources and patterns as the Remote Access Logs scan.
+$common = @('Connections*.txt', '*.trace', '*.log')
+$anyDesk = @('Connections*.txt', 'connection_trace*.txt', '*.trace', '*.log')
+$sources = @(
+    @{ path = (Join-Path $env:APPDATA 'TeamViewer'); patterns = $common; recurse = $true },
+    @{ path = (Join-Path $env:ProgramData 'TeamViewer'); patterns = $common; recurse = $true },
+    @{ path = (Join-Path $env:APPDATA 'AnyDesk'); patterns = $anyDesk; recurse = $true },
+    @{ path = (Join-Path $env:ProgramData 'AnyDesk'); patterns = $anyDesk; recurse = $true },
+    @{ path = (Join-Path $env:APPDATA 'RealVNC'); patterns = $common; recurse = $true },
+    @{ path = (Join-Path $env:LOCALAPPDATA 'Google\Chrome Remote Desktop'); patterns = $common; recurse = $true }
 )
-foreach ($root in $roots) {
-    foreach ($pattern in @('Connections*.txt', '*.trace', '*.log')) {
-        Get-AutoEraseFiles -Path $root -Filter $pattern -Recurse | ForEach-Object { Erase-OneFile $_.FullName | Out-Null }
-    }
+foreach ($programRoot in @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | Select-Object -Unique)) {
+    $sources += @{ path = (Join-Path $programRoot 'TeamViewer'); patterns = $common; recurse = $false }
+}
+foreach ($source in $sources) {
+    $files = foreach ($pattern in $source.patterns) { Get-AutoEraseFiles -Path $source.path -Filter $pattern -Recurse:$source.recurse }
+    Erase-FileSet @($files | Where-Object { $_ })
 }
 '@
     'gameLauncherLogs' = @'
@@ -1951,8 +2023,21 @@ Get-AutoEraseDirectories -Path (Join-Path $env:APPDATA 'JetBrains') | ForEach-Ob
 '@
     'sshState' = @'
 try {
-    if ((Invoke-WCSshAdd -Option '-D') -ne 0) { throw 'SSH agent identities could not be removed.' }
-    if ((Invoke-WCSshAdd -Option '-l') -ne 1) { throw 'SSH agent cleanup could not be verified.' }
+    # ssh-add -l: 0 = identities loaded, 1 = agent empty, 2 = no agent reachable.
+    # A stopped or disabled Windows agent (the default) holds nothing to clear.
+    try { $listed = Invoke-WCSshAdd -Option '-l' }
+    catch {
+        if ($_.Exception.Message -notmatch 'tooling is unavailable') { throw }
+        if ($Error.Count -gt 0) { $Error.RemoveAt(0) }
+        $listed = 1
+    }
+    if ($listed -eq 0) {
+        if ((Invoke-WCSshAdd -Option '-D') -ne 0) { throw 'SSH agent identities could not be removed.' }
+        if ((Invoke-WCSshAdd -Option '-l') -ne 1) { throw 'SSH agent cleanup could not be verified.' }
+    } elseif ($listed -ne 1) {
+        $service = if (-not $env:SSH_AUTH_SOCK) { Get-Service -Name 'ssh-agent' -ErrorAction Ignore } else { $null }
+        if ($service -and $service.Status -eq 'Running') { throw 'SSH agent state could not be read.' }
+    }
 } catch { $script:AutoEraseFailed++ }
 try {
     $knownHosts = Join-Path $env:USERPROFILE '.ssh\known_hosts'
@@ -2015,10 +2100,23 @@ $cache = @(& nbtstat.exe -c 2>&1)
 if ($LASTEXITCODE -ne 0 -or @($cache | Where-Object { $_ -match '<[0-9A-Fa-f]{2}>' }).Count) { throw 'NetBIOS-cache cleanup could not be verified.' }
 '@
     'geolocationCache' = @'
-# Location consent metadata is displayed by the scan but not cleared here.
-$script:AutoEraseCoverageIncomplete = $true
 Invoke-AutoEraseWithServices -Names lfsvc -Body {
     Erase-FileSet @(Get-AutoEraseFiles -Path (Join-Path $env:ProgramData 'Microsoft\Windows\LfSvc') -Recurse)
+}
+# Per-app location use (LastUsedTimeStart/Stop) lives in each user's hive; this
+# task runs as SYSTEM, so clear it in every loaded user hive. The 'Value'
+# entries are the users' location permissions and are kept. A profile whose
+# hive is not loaded (user signed out) cannot be reached: limited coverage.
+$profiles = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop |
+    Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' })
+foreach ($profile in $profiles) {
+    $sid = $profile.PSChildName
+    $consent = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location"
+    if (-not (Test-Path -LiteralPath "Registry::HKEY_USERS\$sid")) { $script:AutoEraseCoverageIncomplete = $true; continue }
+    if (-not (Test-Path -LiteralPath $consent)) { continue }
+    foreach ($key in @(Get-ChildItem -LiteralPath $consent -Recurse -ErrorAction Stop)) {
+        Erase-RegistryValues -Path $key.PSPath -NamePattern 'LastUsedTime*'
+    }
 }
 '@
     'vpnPhonebooks' = @'
