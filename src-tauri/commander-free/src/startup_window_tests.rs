@@ -374,3 +374,29 @@ fn readiness_arriving_before_navigation_cancels_the_reload() {
         .unwrap();
     assert!(state.accept_ready(0));
 }
+
+#[test]
+fn update_relaunch_reopens_in_the_state_the_user_left() {
+    let relaunch: Vec<String> = vec!["app.exe".into(), "--after-update".into()];
+    for silent in [false, true] {
+        assert_eq!(startup_reveal(&relaunch, silent, false, false), StartupReveal::MainWindow);
+        assert_eq!(startup_reveal(&relaunch, silent, true, false), StartupReveal::Nothing, "hide mode");
+        for hidden in [false, true] {
+            assert_eq!(
+                startup_reveal(&relaunch, silent, hidden, true),
+                StartupReveal::CalculatorGate,
+                "calculator mode opens only its disguise"
+            );
+        }
+    }
+}
+
+#[test]
+fn startup_reveal_keeps_safe_paste_background_and_recovery_reveal_explicit() {
+    let paste: Vec<String> = vec!["app.exe".into(), "--safe-paste".into(), "C:\\dir".into()];
+    assert_eq!(startup_reveal(&paste, false, false, true), StartupReveal::Nothing);
+    let recovery: Vec<String> = vec!["app.exe".into(), "--recovery-reveal".into()];
+    assert_eq!(startup_reveal(&recovery, false, true, false), StartupReveal::MainWindow);
+    let autostart: Vec<String> = vec!["app.exe".into(), "--autostart".into()];
+    assert_eq!(startup_reveal(&autostart, true, false, true), StartupReveal::Nothing);
+}

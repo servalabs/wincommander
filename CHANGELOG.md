@@ -198,6 +198,15 @@ lists only a selection of those changes.
   missing file (`vault_file_not_found`), a file Windows refuses to this account
   (`vault_access_denied`) and a file another program holds
   (`vault_file_in_use`) separately. Mounting was not affected.
+- Fix WinCommander not reopening after an update. The installer relaunched it
+  with the old process's `--elevated-relaunch` marker, so the copy started as
+  the signed-in user took itself for a failed elevation and quit. Every
+  update, in-app or a setup run with `/UPDATE` (silent, passive or with its
+  window), now reopens WinCommander exactly once as the signed-in user: with
+  Hide WinCommander on it stays hidden with no window, tray or taskbar entry
+  and no UAC prompt, with the Calculator lock on it opens the calculator, and
+  otherwise it opens normally (an administrator may get the usual UAC prompt
+  once). The Finish page no longer offers a second launch during an update.
 - Fix Stealth mode leaving no Calculator shortcut: with Hide WinCommander
   already on, turning the Calculator lock on restored the WinCommander
   shortcuts to the Hide snapshot instead of replacing them, so the Start menu

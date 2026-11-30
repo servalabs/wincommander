@@ -20,6 +20,18 @@ pub enum StartupElevationResult {
 }
 
 const ELEVATED_RELAUNCH_FLAG: &str = "--elevated-relaunch";
+/// Passed only by the installer's one relaunch after an update.
+pub const AFTER_UPDATE_FLAG: &str = "--after-update";
+
+fn is_after_update_launch(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == AFTER_UPDATE_FLAG)
+}
+
+/// Whether a cover must keep this launch from asking for consent. The update
+/// relaunch is unattended, and a UAC prompt would name the app while Hide is on.
+pub fn startup_cover_active(args: &[String], calculator_lock_active: bool, hidden_mode: bool) -> bool {
+    calculator_lock_active || (hidden_mode && is_after_update_launch(args))
+}
 
 /// Only foreground launches may request consent. Scheduler already chooses
 /// the account's highest available token for the automatic sign-in task.
@@ -443,6 +455,42 @@ mod tests {
             &["app.exe".into(), ELEVATED_RELAUNCH_FLAG.into()],
             false
         ));
+    }
+
+    #[test]
+    fn update_relaunch_never_prompts_while_hidden_or_calculator_locked() {
+        let relaunch: Vec<String> = vec!["app.exe".into(), AFTER_UPDATE_FLAG.into()];
+        for (calculator, hidden) in [(true, false), (false, true), (true, true)] {
+            assert!(!should_offer_startup_elevation(
+                false,
+                &relaunch,
+                startup_cover_active(&relaunch, calculator, hidden)
+            ));
+        }
+    }
+
+    #[test]
+    fn visible_update_relaunch_is_offered_elevation_once_and_its_child_never_again() {
+        let relaunch: Vec<String> = vec!["app.exe".into(), AFTER_UPDATE_FLAG.into()];
+        assert!(should_offer_startup_elevation(
+            false,
+            &relaunch,
+            startup_cover_active(&relaunch, false, false)
+        ));
+        let child = vec![
+            "app.exe".to_string(),
+            ELEVATED_RELAUNCH_FLAG.into(),
+            AFTER_UPDATE_FLAG.into(),
+        ];
+        assert_eq!(elevated_parameters(&relaunch), "--elevated-relaunch --after-update");
+        assert!(!should_offer_startup_elevation(false, &child, false));
+    }
+
+    #[test]
+    fn hide_mode_alone_does_not_suppress_consent_for_an_ordinary_launch() {
+        let manual: Vec<String> = vec!["app.exe".into()];
+        assert!(!startup_cover_active(&manual, false, true));
+        assert!(startup_cover_active(&manual, true, false));
     }
 
     const UAC_ON: UacPolicy = UacPolicy {

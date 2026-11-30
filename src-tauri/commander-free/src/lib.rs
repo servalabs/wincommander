@@ -1980,7 +1980,11 @@ pub fn run() {
             if startup_elevation::should_offer_startup_elevation(
                 cli_mode,
                 &cli_args,
-                startup.calculator_lock_active,
+                startup_elevation::startup_cover_active(
+                    &cli_args,
+                    startup.calculator_lock_active,
+                    wincommander_is_hidden(),
+                ),
             ) && startup_elevation::offer_startup_elevation(&cli_args)
                 == startup_elevation::StartupElevationResult::UseElevatedDesktop
             {
@@ -2381,40 +2385,31 @@ pub fn run() {
                 // Check command line args for a secure-delete path.
                 let args: Vec<String> = std::env::args().collect();
                 let hidden_mode = wincommander_is_hidden();
-                let foreground_launch =
-                    !startup_window::should_start_hidden(&args, start_silently_at_sign_in);
-                // Safe Paste must never bring the window forward for any part of
-                // the operation — see session_instance.rs::handle_forwarded_args
-                // for the mirrored warm-forward guard. The only UI surfaces are
-                // the toast in RightSidebar.tsx's safe-paste-requested listener
-                // (success/error), neither of which needs the window shown.
-                let is_safe_paste = args.iter().any(|a| a == "--safe-paste");
                 // Only set skip_taskbar for hidden-mode non-calculator launches; the
                 // calculator block below explicitly resets it to false, so setting it
                 // here would be immediately undone and leaves the window in a bad state.
                 if hidden_mode && !calculator_mode_on_startup {
                     let _ = window.set_skip_taskbar(true);
                 }
-                if is_safe_paste {
-                    // Skip every window-reveal call below entirely — the window
-                    // must stay hidden/backgrounded for the whole Safe Paste
-                    // operation, success or failure.
-                } else if foreground_launch && calculator_mode_on_startup {
-                    // The calculator PIN gate must always appear on a manual (non-minimized)
-                    // launch, even when hidden mode is active. Without it the app becomes
-                    // completely inaccessible — the PIN is the only entry path. Hidden mode
-                    // suppression applies to the authenticated WinCommander window, not
-                    // to the gate itself.
-                    //
-                    log_message_src("info", "core", "[Calculator] startup: entering calculator mode");
-                    // Keep cold-start and every later calculator entry on the
-                    // same native path. Divergent setup here caused a second
-                    // transition after React mounted in packaged builds.
-                    let _ = startup_auth::enter_calculator_mode_with(window.clone(), false);
-                    let _ = startup_window::defer_reveal_until_ready(&window);
-                } else if foreground_launch && (!hidden_mode || args.iter().any(|arg| arg == "--recovery-reveal")) {
-                    let _ = window.set_skip_taskbar(false);
-                    reveal_main_window(app.handle());
+                match startup_window::startup_reveal(
+                    &args,
+                    start_silently_at_sign_in,
+                    hidden_mode,
+                    calculator_mode_on_startup,
+                ) {
+                    startup_window::StartupReveal::Nothing => {}
+                    startup_window::StartupReveal::CalculatorGate => {
+                        log_message_src("info", "core", "[Calculator] startup: entering calculator mode");
+                        // Keep cold-start and every later calculator entry on the
+                        // same native path. Divergent setup here caused a second
+                        // transition after React mounted in packaged builds.
+                        let _ = startup_auth::enter_calculator_mode_with(window.clone(), false);
+                        let _ = startup_window::defer_reveal_until_ready(&window);
+                    }
+                    startup_window::StartupReveal::MainWindow => {
+                        let _ = window.set_skip_taskbar(false);
+                        reveal_main_window(app.handle());
+                    }
                 }
                 dev_startup_trace("main window reveal prepared");
                 startup_trace::milestone(app.handle(), "main_window_reveal_prepared");
