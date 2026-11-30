@@ -10,6 +10,13 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Fleet: camera availability is reported on its own whenever it changes, so a
+  device with no camera (or used over Remote Desktop) no longer shows "Not
+  reported" in Fleet. A Privacy Shield request that cannot run in the current
+  Windows session now ends with a clear reason instead of waiting forever, and
+  a local settings change (for example microphone access) is sent to Fleet
+  right away instead of on the next one-minute posture push.
+
 - Fix a Vault unlock or rename leaving the password, hidden-volume protection
   password or keyfile paths in desktop memory when the WinCommander service
   could not be reached (service stopped, no handshake reply, or service

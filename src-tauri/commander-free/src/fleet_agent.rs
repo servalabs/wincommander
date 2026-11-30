@@ -49,6 +49,10 @@ pub(crate) use startup::resume_from_settings;
 #[path = "fleet_agent_monitor_mirror_tests.rs"]
 mod monitor_mirror_tests;
 
+#[cfg(test)]
+#[path = "fleet_agent_shield_session_tests.rs"]
+mod shield_session_tests;
+
 fn record_fleet_lifecycle(
     operation_id: &str,
     lifecycle: DiagnosticLifecycle,
@@ -2624,9 +2628,34 @@ pub(crate) fn effective_shield_look_away_delay(
     Ok(value)
 }
 
-async fn service_shield_policy() -> Result<Value, String> {
-    crate::svc_client::call("svc.fleet.get_policy", serde_json::json!({}))
+tokio::task_local! {
+    /// Reason token of the latest `svc.fleet.get_policy` answer made inside
+    /// one supervisor apply ("n/a" when accepted). Scoped to that future, so
+    /// a concurrent call elsewhere cannot overwrite it. Read only to decide
+    /// what to REPORT for a blocked request.
+    static SHIELD_SERVICE_REJECTION: std::cell::Cell<&'static str>;
+}
+
+/// Run `apply` and return its result with the rejection reason of its own
+/// last `svc.fleet.get_policy` call.
+async fn with_shield_service_rejection<F>(apply: F) -> (Result<(), String>, &'static str)
+where
+    F: std::future::Future<Output = Result<(), String>>,
+{
+    SHIELD_SERVICE_REJECTION
+        .scope(std::cell::Cell::new("n/a"), async move {
+            let result = apply.await;
+            (result, SHIELD_SERVICE_REJECTION.with(std::cell::Cell::get))
+        })
         .await
+}
+
+async fn service_shield_policy() -> Result<Value, String> {
+    let result = crate::svc_client::call("svc.fleet.get_policy", serde_json::json!({})).await;
+    let reason = result.as_ref().err().map_or("n/a", |error| shield_service_rejection_reason(error));
+    // Outside a scoped supervisor apply there is nothing to record.
+    let _ = SHIELD_SERVICE_REJECTION.try_with(|last| last.set(reason));
+    result
         .map_err(|error| {
             crate::log_message_src(
                 "warn",
@@ -3158,6 +3187,7 @@ pub fn start_privacy_shield_policy_supervisor(app: tauri::AppHandle) {
         let mut agent_epoch = crate::sidecar::fleet_agent_session_epoch();
         let mut backoff = ShieldTickBackoff::default();
         let mut retry_epoch = SHIELD_RETRY_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+        let mut camera = CameraObservationTracker::default();
         loop {
             // Pro keeps its "ever reported" Shield state in memory only. After
             // the agent process restarts, local observations already sent must
@@ -3169,18 +3199,37 @@ pub fn start_privacy_shield_policy_supervisor(app: tauri::AppHandle) {
                 if let Ok(mut reported) = reported_for_command.lock() {
                     forget_local_observations(&mut reported);
                 }
+                camera.reset();
             }
             let fleet_linked = crate::settings::read_settings()
                 .map(|settings| settings.app.fleet.enabled)
                 .unwrap_or(false);
+            let mut apply_rejection = "n/a";
             let tick = shield_tick_with(
-                apply_fleet_privacy_shield_policy_locked(&app, &reported_for_command),
+                async {
+                    let (result, rejection) = with_shield_service_rejection(
+                        apply_fleet_privacy_shield_policy_locked(&app, &reported_for_command),
+                    )
+                    .await;
+                    apply_rejection = rejection;
+                    result
+                },
                 fleet_linked,
                 || shield_status_only_observation(&app, &reported_for_command),
             )
             .await;
             if let Err(error) = &tick {
                 note_shield_deferral(error);
+                if shield_blocked_by_session(error, apply_rejection) {
+                    if let Err(report_error) =
+                        report_session_blocked_shield_request(&app, &reported_for_command).await
+                    {
+                        crate::log_message(
+                            "warn",
+                            &format!("[FleetPrivacyShield] blocked request report deferred: {report_error}"),
+                        );
+                    }
+                }
                 // Stepping aside for the epoch apply or another lock holder is
                 // routine and silent. Anything else is retried; never claim an
                 // unobserved local state to Fleet.
@@ -3191,6 +3240,14 @@ pub fn start_privacy_shield_policy_supervisor(app: tauri::AppHandle) {
                     );
                 }
             }
+            camera_observation_tick_with(
+                &mut camera,
+                std::time::Instant::now(),
+                || camera_observation_gate(fleet_linked),
+                || privacy_shield_status(&app),
+                |status| send_camera_observation(&app, status),
+            )
+            .await;
             if let Err(error) = report_pending_shield_refresh_observations(&app).await {
                 // Stepping aside for the epoch apply is routine and silent.
                 if classify_shield_failure(&error) != ShieldFailure::Yielded {
@@ -3292,17 +3349,34 @@ fn epoch_apply_priority_active() -> bool {
     EPOCH_APPLY_PRIORITY.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
-static EPOCH_ADOPTION: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// The process-wide adoption signal. Unit tests run in parallel threads and
+/// several of them request adoption (e.g. a Pro device-state notice), so each
+/// test thread gets its own signal and one test cannot see another's request.
+fn epoch_adoption() -> &'static tokio::sync::Notify {
+    #[cfg(not(test))]
+    {
+        static EPOCH_ADOPTION: tokio::sync::Notify = tokio::sync::Notify::const_new();
+        &EPOCH_ADOPTION
+    }
+    #[cfg(test)]
+    {
+        thread_local! {
+            static EPOCH_ADOPTION: &'static tokio::sync::Notify =
+                Box::leak(Box::new(tokio::sync::Notify::new()));
+        }
+        EPOCH_ADOPTION.with(|notify| *notify)
+    }
+}
 
 /// Ask the epoch apply loop to run now instead of at its next 60 s tick. A
 /// request made while the loop is busy is remembered (one permit).
 pub(crate) fn request_epoch_adoption() {
-    EPOCH_ADOPTION.notify_one();
+    epoch_adoption().notify_one();
 }
 
 /// Resolves when an adoption pass has been requested.
 pub(crate) async fn epoch_adoption_requested() {
-    EPOCH_ADOPTION.notified().await;
+    epoch_adoption().notified().await;
 }
 
 /// The Shield tick's way into the machine lock: never behind, or ahead of,
@@ -3414,6 +3488,250 @@ where
     let local = read.await?;
     report(local_observation_status(&local)?);
     Ok(())
+}
+
+const CAMERA_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+const CAMERA_LINK_RECHECK: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Request-free camera availability. Sent once after start, after the Pro
+/// agent restarts or the device links, and whenever it changes. Unlike the
+/// status-only observation it needs neither one interactive session nor the
+/// per-user Fleet flag: it says only whether this device has a usable camera.
+#[derive(Default)]
+struct CameraObservationTracker {
+    last_sent: Option<&'static str>,
+    next_probe: Option<std::time::Instant>,
+}
+
+impl CameraObservationTracker {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Closed camera vocabulary from the detector's own status read. `None` when
+/// the read failed or a starting detector left the camera unprobed.
+fn camera_observation_status(status: &serde_json::Value) -> Option<&'static str> {
+    let flag = |key: &str| status.get(key).and_then(serde_json::Value::as_bool);
+    if flag("error") == Some(true) {
+        return None;
+    }
+    if flag("running") == Some(true) || flag("cameraAvailable") == Some(true) {
+        return Some("camera_observed_available");
+    }
+    if flag("detectorProcessRunning") == Some(true) {
+        return None;
+    }
+    Some(match status.get("cameraStatus").and_then(serde_json::Value::as_str) {
+        Some("hardware_unavailable") => "camera_observed_hardware_unavailable",
+        Some("windows_camera_policy_denied") => "camera_observed_windows_camera_policy_denied",
+        Some("app_camera_permission_denied") => "camera_observed_app_camera_permission_denied",
+        _ => "camera_observed_status_unknown",
+    })
+}
+
+async fn camera_observation_tick_with<G, GF, R, RF, S, SF>(
+    tracker: &mut CameraObservationTracker,
+    now: std::time::Instant,
+    gate: G,
+    read: R,
+    send: S,
+) where
+    G: FnOnce() -> GF,
+    GF: std::future::Future<Output = bool>,
+    R: FnOnce() -> RF,
+    RF: std::future::Future<Output = Result<serde_json::Value, String>>,
+    S: FnOnce(&'static str) -> SF,
+    SF: std::future::Future<Output = Result<(), String>>,
+{
+    if tracker.next_probe.is_some_and(|at| now < at) {
+        return;
+    }
+    if !gate().await {
+        // Not linked: send again once the device links.
+        tracker.last_sent = None;
+        tracker.next_probe = Some(now + CAMERA_LINK_RECHECK);
+        return;
+    }
+    tracker.next_probe = Some(now + CAMERA_PROBE_INTERVAL);
+    let Ok(status) = read().await else {
+        return;
+    };
+    let Some(observation) = camera_observation_status(&status) else {
+        return;
+    };
+    if tracker.last_sent == Some(observation) {
+        return;
+    }
+    match send(observation).await {
+        Ok(()) => tracker.last_sent = Some(observation),
+        // An older Pro agent cannot take it; try again after it restarts.
+        Err(error) if error.contains("unknown privacy-shield status") => {
+            tracker.last_sent = Some(observation)
+        }
+        Err(_) => {}
+    }
+}
+
+/// Machine-scoped link check: the per-user flag, or a verified Fleet policy
+/// binding held by the device's Pro agent (another Windows user linked it).
+async fn camera_observation_gate(fleet_linked: bool) -> bool {
+    fleet_linked
+        || crate::sidecar::dispatch_paid_command("fleet_agent_shield_state", serde_json::Value::Null)
+            .await
+            .ok()
+            .and_then(|state| state.get("policyAvailable").and_then(serde_json::Value::as_bool))
+            == Some(true)
+}
+
+async fn send_camera_observation(app: &tauri::AppHandle, status: &'static str) -> Result<(), String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        fleet_report_privacy_shield_status(app.clone(), status.to_string(), None, None),
+    )
+    .await
+    .map_err(|_| "camera observation timed out".to_string())?
+    .map(|_| ())
+}
+
+/// The tick failed because no Windows session on this device can run a Fleet
+/// Shield request: several sessions exist (each refuses), or the service
+/// accepts Shield calls only from another, active console session.
+fn shield_blocked_by_session(error: &str, service_rejection: &str) -> bool {
+    classify_shield_failure(error) == ShieldFailure::SessionUnconfirmed
+        || (service_rejection == "peer_wrong_session"
+            && error == shield_service_error("service rejected request: forbidden "))
+}
+
+/// A Stop with no detector anywhere on the device is already satisfied;
+/// anything else this session cannot carry out fails with a closed reason.
+fn session_blocked_request_status(enabled: bool, stop_satisfied: bool) -> &'static str {
+    if !enabled && stop_satisfied {
+        "stopped"
+    } else {
+        "session_unavailable"
+    }
+}
+
+fn session_blocked_request_reported(
+    reported: &Arc<Mutex<std::collections::BTreeSet<String>>>,
+    command_id: &str,
+) -> bool {
+    reported.lock().is_ok_and(|reported| {
+        ["stopped", "session_unavailable"]
+            .iter()
+            .any(|status| reported.contains(&fleet_shield_report_key(Some(command_id), status)))
+    })
+}
+
+/// Give the current Fleet Shield request one terminal answer instead of
+/// deferring it forever. Only what is reported changes: nothing is started,
+/// stopped or trusted, and Pro still accepts only its own current request id.
+async fn report_session_blocked_shield_request(
+    app: &tauri::AppHandle,
+    reported: &Arc<Mutex<std::collections::BTreeSet<String>>>,
+) -> Result<(), String> {
+    let handoff =
+        crate::sidecar::dispatch_paid_command("fleet_agent_shield_state", serde_json::Value::Null)
+            .await?;
+    let state = handoff.get("shieldState").cloned().unwrap_or(serde_json::Value::Null);
+    let Some(state) = parse_fleet_shield_state(state)? else {
+        return Ok(());
+    };
+    let Some(command_id) = state
+        .command_id
+        .as_deref()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+    else {
+        return Ok(());
+    };
+    if session_blocked_request_reported(reported, command_id) {
+        return Ok(());
+    }
+    let stop_satisfied = !state.enabled && shield_stopped_on_device(app).await;
+    let status = session_blocked_request_status(state.enabled, stop_satisfied);
+    // Pro accepts this only while the request still waits for its answer.
+    report_fleet_shield_once_with(
+        app.clone(),
+        reported,
+        Some(command_id),
+        status,
+        legacy_shield_status_fallback(status, Some(state.enabled)),
+    );
+    Ok(())
+}
+
+/// No detector in this session (not even a starting one) and no other
+/// signed-in Windows user whose session could hold one.
+async fn shield_stopped_on_device(app: &tauri::AppHandle) -> bool {
+    let Ok(local) = privacy_shield_status(app).await else {
+        return false;
+    };
+    local.get("detectorProcessRunning").and_then(serde_json::Value::as_bool) == Some(false)
+        && fleet_shield_running_state(&local) == Ok(false)
+        && no_other_signed_in_session() == Ok(true)
+}
+
+fn no_other_signed_in_session() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+            WTS_CURRENT_SERVER_HANDLE,
+        };
+        let current = current_shield_session_id()?;
+        let mut sessions = std::ptr::null_mut();
+        let mut count = 0u32;
+        if unsafe {
+            WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut sessions, &mut count)
+        } == 0
+        {
+            return Err("Shield Windows session enumeration is unavailable".into());
+        }
+        let others: Result<Vec<u32>, String> = if count > 256 || (count > 0 && sessions.is_null()) {
+            Err("Shield Windows session enumeration is invalid".into())
+        } else if count == 0 {
+            Ok(Vec::new())
+        } else {
+            Ok(unsafe { std::slice::from_raw_parts(sessions, count as usize) }
+                .iter()
+                .map(|row| row.SessionId)
+                .filter(|id| *id != 0 && *id != current)
+                .collect())
+        };
+        if !sessions.is_null() {
+            unsafe { WTSFreeMemory(sessions.cast()) };
+        }
+        for session in others? {
+            let mut user = std::ptr::null_mut();
+            let mut bytes = 0u32;
+            let ok = unsafe {
+                WTSQuerySessionInformationW(
+                    WTS_CURRENT_SERVER_HANDLE,
+                    session,
+                    WTSUserName,
+                    &mut user,
+                    &mut bytes,
+                )
+            };
+            // An empty name is a sign-in screen or service session.
+            let signed_in = ok != 0 && !user.is_null() && bytes >= 2 && unsafe { *user } != 0;
+            if !user.is_null() {
+                unsafe { WTSFreeMemory(user.cast()) };
+            }
+            if ok == 0 {
+                return Err("Shield Windows session user is unavailable".into());
+            }
+            if signed_in {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(true)
+    }
 }
 
 /// One supervisor tick. Policy apply stays gated by the protected service; if
@@ -3876,6 +4194,38 @@ fn report_fleet_shield_once(
     command_id: Option<&str>,
     status: &str,
 ) {
+    report_fleet_shield_once_with(
+        app,
+        reported_for_command,
+        command_id,
+        status,
+        legacy_shield_status_fallback(status, None),
+    );
+}
+
+/// What to send instead when an older Pro rejects `status` as unknown.
+/// `start_failed` makes old Pro stop believing Shield runs and raise a failed
+/// start, so it stands in only for a failure of a START request. A
+/// `session_unavailable` STOP (or one whose direction is unknown) has no
+/// truthful legacy equivalent: nothing is sent and old Pro keeps the request
+/// pending, as before.
+fn legacy_shield_status_fallback(status: &str, start_request: Option<bool>) -> Option<&'static str> {
+    match status {
+        "runtime_dependency_missing" | "model_download_failed" | "model_invalid" => {
+            Some("start_failed")
+        }
+        "session_unavailable" if start_request == Some(true) => Some("start_failed"),
+        _ => None,
+    }
+}
+
+fn report_fleet_shield_once_with(
+    app: tauri::AppHandle,
+    reported_for_command: &Arc<Mutex<std::collections::BTreeSet<String>>>,
+    command_id: Option<&str>,
+    status: &str,
+    legacy_fallback: Option<&'static str>,
+) {
     let key = fleet_shield_report_key(command_id, status);
     let Ok(mut reported) = reported_for_command.lock() else {
         return;
@@ -3907,12 +4257,7 @@ fn report_fleet_shield_once(
                 Ok(Ok(_)) => return,
                 Ok(Err(error))
                     if error.contains("unknown privacy-shield status")
-                        && matches!(
-                            status.as_str(),
-                            "runtime_dependency_missing"
-                                | "model_download_failed"
-                                | "model_invalid"
-                        ) =>
+                        && legacy_fallback.is_some() =>
                 {
                     // Older Pro sidecars do not know the new bounded codes.
                     // Preserve a terminal generic failure rather than leave
@@ -3922,7 +4267,7 @@ fn report_fleet_shield_once(
                             std::time::Duration::from_secs(15),
                             fleet_report_privacy_shield_status(
                                 app.clone(),
-                                "start_failed".to_string(),
+                                legacy_fallback.unwrap_or("start_failed").to_string(),
                                 None,
                                 command_id.clone()
                             ),
@@ -3932,6 +4277,15 @@ fn report_fleet_shield_once(
                     ) {
                         return;
                     }
+                }
+                Ok(Err(error))
+                    if error.contains("unknown privacy-shield status")
+                        && status == "session_unavailable" =>
+                {
+                    // An older Pro with no truthful equivalent (a STOP): leave
+                    // the request pending there, exactly as before, and keep
+                    // this key so it is not resent on every tick.
+                    return;
                 }
                 Ok(Err(error)) => crate::log_message(
                     "warn",
