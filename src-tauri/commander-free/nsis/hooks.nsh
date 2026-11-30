@@ -821,6 +821,11 @@ FunctionEnd
     Goto wc_uninstall_cleanup_done
   ${EndIf}
 
+  ; POSTINSTALL copies the service out of resources into the product root; the
+  ; generated Uninstall section only removes Tauri's own resources. The service
+  ; is already stopped and deleted above, so remove its executable here.
+  Delete /REBOOTOK "${WC_SERVICE_EXE}"
+
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WinCommander Hide Recovery"
   StrCmp $0 '$"$INSTDIR\wincommander-free.exe$" --hide-recovery-listener' 0 +2
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WinCommander Hide Recovery"
@@ -905,4 +910,18 @@ FunctionEnd
   wc_restore_license_failed:
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "uninstall-restore-license" "failed" "$PLUGINSDIR\wincommander-license_cache.json"
   wc_uninstall_cleanup_done:
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; A completed product uninstall leaves no WinCommander files in the program
+  ; folder. The lifecycle log is written during PREUNINSTALL, after the
+  ; generated section has already tried to remove the folder, so remove both
+  ; here. An aborted uninstall never reaches this hook and keeps its log.
+  ; Updates (`/UPDATE`) keep the log for the following install.
+  ClearErrors
+  ${GetOptions} $CMDLINE "/UPDATE" $R7
+  ${If} ${Errors}
+    Delete "${WC_LIFECYCLE_DIAGNOSTIC_LOG}"
+    RMDir "$INSTDIR"
+  ${EndIf}
 !macroend

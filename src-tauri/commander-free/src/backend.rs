@@ -4667,7 +4667,9 @@ mod fleet_forensic_projection_tests {
         let prefix = script
             .strip_suffix("Invoke-BackendCommand")
             .expect("fixed collector entry point");
-        let fixture = r#"& { if (-not (Get-Command Get-WCWlanSnapshot -ErrorAction SilentlyContinue)) { throw 'WLAN helper is missing' }; function Get-WCWlanSnapshot { @{ InterfaceCount = 1; Interfaces = @('f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'); Profiles = @(@{ Name = 'synthetic'; InterfaceId = 'f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'; Flags = 0 }) } }; $script:keyRequests = 0; function Get-WCWlanKey { $script:keyRequests++; throw 'Fleet must not read WLAN credentials' }; $result = Get-FleetForensicProjection -Category wlan_profiles -FullDetail $true; if ($result.error -or $result.total -ne 1 -or $result.records[0].name -ne 'synthetic' -or $script:keyRequests -ne 0) { throw 'WLAN projection failed' }; 'fixture_passed' }"#;
+        // The fake adapter must be read even on a host without the WLAN service
+        // (CI runners), where the real not-installed check would short-circuit.
+        let fixture = r#"& { if (-not (Get-Command Get-WCWlanSnapshot -ErrorAction SilentlyContinue)) { throw 'WLAN helper is missing' }; function Test-WCWlanNotInstalled { $false }; function Get-WCWlanSnapshot { @{ InterfaceCount = 1; Interfaces = @('f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'); Profiles = @(@{ Name = 'synthetic'; InterfaceId = 'f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'; Flags = 0 }) } }; $script:keyRequests = 0; function Get-WCWlanKey { $script:keyRequests++; throw 'Fleet must not read WLAN credentials' }; $result = Get-FleetForensicProjection -Category wlan_profiles -FullDetail $true; if ($result.error -or $result.total -ne 1 -or $result.records[0].name -ne 'synthetic' -or $script:keyRequests -ne 0) { throw 'WLAN projection failed' }; 'fixture_passed' }"#;
         let (mut command, _) = build_powershell_command();
         let mut child = command.spawn().expect("start PowerShell fixture");
         child
