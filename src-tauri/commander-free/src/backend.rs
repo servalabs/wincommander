@@ -3246,6 +3246,117 @@ fn privacy_shield_stop_succeeded(result: Option<&serde_json::Value>) -> bool {
     })
 }
 
+/// Persist a successful command's settings patch and, when this device is
+/// linked to Fleet, push the new posture snapshot to Pro now instead of waiting
+/// for the ~60 s apply loop. A local privacy or monitor change then reaches the
+/// Fleet console on Pro's next immediate check-in.
+fn persist_settings_sync_patch(inner_patch: serde_json::Value) {
+    // Write to BOTH ideal (user's intent) and current (OS actually changed)
+    let patch = serde_json::json!({
+        "ideal": inner_patch,
+        "current": inner_patch
+    });
+    if let Ok(saved) = settings::patch_settings(patch) {
+        if fleet_posture_push_wanted(&saved) {
+            schedule_fleet_posture_push();
+        }
+    }
+}
+
+/// Mirrors the apply loop's gate: an unlinked or unlicensed device must not
+/// start the Pro sidecar just because a local toggle changed.
+fn fleet_posture_push_wanted(saved: &settings::AppSettings) -> bool {
+    saved.app.fleet.enabled
+        && !saved.app.fleet.server_url.is_empty()
+        && license::require_service_feature("fleet").is_ok()
+}
+
+/// Coalesces bursts of toggles into at most one in-flight push plus one
+/// follow-up, so the last change is always delivered without an IPC per click.
+struct PostureSyncGate {
+    running: std::sync::atomic::AtomicBool,
+    again: std::sync::atomic::AtomicBool,
+}
+
+impl PostureSyncGate {
+    const fn new() -> Self {
+        Self {
+            running: std::sync::atomic::AtomicBool::new(false),
+            again: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Record a change; true when the caller must start the pusher.
+    fn request(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.again.store(true, SeqCst);
+        !self.running.swap(true, SeqCst)
+    }
+
+    /// Called by the pusher before each push; true when a push is owed.
+    fn take(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.again.swap(false, SeqCst) {
+            return true;
+        }
+        self.running.store(false, SeqCst);
+        // A change that raced the release above must not be stranded. Only
+        // the owner of `running` clears `again`, so a re-acquired owner always
+        // finds the pending request; if a new requester won ownership it has
+        // already started its own pusher.
+        if !self.again.load(SeqCst) || self.running.swap(true, SeqCst) {
+            return false;
+        }
+        self.again.swap(false, SeqCst)
+    }
+}
+
+static FLEET_POSTURE_SYNC: PostureSyncGate = PostureSyncGate::new();
+
+/// Fire-and-forget: failures are ignored because the periodic apply loop
+/// re-pushes the same snapshot and owns sidecar error reporting.
+fn schedule_fleet_posture_push() {
+    if !FLEET_POSTURE_SYNC.request() {
+        return;
+    }
+    tauri::async_runtime::spawn(async {
+        while FLEET_POSTURE_SYNC.take() {
+            let _ = crate::fleet_agent::fleet_update_posture_snapshot_typed().await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod fleet_posture_sync_tests {
+    use super::*;
+
+    #[test]
+    fn unlinked_device_never_pushes_posture() {
+        let mut saved = settings::create_default_settings();
+        saved.app.fleet.enabled = false;
+        saved.app.fleet.server_url = "https://fleet.example.invalid".into();
+        assert!(!fleet_posture_push_wanted(&saved));
+        saved.app.fleet.enabled = true;
+        saved.app.fleet.server_url.clear();
+        assert!(!fleet_posture_push_wanted(&saved));
+    }
+
+    #[test]
+    fn a_burst_of_changes_runs_one_pusher_and_delivers_the_last_change() {
+        let gate = PostureSyncGate::new();
+        assert!(gate.request(), "first change starts the pusher");
+        assert!(!gate.request(), "a change during a push does not start a second pusher");
+        assert!(!gate.request());
+        assert!(gate.take(), "the pusher owes a push");
+        assert!(!gate.take(), "coalesced changes need no further push");
+        assert!(gate.request(), "the pusher released ownership");
+        assert!(gate.take());
+        assert!(!gate.request(), "a change mid-push is queued for the running pusher");
+        assert!(gate.take(), "the queued change is pushed");
+        assert!(!gate.take());
+    }
+}
+
 fn get_settings_sync_patch(
     command: &str,
     params: &HashMap<String, String>,
@@ -6268,11 +6379,7 @@ async fn run_backend_script_inner(
         }
         if let Ok(ref res) = result {
             if let Some(inner_patch) = get_settings_sync_patch(&command, &params, Some(res)) {
-                let patch = serde_json::json!({
-                    "ideal": inner_patch,
-                    "current": inner_patch
-                });
-                let _ = settings::patch_settings(patch);
+                persist_settings_sync_patch(inner_patch);
             }
             // Privacy Shield is dispatched through the paid sidecar and returns
             // from this branch before the local PowerShell-command handling
@@ -6704,12 +6811,7 @@ async fn run_backend_script_inner(
         .filter(|value| output.status.success() && !receipt::is_explicit_failure(value));
     if let Some(res) = successful_result {
         if let Some(inner_patch) = get_settings_sync_patch(&command, &params, Some(res)) {
-            // Write to BOTH ideal (user's intent) and current (OS actually changed)
-            let patch = serde_json::json!({
-                "ideal": inner_patch,
-                "current": inner_patch
-            });
-            let _ = settings::patch_settings(patch);
+            persist_settings_sync_patch(inner_patch);
         }
 
         // Auto-persist inventory snapshot after Get-AppInventory

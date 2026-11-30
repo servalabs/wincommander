@@ -10,6 +10,26 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Fleet: camera availability is reported on its own whenever it changes, so a
+  device with no camera (or used over Remote Desktop) no longer shows "Not
+  reported" in Fleet. A Privacy Shield request that cannot run in the current
+  Windows session now ends with a clear reason instead of waiting forever, and
+  a local settings change (for example microphone access) is sent to Fleet
+  right away instead of on the next one-minute posture push.
+
+- Fix a Vault unlock or rename leaving the password, hidden-volume protection
+  password or keyfile paths in desktop memory when the WinCommander service
+  could not be reached (service stopped, no handshake reply, or service
+  identity check failed). The request is now wiped on that failure, as it
+  already was after a successful send. The desktop app now also wipes its own
+  copy of the hidden-volume protection password once the request is built.
+- Share Safely: file-type detection for the report now comes from the
+  `wincmd-filetype` crate, the same table the Pro cleaner uses, so a file's
+  reported reason matches what the cleaner decided. It also recognises RF64
+  WAV, AVIF files whose major brand is `mif1`, FLAC with a leading ID3 tag,
+  MP4 files with a 256-byte `ftyp` box (no longer "icon"), other OpenDocument
+  kinds and `.mka`, and treats text with inline SVG (for example `.tsx`) as
+  text.
 - System Cleanup: a card whose clear scheduled in-use files for deletion at
   restart now shows "pending; verify after restart" for every category, not
   only App Launch Cache, and a clear that deliberately left protected or in-use
