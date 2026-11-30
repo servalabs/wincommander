@@ -1009,7 +1009,7 @@ const legacyDeepDfirCategories: LegacyCleanupCategory[] = [
   {
     id: 'inactiveUserProtectionMetadata',
     label: 'Inactive User Protection Metadata',
-    description: 'Protection metadata for OTHER/INACTIVE user profiles only',
+    description: 'Protection metadata for OTHER/INACTIVE user profiles only. Scan only.',
     icon: 'key',
     color: '#991b1b',
     severity: 'danger',
@@ -1017,7 +1017,8 @@ const legacyDeepDfirCategories: LegacyCleanupCategory[] = [
     systemWide: true,
     schedulable: false,
     getDataKey: 'getInactiveUserProtectionMetadataInfo',
-    clearDataKey: 'clearInactiveUserProtectionMetadata',
+    // Pro refuses this removal until account and recovery-key targets can be independently verified.
+    clearDataKey: '',
     confirmMessage: 'Clear protection metadata for OTHER/INACTIVE user profiles only? Deletion permanently breaks decryption for data protected by those profiles. This cannot be undone.',
     extractPreview: fileNamePreview,
   },

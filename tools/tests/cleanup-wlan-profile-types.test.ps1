@@ -7,6 +7,7 @@ $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.L
 . ([scriptblock]::Create($definition.Extent.Text))
 function Get-WCWlanSnapshot { @{ InterfaceCount=1; Profiles=@(@{ Name='all'; InterfaceId='adapter'; Flags=0 }, @{ Name='policy'; InterfaceId='adapter'; Flags=1 }, @{ Name='user'; InterfaceId='adapter'; Flags=2 }) } }
 function Assert-WCWlanSnapshot { param($Snapshot) }
+function Test-WCWlanNotInstalled { $false }
 $script:keyReads = 0
 function Get-WCWlanKey { param($InterfaceId, $Name) $script:keyReads++; "secret-$Name" }
 $result = Get-WlanProfiles -IncludeSecrets:$false

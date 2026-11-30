@@ -595,6 +595,19 @@ function Get-DnsCacheEntries {
             }
         }
 
+        # Windows preloads every hosts-file name into the DNS cache and reloads it
+        # straight after a flush, so those static entries are configuration, not
+        # lookup history (this includes WinCommander's own blocklist).
+        $hostsNames = @{}
+        if (Test-Path -LiteralPath $hostsPath) {
+            Get-Content -LiteralPath $hostsPath -ErrorAction SilentlyContinue | ForEach-Object {
+                $line = ($_ -replace '#.*$', '').Trim()
+                $fields = @($line -split '\s+' | Where-Object { $_ })
+                if ($fields.Count -lt 2) { return }
+                foreach ($hostName in $fields[1..($fields.Count - 1)]) { $hostsNames[$hostName.ToLowerInvariant().TrimEnd('.')] = $true }
+            }
+        }
+
         $isBlockedDomain = {
             param([string]$Name)
             if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
@@ -631,6 +644,12 @@ function Get-DnsCacheEntries {
         foreach ($c in $cache) {
             $name = ([string]$c.Entry).Trim()
             if ($FleetFiltered -and (& $isBlockedDomain $name)) { continue }
+            if (-not $FleetFiltered) {
+                if ($hostsNames.ContainsKey($name.ToLowerInvariant().TrimEnd('.'))) { continue }
+                # Windows also derives a reverse (PTR) record for every hosts-file line.
+                $ptrTarget = ([string]$c.Data).Trim().ToLowerInvariant().TrimEnd('.')
+                if ([int]$c.Type -eq 12 -and $ptrTarget -and $hostsNames.ContainsKey($ptrTarget)) { continue }
+            }
 
             # Retain the historic Fleet scope; local cleanup displays every DNS record.
             if ($FleetFiltered -and ($name.EndsWith(".in-addr.arpa", [System.StringComparison]::InvariantCultureIgnoreCase) -or
@@ -2292,6 +2311,9 @@ function Get-WlanProfiles {
         [bool]$IncludeSecrets = $false
     )
     try {
+        if (Test-WCWlanNotInstalled) {
+            return @{ profiles = @(); additionalProfiles = @(); total = 0; adapterCount = 0; noHardware = $true; status = 'not_applicable'; partial = $false; message = 'The WLAN service is not running and no saved Wi-Fi profiles exist.' }
+        }
         $snapshot = Get-WCWlanSnapshot
         Assert-WCWlanSnapshot $snapshot
         $allProfiles = @($snapshot.Profiles | ForEach-Object {
@@ -4758,6 +4780,13 @@ function Get-AdobeRecentInfo {
                                 $files.Add(@{ name = "Adobe $suffix value: $property"; path = $path; value = $item.GetValue($property, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); valueType = [string]$item.GetValueKind($property); sizeKB = 0; modified = '' })
                             } catch { $partial = $true }
                         }
+                        # Reader stores each recent document in its own c1, c2, ... subkey.
+                        foreach ($entry in @(Get-ChildItem -LiteralPath $path -ErrorAction Stop)) {
+                            try {
+                                $document = $entry.GetValue('tDIText', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                                $files.Add(@{ name = "Adobe $suffix entry: $(if ($document) { $document } else { $entry.PSChildName })"; path = $entry.PSPath; value = $document; valueType = 'Key'; sizeKB = 0; modified = '' })
+                            } catch { $partial = $true }
+                        }
                     } catch { $partial = $true }
                 }
             }
@@ -4919,7 +4948,8 @@ function Get-GeolocationCacheInfo {
         catch [System.Management.Automation.ItemNotFoundException] { $root = $null }
         if ($root) {
             if (-not $root.PSIsContainer) { throw 'Location cache is not a directory.' }
-            Get-ChildItem -LiteralPath $lfSvc -Recurse -File -Force -ErrorAction Stop | ForEach-Object {
+            # The location service recreates empty placeholder files as soon as it starts; they hold no location data.
+            Get-ChildItem -LiteralPath $lfSvc -Recurse -File -Force -ErrorAction Stop | Where-Object { $_.Length -gt 0 } | ForEach-Object {
                 $files.Add(@{ name = "Geolocation cache: $($_.FullName.Substring($lfSvc.Length).TrimStart('\'))"; path = $_.FullName; sizeKB = [math]::Round($_.Length / 1KB, 1); modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
                 $totalBytes += $_.Length
             }
@@ -4930,13 +4960,10 @@ function Get-GeolocationCacheInfo {
         try { $root = Get-Item -LiteralPath $locationConsent -ErrorAction Stop }
         catch [System.Management.Automation.ItemNotFoundException] { $root = $null }
         if ($root) {
-            foreach ($name in @($root.Property | Where-Object { $_ -notmatch '^PS' })) {
-                try {
-                    $files.Add(@{ name = "Location consent metadata: $name"; path = $locationConsent; value = $root.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); valueType = [string]$root.GetValueKind($name); sizeKB = 0; modified = '' })
-                } catch { $partial = $true }
-            }
+            # Only per-app last-used times are location history; the 'Value'
+            # entries are the user's location permissions and are not cleared.
             try {
-                Get-ChildItem -LiteralPath $locationConsent -Recurse -Force -ErrorAction Stop | ForEach-Object {
+                Get-ChildItem -LiteralPath $locationConsent -Recurse -Force -ErrorAction Stop | Where-Object { @($_.Property | Where-Object { $_ -in 'LastUsedTimeStart','LastUsedTimeStop' }).Count } | ForEach-Object {
                     $key = $_
                     $values = @{}
                     foreach ($name in @($key.Property | Where-Object { $_ -notmatch '^PS' })) {
@@ -5389,6 +5416,8 @@ function Get-EmbeddedWebCacheInfo {
                         if ($current.depth -lt 4) { $pending.Enqueue(@{ path=$directory.FullName; depth=$current.depth + 1 }) }
                         continue
                     }
+                    # WinCommander's own WebView profile holds this app's interface state; the clear never removes it.
+                    if ((Split-Path (Split-Path $directory.FullName -Parent) -Leaf) -like 'com.servalabs.*') { continue }
                     $sizeBytes = [long]0; $sizeIncomplete = $false
                     $cachePending = [Collections.Generic.Queue[object]]::new()
                     $cachePending.Enqueue(@{ path=$directory.FullName; depth=0 })
@@ -6214,11 +6243,13 @@ function Invoke-CleanupClearForUser {
                     $catResults[$cat] = if ($leftover -eq 0) { 'cleaned' } else { 'failed' }
                 }
                 'embeddedWebCache' {
-                    $dirs = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue)
+                    # WinCommander's own WebView profile holds this app's interface state.
+                    $isOwnProfile = { param($d) (Split-Path (Split-Path $d.FullName -Parent) -Leaf) -like 'com.servalabs.*' }
+                    $dirs = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue | Where-Object { -not (& $isOwnProfile $_) })
                     foreach ($d in $dirs) {
                         try { Remove-Item -Path $d.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch {}
                     }
-                    $leftover = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue).Count
+                    $leftover = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue | Where-Object { -not (& $isOwnProfile $_) }).Count
                     $catResults[$cat] = if ($leftover -eq 0) { 'cleaned' } else { 'failed' }
                 }
                 'explorerSearchHistory' {

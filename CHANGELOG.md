@@ -30,6 +30,37 @@ lists only a selection of those changes.
   MP4 files with a 256-byte `ftyp` box (no longer "icon"), other OpenDocument
   kinds and `.mka`, and treats text with inline SVG (for example `.tsx`) as
   text.
+- System Cleanup: a card whose clear scheduled in-use files for deletion at
+  restart now shows "pending; verify after restart" for every category, not
+  only App Launch Cache, and a clear that deliberately left protected or in-use
+  items in place shows why instead of "Failed". Scan fixes: Adobe Recent Files
+  counts Reader's per-document `cRecentFiles\cN` entries (it always showed 0);
+  DNS Cache no longer counts hosts-file names or the reverse records Windows
+  derives from them, which it reloads straight after a flush (the card could
+  never reach 0); Geolocation counts per-app usage times instead of the
+  location permission settings; Embedded Browser Cache never lists or clears
+  WinCommander's own WebView profile; Wi-Fi shows "Not applicable" when the
+  WLAN service is not running and no saved profiles exist. The
+  browser clear may run up to 15 minutes before the app reports an unknown
+  outcome (was 120 seconds). Inactive User Protection Metadata is scan-only,
+  matching the backend, which refuses that removal.
+- System Cleanup scheduled tasks (single-card and Auto-set), found by running
+  real schedules through Task Scheduler on a Windows Server 2025 VM:
+  - Files another process or the kernel holds open are scheduled for deletion
+    at restart (the restart request passed "" instead of NULL and was refused).
+    A live kernel trace log that even that refuses is reported as limited
+    coverage, not a failure.
+  - Recycle Bin no longer reports failure on an empty bin.
+  - Event Logs treats read-only channels (e.g. LiveId) as limited coverage.
+  - SSH State no longer fails when the Windows SSH agent is stopped.
+  - Remote Access Logs clears the same sources as its scan (AnyDesk
+    `connection_trace*.txt`, machine-wide TeamViewer).
+  - Geolocation clears per-app usage times in each signed-in user's hive and
+    keeps location permissions.
+  - Embedded Browser Cache no longer aborts at Windows' legacy junctions
+    (it never cleared anything before), never touches WinCommander's own
+    WebView profile, and removes an in-use profile at restart as a whole.
+
 - Share Safely (Scrub Meta): the results keep the two-column grid of file
   cards, but each card's "Will remove from this file" section is now one
   dropdown instead of a separate dropdown per kind of data. Collapsed, it

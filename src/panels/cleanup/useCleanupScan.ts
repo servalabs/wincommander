@@ -958,11 +958,12 @@ export function useCleanupScan({ schedulesEnabled, entitlementsReady, migrationE
         let error: string | undefined;
         try {
             const res = await clearer(allowDefaultExcluded);
-            const payload = res.data as { ok?: boolean; error?: boolean; message?: string; stdout?: string; coverageIncomplete?: boolean;
+            const payload = res.data as { ok?: boolean; error?: boolean; message?: string; stdout?: string; coverageIncomplete?: boolean; coverageNote?: string;
                 verifiedReset?: boolean; journals?: Array<{ drive?: string; beforeJournalId?: string; afterJournalId?: string }> } | undefined;
             backendSucceeded = payload?.ok === true && isCleanupCommandSuccessful(res);
             error = res.error || (payload?.error || payload?.ok === false ? payload.message || payload.stdout : undefined);
-            const bootScheduled = cat.id === 'amcache' && backendSucceeded
+            // Files held open by Windows are scheduled for deletion at restart.
+            const bootScheduled = backendSucceeded
                 ? Number(payload?.stdout?.match(/\bbootScheduled=(\d+)/i)?.[1] ?? 0)
                 : 0;
             const fresh = await loadSingleCategory(cat);
@@ -976,7 +977,7 @@ export function useCleanupScan({ schedulesEnabled, entitlementsReady, migrationE
                 return recordVerification({ result: resetVerified ? 'reset' : 'failed', before, after, removed: 0,
                     error: resetVerified ? undefined : 'Journal reset could not be verified by identity.' });
             }
-            const coverageNote = cleanupCoverageLimitation(cat.id, fresh.raw, payload?.coverageIncomplete === true);
+            const coverageNote = cleanupCoverageLimitation(cat.id, fresh.raw, payload?.coverageIncomplete === true, payload?.coverageNote);
             return recordVerification({ ...reconcileCleanupClear(before, after, backendSucceeded, !!coverageNote), before, after, error, coverageNote });
         } catch (cause) {
             const fresh = await loadSingleCategory(cat);

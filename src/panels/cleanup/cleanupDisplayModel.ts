@@ -14,8 +14,10 @@ export function hasLimitedCleanupCoverage(id: string, raw: unknown): boolean {
   return object(raw) && (raw.coverage === "limited" || (id === "srumData" && raw.historicalRecordsAvailable === false) || (id === "searchIndex" && typeof raw.coverage === "string" && raw.coverage.length > 0));
 }
 
-export function cleanupCoverageLimitation(id: string, raw: unknown, excludedProfiles: boolean): string | undefined {
-  if (id === "wlanProfiles" && excludedProfiles) return "Private or policy-managed profiles were excluded from cleanup.";
+export function cleanupCoverageLimitation(id: string, raw: unknown, receiptIncomplete: boolean, receiptNote?: string): string | undefined {
+  if (id === "wlanProfiles" && receiptIncomplete) return "Private or policy-managed profiles were excluded from cleanup.";
+  // A clear that deliberately left items in place (protected or in use) says why in its receipt.
+  if (receiptIncomplete && typeof receiptNote === "string" && receiptNote.trim()) return receiptNote.trim();
   if (!hasLimitedCleanupCoverage(id, raw)) return undefined;
   return object(raw) && typeof raw.coverageNote === "string" && raw.coverageNote.trim()
     ? raw.coverageNote.trim()
@@ -255,6 +257,9 @@ export function summarizeCleanupResult(input: { id: string; count: number; items
   if (input.id === "cellularHistory" && raw.noHardware === true && raw.status === "not_applicable" && input.count === 0 && Array.isArray(raw.files) && raw.files.length === 0) {
     // A PC without a cellular modem is a normal state: nothing to review, not a failed or partial scan.
     return { ...base, state: "empty", message: "Not applicable: no cellular adapter", nextStep: "This PC has no mobile broadband adapter, so there is no cellular connection history to review." };
+  }
+  if (input.id === "wlanProfiles" && raw.noHardware === true && raw.status === "not_applicable" && input.count === 0 && Array.isArray(raw.profiles) && raw.profiles.length === 0) {
+    return { ...base, state: "empty", message: "Not applicable: Wi-Fi not in use", nextStep: "The Windows WLAN service is not running and no saved Wi-Fi networks exist on this PC, so there is nothing to review." };
   }
   if (groupedKey && (!accountActivity || Array.isArray(groupedValue))) {
     // Only compare counts that the producer defines in the same units.
