@@ -20,12 +20,22 @@ fn same(link: &OpenedLink, identity: &crate::shared_shortcuts_file::LinkIdentity
     &link.identity == identity
 }
 
+// Setup can install a fresh public link while the original is parked. The
+// parked original is the one to restore, so the fresh link is surplus.
+fn discard_reinstalled(spec: &LinkSpec, original: &LinkOriginal) -> bool {
+    match open_link(&spec.original, &spec.target) {
+        Ok(Some(link)) if !same(&link, &original.identity) => delete_link(&link).is_ok(),
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
 fn original_private(spec: &LinkSpec, original: &LinkOriginal) -> bool {
     match open_link(&spec.backup, &spec.target) {
         Ok(Some(link)) => {
             same(&link, &original.identity)
                 && shared_shortcuts_acl::restrict(&link.file).is_ok()
-                && !super::entry_exists(&spec.original)
+                && discard_reinstalled(spec, original)
         }
         Ok(None) => {
             let Ok(Some(link)) = open_link(&spec.original, &spec.target) else {
@@ -48,6 +58,13 @@ fn original_private(spec: &LinkSpec, original: &LinkOriginal) -> bool {
 }
 
 fn original_public(spec: &LinkSpec, original: &LinkOriginal) -> bool {
+    let parked = matches!(
+        open_link(&spec.backup, &spec.target),
+        Ok(Some(link)) if same(&link, &original.identity)
+    );
+    if parked && !discard_reinstalled(spec, original) {
+        return false;
+    }
     match open_link(&spec.original, &spec.target) {
         Ok(Some(link)) => {
             same(&link, &original.identity)
@@ -206,6 +223,27 @@ fn remove_alias(journal: &mut Journal, index: usize, spec: &LinkSpec, state: &Pa
     save_alias(journal, state)
 }
 
+// A link installed after the claim snapshot (an update or repair) is
+// snapshotted now so it can be concealed and later restored exactly once.
+fn capture_late_original(journal: &mut Journal, index: usize, spec: &LinkSpec, state: &Path) {
+    if super::entry_exists(&spec.backup) {
+        return;
+    }
+    let Ok(Some(link)) = open_link(&spec.original, &spec.target) else {
+        return;
+    };
+    let Ok(acl) = shared_shortcuts_acl::snapshot(&link.file) else {
+        return;
+    };
+    journal.originals[index] = Some(LinkOriginal {
+        identity: link.identity,
+        acl,
+    });
+    if save_journal(state, journal).is_err() {
+        journal.originals[index] = None;
+    }
+}
+
 pub(super) fn reconcile(journal: &mut Journal, state: &Path, specs: &[LinkSpec; 2]) -> Outcome {
     let mode = journal.mode();
     let mut result = Outcome {
@@ -213,6 +251,9 @@ pub(super) fn reconcile(journal: &mut Journal, state: &Path, specs: &[LinkSpec; 
         managed: [false, false],
     };
     for (index, spec) in specs.iter().enumerate() {
+        if mode != Mode::Original && journal.originals[index].is_none() {
+            capture_late_original(journal, index, spec, state);
+        }
         let Some(original) = journal.originals[index].clone() else {
             if super::entry_exists(&spec.backup)
                 || super::entry_exists(&spec.calculator_backup)

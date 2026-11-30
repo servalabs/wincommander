@@ -123,8 +123,11 @@ the backend and private component before execution.
   Hide mode also on, the calculator shortcuts stay as the cover while the
   WinCommander shortcuts stay hidden. With an
   elevated app and available local service, the two shared WinCommander links
-  follow account claims for all users and are restored after all claims end.
-  Failures are reported; pinned shortcuts remain unchanged.
+  follow account claims for all users and are restored after all claims end;
+  Stealth mode shows the shared calculator. cover there, and the lock also
+  hides WinCommander from Installed apps. Updates add no WinCommander
+  shortcut while Hide or the lock is on. Failures are reported; pinned
+  shortcuts remain unchanged.
 - Auto Heal checks observed drift every minute while the app is running and
   retries failed repairs. Unavailable Windows status is not treated as OFF;
   changes requiring administrator access remain blocked without that access.

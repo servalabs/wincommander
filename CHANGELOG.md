@@ -207,6 +207,16 @@ lists only a selection of those changes.
   and no UAC prompt, with the Calculator lock on it opens the calculator, and
   otherwise it opens normally (an administrator may get the usual UAC prompt
   once). The Finish page no longer offers a second launch during an update.
+- Fix WinCommander reappearing in Start while Hide WinCommander, the
+  Calculator lock or Stealth mode is on. An update recreated the all-users
+  Start menu shortcut whenever the install predated the shortcut markers,
+  and the service then left that new link visible. Updates now add no
+  WinCommander shortcut while any of these modes is on (the first update
+  after they are off restores a missing one), the service conceals a link
+  that appears later and keeps exactly one when the modes end, Stealth mode
+  shows the shared "calculator." cover instead of nothing, and the
+  Calculator lock alone now also hides WinCommander from Installed apps.
+  Microsoft's Calculator is not touched.
 - Fix Stealth mode leaving no Calculator shortcut: with Hide WinCommander
   already on, turning the Calculator lock on restored the WinCommander
   shortcuts to the Hide snapshot instead of replacing them, so the Start menu

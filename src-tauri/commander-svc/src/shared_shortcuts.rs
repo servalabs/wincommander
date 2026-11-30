@@ -44,7 +44,13 @@ struct LinkOriginal {
 
 impl Journal {
     fn mode(&self) -> Mode {
-        if self.claims.values().any(|claim| claim.hide) {
+        // Stealth (hide and Calculator on one account) shows the shared
+        // Calculator cover; only a hide-only account keeps every link hidden.
+        if self
+            .claims
+            .values()
+            .any(|claim| claim.hide && !claim.calculator)
+        {
             Mode::Hidden
         } else if self.claims.values().any(|claim| claim.calculator) {
             Mode::Calculator
@@ -123,6 +129,9 @@ use store::{clean_old_alias_temps, entry_exists, paths, read_journal, save_journ
 
 #[path = "shared_shortcuts_reconcile.rs"]
 mod reconciliation;
+
+#[path = "shared_shortcuts_uninstall.rs"]
+mod uninstall_entry;
 
 fn capture_initial(specs: &[LinkSpec; 2]) -> Result<[Option<LinkOriginal>; 2], &'static str> {
     let mut originals = [None, None];
@@ -206,7 +215,12 @@ pub(crate) fn set_claim(sid: &str, kind: &str, active: bool) -> Result<ClaimRepl
     let path = root.join("state.json");
     let prior = read_journal(&path)?;
     if prior.is_none() && !active {
-        return Ok(inactive_without_journal(&specs));
+        let mut reply = inactive_without_journal(&specs);
+        if !uninstall_entry::reconcile(false) {
+            reply.status = "partial";
+            reply.warnings.push(uninstall_entry::FAILED);
+        }
+        return Ok(reply);
     }
     let had_journal = prior.is_some();
     let public_guards: Vec<_> = specs
@@ -238,20 +252,29 @@ pub(crate) fn set_claim(sid: &str, kind: &str, active: bool) -> Result<ClaimRepl
         }
     }
     journal.set_claim(sid, kind, active);
-    // No installed shared links exist on this machine. Do not persist an
-    // empty-original journal: a later installer can add links, and the next
-    // claim must snapshot those originals before changing them.
+    // No installed shared links exist on this machine. An active claim is
+    // still persisted: setup reads it to keep links away, and reconciliation
+    // snapshots any link that appears later before concealing it.
     if no_managed_shared_links(&journal, &specs) {
-        if had_journal {
+        if journal.mode() != Mode::Original {
+            save_journal(&path, &journal)?;
+        } else if had_journal {
             std::fs::remove_file(&path).map_err(|_| UNAVAILABLE)?;
         }
+        let entry_ok = uninstall_entry::reconcile(journal.mode() != Mode::Original);
         return Ok(ClaimReply {
-            status: if journal.mode() == Mode::Original {
+            status: if !entry_ok {
+                "partial"
+            } else if journal.mode() == Mode::Original {
                 "restored"
             } else {
                 "hidden"
             },
-            warnings: Vec::new(),
+            warnings: if entry_ok {
+                Vec::new()
+            } else {
+                vec![uninstall_entry::FAILED]
+            },
             managed: Managed {
                 desktop: false,
                 start: false,
@@ -267,21 +290,25 @@ pub(crate) fn set_claim(sid: &str, kind: &str, active: bool) -> Result<ClaimRepl
     if outcome.complete && journal.mode() == Mode::Original {
         std::fs::remove_file(&path).map_err(|_| UNAVAILABLE)?;
     }
+    let entry_ok = uninstall_entry::reconcile(journal.mode() != Mode::Original);
     #[cfg(debug_assertions)]
     crate::diagnostics::record_shared_shortcut_stage("store_end", trace_started);
+    let mut warnings = Vec::new();
+    if !outcome.complete {
+        warnings.push(PARTIAL);
+    }
+    if !entry_ok {
+        warnings.push(uninstall_entry::FAILED);
+    }
     Ok(ClaimReply {
-        status: if !outcome.complete {
+        status: if !warnings.is_empty() {
             "partial"
         } else if journal.mode() != Mode::Original {
             "hidden"
         } else {
             "restored"
         },
-        warnings: if outcome.complete {
-            Vec::new()
-        } else {
-            vec![PARTIAL]
-        },
+        warnings,
         managed: Managed {
             desktop: outcome.managed[0],
             start: outcome.managed[1],
@@ -317,10 +344,22 @@ mod tests {
 
         journal.set_claim("S-1-5-21-101", "calculator", true);
         journal.set_claim("S-1-5-21-101", "hide", true);
+        assert_eq!(journal.mode(), Mode::Calculator);
         journal.set_claim("S-1-5-21-101", "calculator", false);
         assert_eq!(journal.mode(), Mode::Hidden);
         journal.set_claim("S-1-5-21-101", "hide", false);
         assert_eq!(journal.mode(), Mode::Original);
+    }
+
+    #[test]
+    fn stealth_mode_uses_the_calculator_cover_for_machine_wide_links() {
+        let mut journal = empty();
+        journal.set_claim("S-1-5-21-101", "hide", true);
+        journal.set_claim("S-1-5-21-101", "calculator", true);
+        assert_eq!(journal.mode(), Mode::Calculator);
+        // Another account hiding without a lock must not gain a cover link.
+        journal.set_claim("S-1-5-21-202", "hide", true);
+        assert_eq!(journal.mode(), Mode::Hidden);
     }
 
     #[test]

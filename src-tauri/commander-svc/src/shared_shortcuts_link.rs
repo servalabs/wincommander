@@ -5,12 +5,24 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::{
-    System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistStream, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED, STREAM_SEEK_SET,
+    Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+    System::{
+        Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistStream,
+            StructuredStorage::{PropVariantClear, PROPVARIANT},
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, STREAM_SEEK_SET,
+        },
+        Variant::VT_LPWSTR,
     },
-    UI::Shell::{IShellLinkW, SHCreateMemStream, ShellLink, SLGP_RAWPATH},
+    UI::Shell::{
+        IShellLinkW, PropertiesSystem::IPropertyStore, SHCreateMemStream, SHStrDupW, ShellLink,
+        SLGP_RAWPATH,
+    },
 };
+
+// The calculator window runs under this AUMID; sharing it lets the taskbar
+// group and pin the cover rather than the WinCommander executable.
+const CALCULATOR_APP_ID: &str = "Calculator";
 
 pub(super) fn calculator_bytes(target: &Path) -> Option<Vec<u8>> {
     if !target.is_absolute() || !target.is_file() {
@@ -24,6 +36,16 @@ pub(super) fn calculator_bytes(target: &Path) -> Option<Vec<u8>> {
             let wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
             link.SetPath(PCWSTR(wide.as_ptr())).ok()?;
             link.SetIconLocation(PCWSTR(wide.as_ptr()), 0).ok()?;
+            let properties: IPropertyStore = link.cast().ok()?;
+            let app_id: Vec<u16> = CALCULATOR_APP_ID.encode_utf16().chain(Some(0)).collect();
+            let mut value = PROPVARIANT::default();
+            (*value.Anonymous.Anonymous).vt = VT_LPWSTR;
+            (*value.Anonymous.Anonymous).Anonymous.pwszVal =
+                SHStrDupW(PCWSTR(app_id.as_ptr())).ok()?;
+            let stored = properties.SetValue(&PKEY_AppUserModel_ID, &value);
+            let _ = PropVariantClear(&mut value);
+            stored.ok()?;
+            properties.Commit().ok()?;
             let persistence: IPersistStream = link.cast().ok()?;
             let stream = SHCreateMemStream(None)?;
             persistence.Save(&stream, true).ok()?;
@@ -119,6 +141,31 @@ mod tests {
         let bytes = calculator_bytes(&target).unwrap();
         assert_eq!(target_from_bytes(&bytes), Some(target.clone()));
         assert!(calculator_icon_matches(&bytes, &target));
+        let app_id = unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let text = app_id_of(&bytes);
+            CoUninitialize();
+            text
+        };
+        assert_eq!(app_id, CALCULATOR_APP_ID);
+    }
+
+    // COM objects are released on return, before the caller uninitializes COM.
+    unsafe fn app_id_of(bytes: &[u8]) -> String {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        let persistence: IPersistStream = link.cast().unwrap();
+        persistence
+            .Load(&SHCreateMemStream(Some(bytes)).unwrap())
+            .unwrap();
+        let properties: IPropertyStore = link.cast().unwrap();
+        let value = properties.GetValue(&PKEY_AppUserModel_ID).unwrap();
+        value
+            .Anonymous
+            .Anonymous
+            .Anonymous
+            .pwszVal
+            .to_string()
+            .unwrap()
     }
 
     #[test]
