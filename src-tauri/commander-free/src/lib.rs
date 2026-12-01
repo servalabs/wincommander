@@ -1889,6 +1889,13 @@ pub fn run() {
     #[cfg(windows)]
     if !cli_mode {
         let cli_args: Vec<String> = std::env::args().collect();
+        // Helper modes act on caller-chosen paths. Accept one only as the
+        // exact first argument of a non-elevated-relaunch invocation; a helper
+        // flag anywhere else is refused outright rather than reaching the
+        // single-instance forwarder or an elevated process.
+        if let Err(code) = startup_elevation::helper_mode_invocation(&cli_args) {
+            std::process::exit(code);
+        }
         if cli_args.iter().any(|a| a == "--safe-copy") {
             safe_clip::handle_safe_copy_cli(&cli_args);
             // Safe Copy's STA publisher has already handed the cleaned file

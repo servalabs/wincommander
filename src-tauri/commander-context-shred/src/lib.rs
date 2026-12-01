@@ -19,6 +19,7 @@ use rand::{rngs::SysRng, TryRng};
 
 #[cfg(windows)]
 mod identity;
+mod roots;
 
 fn normalized(path: &Path) -> String {
     let value = path.to_string_lossy().replace('/', "\\");
@@ -27,45 +28,6 @@ fn normalized(path: &Path) -> String {
         .unwrap_or(&value)
         .trim_end_matches('\\')
         .to_ascii_lowercase()
-}
-
-fn protected_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    for variable in [
-        "SystemRoot",
-        "windir",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramData",
-        "PUBLIC",
-        "USERPROFILE",
-    ] {
-        if let Ok(value) = std::env::var(variable) {
-            if !value.is_empty() {
-                roots.push(PathBuf::from(value));
-            }
-        }
-    }
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(parent) = executable.parent() {
-            roots.push(parent.to_path_buf());
-        }
-    }
-    roots
-}
-
-fn system_roots() -> Vec<PathBuf> {
-    let mut roots = protected_roots();
-    roots.retain(|root| {
-        let value = normalized(root);
-        !std::env::var("USERPROFILE")
-            .ok()
-            .is_some_and(|profile| value == normalized(Path::new(&profile)))
-            && !std::env::var("PUBLIC")
-                .ok()
-                .is_some_and(|public| value == normalized(Path::new(&public)))
-    });
-    roots
 }
 
 fn is_target_or_ancestor_of_protected_root(target: &Path, roots: &[PathBuf]) -> bool {
@@ -169,8 +131,10 @@ fn validate_target(raw_path: &str) -> Result<PathBuf, String> {
     if !metadata.is_file() && !metadata.is_dir() {
         return Err("refused unsupported Explorer target type".into());
     }
-    if is_target_or_ancestor_of_protected_root(&target, &protected_roots())
-        || is_descendant_of_system_root(&target, &system_roots())
+    let roots = roots::protected_roots();
+    if roots::is_volume_root(&target)
+        || is_target_or_ancestor_of_protected_root(&target, &roots.exact)
+        || is_descendant_of_system_root(&target, &roots.subtree)
     {
         return Err("refused protected Explorer target".into());
     }
