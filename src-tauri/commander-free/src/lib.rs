@@ -238,6 +238,20 @@ pub fn run_machine_pro_update_if_requested(args: &[String]) -> Option<i32> {
     pro_install::run_machine_pro_update_if_requested(args)
 }
 
+/// The installer's post-install step: record an installed Pro image for the
+/// vault service (see `pro_install::record`).
+pub fn run_verify_pro_install_if_requested(args: &[String]) -> Option<i32> {
+    #[cfg(windows)]
+    {
+        pro_install::run_verify_pro_install_if_requested(args)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        None
+    }
+}
+
 /// Release the current device's paid seat without constructing the desktop
 /// runtime. NSIS invokes this only for an explicit uninstall, never `/UPDATE`.
 /// A failed release returns a classified non-zero code (see
@@ -1900,6 +1914,7 @@ pub fn run() {
         // flag anywhere else is refused outright rather than reaching the
         // single-instance forwarder or an elevated process.
         if let Err(code) = startup_elevation::helper_mode_invocation(&cli_args) {
+            eprintln!("WinCommander: refused. An Explorer helper flag must be the first argument, appear once, and never accompany the elevated-relaunch flag.");
             std::process::exit(code);
         }
         if cli_args.iter().any(|a| a == "--safe-copy") {
@@ -2014,6 +2029,11 @@ pub fn run() {
             // the forwarded args.  Nothing more to do.
             std::process::exit(0);
         }
+    }
+    // An elevated start records an existing Pro image for the vault service.
+    #[cfg(windows)]
+    if !cli_mode {
+        pro_install::verify_install_record_in_background();
     }
     // Fail loud if the Edge WebView2 runtime is missing — otherwise the webview
     // window silently never paints (the #1 portable failure mode on a clean

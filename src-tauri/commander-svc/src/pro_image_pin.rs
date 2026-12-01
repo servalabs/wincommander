@@ -49,6 +49,10 @@ pub(crate) fn pin(path: &Path) -> Result<PinnedProImage, &'static str> {
     // Debug services run a locally built `.dev` payload that has no release
     // pin or install record; ownership and ACL checks above still apply.
     if !cfg!(debug_assertions) && !hash_is_accepted(&sha256, &install_record_sha256(path)) {
+        // The service never writes the record; an administrator-run WinCommander does.
+        eprintln!(
+            "[wincommander-svc] Pro image is not a pinned release and has no administrator-written install record for its hash; start WinCommander as administrator once, or reinstall Pro from Settings"
+        );
         return Err("broker_rejected");
     }
     Ok(PinnedProImage { _file: file, sha256 })
@@ -187,6 +191,35 @@ mod tests {
         assert!(std::fs::rename(&image, temp.join("moved.exe")).is_err());
         assert_eq!(hash(&pinned).unwrap().len(), 64);
         drop(pinned);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn an_editable_install_record_is_ignored() {
+        // Created by this process under a temp root: user-owned, so it is
+        // exactly a record a standard user could have written.
+        let temp = tempfile_dir();
+        let image = temp.join("wincommander-pro.exe");
+        std::fs::write(&image, b"planted").unwrap();
+        std::fs::write(
+            temp.join(INSTALL_RECORD_NAME),
+            format!(r#"{{"sha256":"{}"}}"#, "ab".repeat(32)),
+        )
+        .unwrap();
+        assert_eq!(install_record_sha256(&image), None);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_record_for_another_image_does_not_accept_this_one() {
+        let recorded = Some("cd".repeat(32));
+        assert!(!hash_is_accepted(&"ab".repeat(32), &recorded));
+    }
+
+    #[test]
+    fn a_missing_image_is_reported_as_not_installed() {
+        let temp = tempfile_dir();
+        assert_eq!(open_locked(&temp.join("absent.exe")).err(), Some("pro_not_installed"));
         let _ = std::fs::remove_dir_all(&temp);
     }
 

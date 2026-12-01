@@ -131,6 +131,11 @@ fn main() {
     if let Some(exit_code) = wincommander_lib::run_machine_pro_update_if_requested(&args) {
         std::process::exit(exit_code);
     }
+    // Installer post-install step: record an existing Pro image for the vault
+    // service. Handled before GUI startup so it never opens a window.
+    if let Some(exit_code) = wincommander_lib::run_verify_pro_install_if_requested(&args) {
+        std::process::exit(exit_code);
+    }
     // A true NSIS uninstall releases the device seat before removing the
     // executable. `/UPDATE` never passes this argument, so updates retain the
     // existing token and seat without asking the user to activate again.

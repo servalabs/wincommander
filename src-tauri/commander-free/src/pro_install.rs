@@ -44,6 +44,13 @@ mod pro_manifest_body;
 mod update_process;
 #[path = "pro_update_replace.rs"]
 mod update_replace;
+#[cfg(windows)]
+#[path = "pro_install/record.rs"]
+mod record;
+#[cfg(windows)]
+pub use record::run_verify_pro_install_if_requested;
+#[cfg(windows)]
+pub(crate) use record::verify_in_background as verify_install_record_in_background;
 use update_process::stop_running_pro_at_path;
 
 pub(crate) fn pro_operation_lease() -> Result<Option<update_guard::ImageLease>, String> {
@@ -537,7 +544,10 @@ fn write_pro_install_metadata(
     };
     let bytes =
         serde_json::to_vec_pretty(&metadata).map_err(|e| format!("disk:metadata encode: {}", e))?;
-    atomic_replace_shared_file(&path, &bytes)
+    atomic_replace_shared_file(&path, &bytes)?;
+    // The service trusts the record only if an administrator owns it.
+    crate::paths::machine_security::adopt_admin_file(&path, true)
+        .map_err(|error| format!("disk:metadata owner: {error}"))
 }
 
 fn remove_file_if_present(
