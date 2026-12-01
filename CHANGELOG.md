@@ -10,6 +10,16 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Free no longer includes the tweaks that turned off Windows security audit
+  logging (`Disable-AuditLogging`) or PowerShell script-block and module
+  logging (`Disable-ScriptBlockLogging`). The restore commands
+  (`Enable-AuditLogging`, `Enable-ScriptBlockLogging`) remain and no longer
+  need a licence, so anyone who applied the old tweaks can undo them.
+- Removed the unused `productivityEngineStealthEnabled` setting. Older
+  settings files that still contain it load normally.
+- Added [TRANSPARENCY.md](TRANSPARENCY.md): what runs on the PC, what Fleet
+  can and cannot do, and how the anti-coercion features work.
+
 - Fleet: camera availability is reported on its own whenever it changes, so a
   device with no camera (or used over Remote Desktop) no longer shows "Not
   reported" in Fleet. A Privacy Shield request that cannot run in the current

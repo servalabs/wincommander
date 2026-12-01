@@ -222,6 +222,9 @@ recalled. Unsupported driver identities fail closed.
 
 ## Privacy and managed monitoring
 
+For a plain-language list of what runs on the PC, what Fleet can and cannot do,
+and how the anti-coercion features behave, see [TRANSPARENCY.md](TRANSPARENCY.md).
+
 Free is local-first. Operational state and local search indexes remain on the
 device unless the user enrolls it into an organization-managed Fleet service or
 explicitly uses a network-backed capability.

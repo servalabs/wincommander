@@ -11,7 +11,7 @@ One command console to switch off Microsoft's tracking, block trackers on your n
 [![Platform: Windows 11 + Server](https://img.shields.io/badge/platform-Windows%2011%20%2B%20Server-0078D4)](https://github.com/servalabs/wincommander/releases)
 [![Telemetry: zero](https://img.shields.io/badge/telemetry-zero-brightgreen)](SECURITY.md)
 
-[**Download**](https://github.com/servalabs/wincommander/releases) · [Features](FEATURES.md) · [Security](SECURITY.md) · [Why it exists](POSITIONING.md)
+[**Download**](https://github.com/servalabs/wincommander/releases) · [Features](FEATURES.md) · [Security](SECURITY.md) · [Transparency](TRANSPARENCY.md) · [Why it exists](POSITIONING.md)
 
 </div>
 
@@ -78,6 +78,7 @@ on the GitHub Release:
 | [FEATURES.md](FEATURES.md)         | Public capability and Free/Pro/Fleet/Investigator boundary    |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Public architecture, trust boundaries, and source map         |
 | [SECURITY.md](SECURITY.md)         | Threat model, security posture, how to report a vulnerability |
+| [TRANSPARENCY.md](TRANSPARENCY.md) | What runs on your PC, what Fleet can and cannot do, anti-coercion features |
 | [PERFORMANCE.md](PERFORMANCE.md)   | Responsiveness design and public measurement status           |
 | [POSITIONING.md](POSITIONING.md)   | Who it's for and how it compares to alternatives              |
 | [NON-GOALS.md](NON-GOALS.md)       | What WinCommander deliberately is not                         |
