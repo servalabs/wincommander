@@ -8,8 +8,21 @@
 //! Pro guard installer's `Assert-GuardDataRoot`, a folder is accepted only
 //! when its owner is SYSTEM, Administrators or TrustedInstaller and no other
 //! account has write access. An elevated or SYSTEM process repairs a
-//! non-compliant folder by taking ownership and resetting its ACL; any other
-//! process refuses to use it.
+//! non-compliant folder; any other process refuses to use it.
+//!
+//! The repair never lets a path-based tool recurse: `takeown /R` and
+//! `icacls /T` follow junctions, so a link planted inside the folder would
+//! have made the elevated process re-own or re-permission whatever it points
+//! at. Instead every object is opened with `FILE_FLAG_OPEN_REPARSE_POINT`,
+//! its type is read from that same handle, and its security descriptor is set
+//! through that handle (`SetKernelObjectSecurity`, which does not propagate).
+//! A folder is locked before its children are listed, so a standard user
+//! cannot add or swap entries while the walk runs. Reparse points are deleted
+//! (the link, never its target). A child is kept only when it is itself owned
+//! by an administrator account with no foreign write access, which shows a
+//! standard user could not have created or edited it; everything else is
+//! deleted, so a planted file does not become trusted by the folder's new
+//! owner.
 
 use std::path::{Path, PathBuf};
 
@@ -23,13 +36,18 @@ pub(crate) const MACHINE_EXECUTABLE_SUBDIRS: [&str; 6] = [
     "ShellPriority",
 ];
 
-/// Same SIDs and rights as the machine root: SYSTEM/Administrators full,
-/// Users read and execute. The `/inheritance:r` makes the DACL protected.
-pub(crate) const ADMIN_ONLY_GRANTS: [&str; 3] = [
-    "*S-1-5-18:(OI)(CI)F",
-    "*S-1-5-32-544:(OI)(CI)F",
-    "*S-1-5-32-545:(OI)(CI)RX",
-];
+/// Folders whose consumers require SYSTEM and Administrators only, with no
+/// `Users` entry at all (Pro's Scanner setup refuses any other account on its
+/// root; Fleet-tools and ShellPriority are written and run only by SYSTEM or
+/// an administrator). Every other folder gives `Users` read and execute, as
+/// the machine root does.
+const ADMIN_ONLY_FOLDERS: [&str; 3] = ["fleet-tools", "Scanner", "ShellPriority"];
+
+fn users_may_read(path: &Path) -> bool {
+    !path
+        .file_name()
+        .is_some_and(|name| ADMIN_ONLY_FOLDERS.iter().any(|folder| name.eq_ignore_ascii_case(folder)))
+}
 
 /// Write-class rights: GENERIC_ALL/WRITE, WRITE_OWNER, WRITE_DAC, DELETE,
 /// FILE_WRITE_DATA/ADD_FILE, APPEND_DATA/ADD_SUBDIRECTORY, WRITE_EA,
@@ -45,6 +63,23 @@ pub(crate) enum FolderTrust {
     Missing,
     AdminOnly,
     Untrusted,
+}
+
+static REPAIR_FAILURES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_failure(message: String) {
+    // Not log_message: logging reads settings, which re-enters machine_data_dir.
+    eprintln!("[Paths] machine folder repair: {message}");
+    if let Ok(mut failures) = REPAIR_FAILURES.lock() {
+        if failures.len() < 32 {
+            failures.push(message);
+        }
+    }
+}
+
+/// Failures recorded by earlier repair attempts in this process.
+pub(crate) fn repair_failures() -> Vec<String> {
+    REPAIR_FAILURES.lock().map(|failures| failures.clone()).unwrap_or_default()
 }
 
 /// Verify `path`; repair it when this process may, otherwise refuse.
@@ -70,10 +105,15 @@ pub(crate) fn repair_machine_folders(root: &Path) {
     if !process_may_repair() {
         return;
     }
-    for dir in std::iter::once(root.to_path_buf()).chain(subdirs(root)) {
+    // The root goes first and gates the rest: until it is locked, a standard
+    // user who owns it can still swap the folders below it.
+    if let Err(error) = require_admin_only_dir(root) {
+        note_failure(error);
+        return;
+    }
+    for dir in subdirs(root) {
         if let Err(error) = require_admin_only_dir(&dir) {
-            // Not log_message: logging reads settings, which re-enters machine_data_dir.
-            eprintln!("[Paths] machine folder repair failed: {error}");
+            note_failure(error);
         }
     }
 }
@@ -100,52 +140,34 @@ pub(crate) fn inspect(path: &Path) -> Result<FolderTrust, String> {
     }
 }
 
-/// The root keeps its user data; only its own owner/ACL is reset. Executable
-/// folders are reset recursively so planted files lose foreign ACEs too.
+/// The root keeps its user data: only its own owner and ACL are reset. An
+/// executable folder is walked through handles (see the module comment).
 fn repair(path: &Path) -> Result<(), String> {
-    let target = path.to_string_lossy().to_string();
     let is_root = path
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case(crate::paths::APP_DIR_NAME));
-    let mut takeown = vec![target.clone(), "/A".into()];
-    let mut owner = vec![target.clone(), "/setowner".into(), "*S-1-5-32-544".into(), "/C".into(), "/Q".into()];
-    if !is_root {
-        takeown.extend(["/R".into(), "/D".into(), "Y".into()]);
-        owner.push("/T".into());
-    }
-    let mut takeown_args = vec!["/F".to_string()];
-    takeown_args.extend(takeown);
-    run_system32("takeown.exe", &takeown_args)?;
-    run_system32("icacls.exe", &owner)?;
-    if !is_root {
-        // Drop every explicit ACE below the folder; children then inherit.
-        run_system32("icacls.exe", &[target.clone(), "/reset".into(), "/T".into(), "/C".into(), "/Q".into()])?;
-    }
-    let mut grant = vec![target, "/inheritance:r".into(), "/grant:r".into()];
-    grant.extend(ADMIN_ONLY_GRANTS.iter().map(|grant| grant.to_string()));
-    run_system32("icacls.exe", &grant)
-}
-
-fn run_system32(program: &str, args: &[String]) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let exe = crate::paths::system_directory()?.join(program);
-        let output = std::process::Command::new(exe)
-            .args(args)
-            .creation_flags(0x0800_0000)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|error| format!("{program} could not start: {error}"))?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(format!("{program} failed ({})", output.status))
-        }
+        windows_impl::repair(path, is_root, users_may_read(path))
     }
     #[cfg(not(windows))]
     {
-        let _ = (program, args);
+        let _ = (path, is_root);
+        Ok(())
+    }
+}
+
+/// Give a file this elevated process just wrote the administrator-only owner
+/// and ACL. A token whose default owner is the user would otherwise leave
+/// it as untrusted as a planted file.
+pub(crate) fn adopt_admin_file(path: &Path, users_read: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows_impl::adopt_file(path, users_read)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, users_read);
         Ok(())
     }
 }
@@ -190,17 +212,25 @@ pub(crate) fn subdirs(root: &Path) -> Vec<PathBuf> {
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{FolderTrust, TRUSTED_INSTALLER_SID, WRITE_MASK};
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use super::{FolderTrust, OBJECT_WRITE_MASK, TRUSTED_INSTALLER_SID, WRITE_MASK};
+    use std::fs::File;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, LocalFree, HANDLE},
+        Foundation::{CloseHandle, LocalFree, HANDLE, LUID},
         Security::{
-            Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW, GetSecurityInfo, SE_FILE_OBJECT},
-            CreateWellKnownSid, EqualSid, GetAce, GetTokenInformation, IsValidSid, TokenUser,
-            WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-            DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, TOKEN_QUERY,
-            TOKEN_USER,
+            AdjustTokenPrivileges,
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                ConvertStringSidToSidW, GetSecurityInfo, SE_FILE_OBJECT,
+            },
+            CreateWellKnownSid, EqualSid, GetAce, GetTokenInformation, IsValidSid,
+            LookupPrivilegeValueW, SetKernelObjectSecurity, TokenUser, WinBuiltinAdministratorsSid,
+            WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
+            INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+            TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -211,12 +241,235 @@ mod windows_impl {
     };
 
     const READ_CONTROL: u32 = 0x0002_0000;
+    const WRITE_DAC: u32 = 0x0004_0000;
+    const WRITE_OWNER: u32 = 0x0008_0000;
+    const SDDL_REVISION_1: u32 = 1;
+    /// Deeper than any real executable folder; a deeper tree is hostile.
+    const MAX_DEPTH: usize = 24;
+
+    /// Owner Administrators, protected DACL: SYSTEM and Administrators full
+    /// control (0x1f01ff) and, where the folder allows it, Users read and
+    /// execute (0x1200a9). Folders inherit to new children; files do not.
+    fn descriptor(directory: bool, users_read: bool) -> String {
+        let inherit = if directory { "OICI" } else { "" };
+        let users = if users_read { format!("(A;{inherit};0x1200a9;;;BU)") } else { String::new() };
+        format!("O:BAD:P(A;{inherit};0x1f01ff;;;SY)(A;{inherit};0x1f01ff;;;BA){users}")
+    }
 
     struct Local(*mut core::ffi::c_void);
     impl Drop for Local {
         fn drop(&mut self) {
             unsafe { LocalFree(self.0) };
         }
+    }
+
+    /// Enables the privileges that let an administrator open and re-own
+    /// another account's folder, and switches them off again afterwards.
+    struct Privileges(Vec<LUID>);
+
+    impl Privileges {
+        fn enable() -> Self {
+            let mut enabled = Vec::new();
+            for name in ["SeTakeOwnershipPrivilege", "SeRestorePrivilege", "SeBackupPrivilege"] {
+                let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                let mut luid = LUID { LowPart: 0, HighPart: 0 };
+                // SAFETY: `wide` is NUL-terminated and `luid` is a valid out parameter.
+                if unsafe { LookupPrivilegeValueW(std::ptr::null(), wide.as_ptr(), &mut luid) } != 0
+                    && Self::set(&luid, SE_PRIVILEGE_ENABLED)
+                {
+                    enabled.push(luid);
+                }
+            }
+            Self(enabled)
+        }
+
+        fn set(luid: &LUID, attributes: u32) -> bool {
+            // SAFETY: the token handle is closed on every path and the
+            // privilege structure lives for the call.
+            unsafe {
+                let mut token: HANDLE = std::ptr::null_mut();
+                if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
+                    return false;
+                }
+                let privileges = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES { Luid: *luid, Attributes: attributes }],
+                };
+                let ok = AdjustTokenPrivileges(token, 0, &privileges, 0, std::ptr::null_mut(), std::ptr::null_mut()) != 0;
+                CloseHandle(token);
+                ok
+            }
+        }
+    }
+
+    impl Drop for Privileges {
+        fn drop(&mut self) {
+            for luid in &self.0 {
+                Self::set(luid, 0);
+            }
+        }
+    }
+
+    fn open_for_repair(path: &Path, share: u32) -> std::io::Result<File> {
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+            .share_mode(share)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    fn attributes(file: &File) -> std::io::Result<u32> {
+        file.metadata().map(|metadata| metadata.file_attributes())
+    }
+
+    /// Replace the owner and DACL through the open handle. This does not
+    /// propagate to children, so it cannot reach anything the handle does not.
+    fn lock(file: &File, directory: bool, users_read: bool) -> Result<(), String> {
+        let text: Vec<u16> = descriptor(directory, users_read).encode_utf16().chain(Some(0)).collect();
+        let mut sd = std::ptr::null_mut();
+        // SAFETY: `text` is NUL-terminated; Windows allocates `sd`, freed by the guard.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut())
+        } == 0
+        {
+            return Err("could not build the folder security descriptor".into());
+        }
+        let _sd = Local(sd);
+        // SAFETY: the handle is open with WRITE_DAC/WRITE_OWNER; `sd` is a valid descriptor.
+        let applied = unsafe {
+            SetKernelObjectSecurity(
+                file.as_raw_handle(),
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                sd,
+            )
+        };
+        if applied == 0 {
+            return Err(format!("could not set owner and permissions: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    fn remove_entry(path: &Path, attributes: u32) -> std::io::Result<()> {
+        // A link (file or directory) is removed itself; its target is untouched.
+        if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            std::fs::remove_dir(path)
+        } else {
+            std::fs::remove_file(path)
+        }
+    }
+
+    /// Open `path` as a real, non-link directory this process may lock. A link
+    /// or file squatting on the name is deleted and a fresh folder created.
+    fn open_plain_dir(path: &Path) -> Result<File, String> {
+        for _ in 0..3 {
+            match open_for_repair(path, FILE_SHARE_READ | FILE_SHARE_WRITE) {
+                Ok(file) => {
+                    let attributes = attributes(&file).map_err(|error| error.to_string())?;
+                    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                        return Ok(file);
+                    }
+                    drop(file);
+                    remove_entry(path, attributes)
+                        .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir(path).map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+                }
+                Err(error) => return Err(format!("cannot open {}: {error}", path.display())),
+            }
+        }
+        Err(format!("{} could not be replaced by a plain folder", path.display()))
+    }
+
+    pub(super) fn repair(path: &Path, is_root: bool, users_read: bool) -> Result<(), String> {
+        let _privileges = Privileges::enable();
+        let dir = open_plain_dir(path)?;
+        lock(&dir, true, users_read).map_err(|error| format!("{}: {error}", path.display()))?;
+        if is_root {
+            return Ok(());
+        }
+        let mut errors = Vec::new();
+        walk(path, users_read, false, 0, &mut errors);
+        drop(dir);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
+    pub(super) fn adopt_file(path: &Path, users_read: bool) -> Result<(), String> {
+        let _privileges = Privileges::enable();
+        let file = open_for_repair(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+        let attributes = attributes(&file).map_err(|error| error.to_string())?;
+        if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(format!("{} is not a plain file", path.display()));
+        }
+        lock(&file, false, users_read).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// `purge` deletes everything below `dir`; otherwise a child survives only
+    /// if it was administrator-only before this repair touched it.
+    fn walk(dir: &Path, users_read: bool, purge: bool, depth: usize, errors: &mut Vec<String>) {
+        if depth > MAX_DEPTH {
+            errors.push(format!("{} is nested too deeply", dir.display()));
+            return;
+        }
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                errors.push(format!("cannot list {}: {error}", dir.display()));
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Err(error) = visit(&path, users_read, purge, depth, errors) {
+                errors.push(format!("{}: {error}", path.display()));
+            }
+        }
+    }
+
+    fn visit(path: &Path, users_read: bool, purge: bool, depth: usize, errors: &mut Vec<String>) -> Result<(), String> {
+        let listed = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata.file_attributes(),
+            // Removed by its own owner since it was listed; nothing to repair.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        if listed & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return remove_entry(path, listed).map_err(|error| format!("cannot remove link: {error}"));
+        }
+        let directory = listed & FILE_ATTRIBUTE_DIRECTORY != 0;
+        // A directory is held without delete sharing while it is walked, so it
+        // cannot be renamed away and replaced under the path being listed.
+        let share = if directory {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        };
+        let file = open_for_repair(path, share).map_err(|error| format!("cannot open: {error}"))?;
+        let opened = attributes(&file).map_err(|error| error.to_string())?;
+        if opened & FILE_ATTRIBUTE_REPARSE_POINT != 0 || (opened & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+            // Swapped between the listing and the open: do not touch it.
+            return Err("changed while it was being repaired".into());
+        }
+        let keep = !purge && handle_is_admin_only(&file, OBJECT_WRITE_MASK).unwrap_or(false);
+        if directory {
+            lock(&file, true, users_read)?;
+            walk(path, users_read, !keep, depth + 1, errors);
+            if !keep {
+                drop(file);
+                std::fs::remove_dir(path).map_err(|error| format!("cannot remove folder: {error}"))?;
+            }
+        } else if keep {
+            lock(&file, false, users_read)?;
+        } else {
+            drop(file);
+            std::fs::remove_file(path).map_err(|error| format!("cannot remove file: {error}"))?;
+        }
+        Ok(())
     }
 
     pub(super) fn inspect(path: &Path) -> Result<FolderTrust, String> {
@@ -230,34 +483,11 @@ mod windows_impl {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(FolderTrust::Missing),
             Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
         };
-        let attributes = std::os::windows::fs::MetadataExt::file_attributes(
-            &file.metadata().map_err(|error| error.to_string())?,
-        );
+        let attributes = file.metadata().map_err(|error| error.to_string())?.file_attributes();
         if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Ok(FolderTrust::Untrusted);
         }
-        // SAFETY: the handle stays open for the call; `descriptor` owns the
-        // owner/ACL pointers and is freed by the guard after inspection.
-        unsafe {
-            let mut owner = std::ptr::null_mut();
-            let mut acl: *mut ACL = std::ptr::null_mut();
-            let mut descriptor = std::ptr::null_mut();
-            if GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                &mut owner,
-                std::ptr::null_mut(),
-                &mut acl,
-                std::ptr::null_mut(),
-                &mut descriptor,
-            ) != 0
-            {
-                return Err(format!("cannot read the ACL of {}", path.display()));
-            }
-            let _descriptor = Local(descriptor);
-            Ok(if admin_only(owner, acl, WRITE_MASK)? { FolderTrust::AdminOnly } else { FolderTrust::Untrusted })
-        }
+        Ok(if handle_is_admin_only(&file, WRITE_MASK)? { FolderTrust::AdminOnly } else { FolderTrust::Untrusted })
     }
 
     unsafe fn admin_only(owner: *mut core::ffi::c_void, acl: *mut ACL, mask: u32) -> Result<bool, String> {
@@ -322,7 +552,7 @@ mod windows_impl {
         Ok(true)
     }
 
-    pub(super) fn handle_is_admin_only(file: &std::fs::File, mask: u32) -> Result<bool, String> {
+    pub(super) fn handle_is_admin_only(file: &File, mask: u32) -> Result<bool, String> {
         // SAFETY: `file` keeps the handle open; the guard frees the descriptor.
         unsafe {
             let mut owner = std::ptr::null_mut();
@@ -374,44 +604,13 @@ mod windows_impl {
                 .filter(|sid| sid.starts_with("S-1-"))
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn repair_for_test(path: &Path, users_read: bool) -> Result<(), String> {
+        repair(path, false, users_read)
+    }
 }
 
 #[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn token_sid_is_a_real_sid() {
-        assert!(current_user_sid().unwrap().starts_with("S-1-5-"));
-    }
-
-    #[test]
-    fn user_owned_or_user_writable_folder_is_untrusted() {
-        // Created by the test process: owned by (or writable for) its user,
-        // the same state as a folder pre-created by a standard account.
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(inspect(dir.path()).unwrap(), FolderTrust::Untrusted);
-    }
-
-    #[test]
-    fn windows_system_folder_is_admin_only() {
-        assert_eq!(inspect(&crate::paths::system_directory().unwrap()).unwrap(), FolderTrust::AdminOnly);
-    }
-
-    #[test]
-    fn missing_folder_is_reported_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(inspect(&dir.path().join("absent")).unwrap(), FolderTrust::Missing);
-    }
-
-    #[test]
-    fn executable_folders_cover_every_machine_binary_location() {
-        let names: Vec<_> = subdirs(Path::new(r"C:\ProgramData\WinCommander"))
-            .into_iter()
-            .map(|path| path.to_string_lossy().to_string())
-            .collect();
-        for expected in ["bin", r"bin\engine", "fleet-tools", "remote-support", "Scanner", "ShellPriority"] {
-            assert!(names.contains(&format!(r"C:\ProgramData\WinCommander\{expected}")));
-        }
-    }
-}
+#[path = "paths_machine_security_tests.rs"]
+mod tests;

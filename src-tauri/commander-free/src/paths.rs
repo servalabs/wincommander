@@ -216,6 +216,16 @@ fn harden_dir_acl_result(dir: &std::path::Path) -> bool {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+        // icacls follows links, so in an elevated process a planted junction
+        // would make this re-permission whatever it points at.
+        if crate::process_privileges::current_process_elevation() != Ok(false)
+            && std::fs::symlink_metadata(dir).map_or(true, |metadata| {
+                std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0
+            })
+        {
+            return false;
+        }
+
         // The token's own SID: %USERNAME%/%USERDOMAIN% are caller-controlled
         // and could name another account in an elevated process.
         let Some(user) = machine_security::current_user_sid() else {
