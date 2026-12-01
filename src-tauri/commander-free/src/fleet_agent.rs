@@ -15,8 +15,8 @@
 //   "fleet_agent_status"      → Pro: fleet_push::status
 //   "fleet_agent_disconnect"  → Pro: fleet_push::disconnect
 //
-// AV hygiene (lint:strings-free invariant): this file MUST NOT contain fleet
-// server URLs or anything resembling C2 traffic. All HTTP lives in Pro.
+// This file holds no Fleet server URLs and makes no HTTP requests; the
+// Fleet network client lives in Pro.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -7913,8 +7913,8 @@ mod fleet_connect_v2_tests {
             assert!(error.contains("Change http:// to https://"), "{error}");
         }
         // The security rule is unchanged: only https origins pass.
-        let secure = normalize_fleet_server_url("https://test-linux.leo-ordinal.ts.net:9443").unwrap();
-        assert_eq!(secure, "https://test-linux.leo-ordinal.ts.net:9443");
+        let secure = normalize_fleet_server_url("https://test-linux.tailnet.example:9443").unwrap();
+        assert_eq!(secure, "https://test-linux.tailnet.example:9443");
         assert!(require_secure_fleet_origin(&secure).is_ok());
         // A mistyped `http:///` stays http after repair and is still rejected.
         let repaired = normalize_fleet_server_url("http:///fleet.example.test").unwrap();
@@ -8256,15 +8256,15 @@ mod fleet_connect_v2_tests {
     #[test]
     fn replacement_prompt_names_old_and_new_origin_organization_device_and_enrollment() {
         let previous = trust("org-1", "device-1", "key-1", "df372735-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-        let origins = serde_json::json!(["http://100.65.63.88:8787"]);
+        let origins = serde_json::json!(["http://192.0.2.10:8787"]);
         let prompt = trust_change_prompt(
             &previous,
             Some(&origins),
-            &["https://test-linux.leo-ordinal.ts.net:9443".to_string()],
+            &["https://test-linux.tailnet.example:9443".to_string()],
         );
         for expected in [
-            "http://100.65.63.88:8787",
-            "https://test-linux.leo-ordinal.ts.net:9443",
+            "http://192.0.2.10:8787",
+            "https://test-linux.tailnet.example:9443",
             "org-1",
             "device-1",
             "df372735",

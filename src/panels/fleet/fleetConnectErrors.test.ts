@@ -6,7 +6,7 @@ describe("Fleet connect error wording", () => {
     expect(fleetAddressWarning("http://fleet.example.test:9443")).toBe(FLEET_HTTPS_HINT);
     expect(fleetAddressWarning(" HTTP://fleet.example.test ")).toBe(FLEET_HTTPS_HINT);
     expect(fleetAddressWarning("fleet.example.test:9443")).toBe(FLEET_ADDRESS_HINT);
-    expect(fleetAddressWarning("https://test-linux.leo-ordinal.ts.net:9443")).toBeNull();
+    expect(fleetAddressWarning("https://test-linux.tailnet.example:9443")).toBeNull();
     expect(fleetAddressWarning("  ")).toBeNull();
   });
 
