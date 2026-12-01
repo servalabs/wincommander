@@ -134,18 +134,44 @@ handler. `svc.fleet.contact_observation` (its clear, connection-start, begin
 and offer pre-check steps) and `svc.clipboard.report_event` do not yet do so;
 the clipboard event is a bounded in-memory report only.
 
+The Fleet steps are the exposed ones. A process running as the signed-in user
+can drive a pinned Free image (start it, or inject into it), read the clear and
+connection tokens from the same verb's `get` step, and send `clear`. That
+removes the stored Fleet credential and leaves the device enrolled but
+disconnected, with no signature from the Fleet operator. A console-session or
+exact-image check in the service would not stop it, because that process is the
+user's own, and no operator signature exists for a local disconnect to verify.
+Closing this needs a signed local-disconnect authorization from Fleet or an
+administrator-consent step. Until then nothing on the device prevents or
+reports the disconnect; Fleet's server can only notice that the device stopped
+reporting.
+
 ## Machine folders and elevated processes
 
 ProgramData lets a standard user create folders, so a folder under
 `%ProgramData%\WinCommander` that holds an executable (`bin`, `bin\engine`,
 `fleet-tools`, `remote-support`, `Scanner`, `ShellPriority`) is trusted only if
 SYSTEM, Administrators or TrustedInstaller own it and no other account can
-write to it. An elevated WinCommander resets a folder that fails this check;
-other processes refuse to use it. Before the service starts Pro as SYSTEM, it
-opens the image without write or delete sharing, checks the file and each
-parent folder the same way, hashes it fresh and compares the hash with the one
-the elevated installer recorded after verifying the signed release manifest;
-the encryption driver gets the same check. An elevated app runs `es.exe` only
+write to it. An elevated WinCommander repairs a folder that fails this check;
+other processes refuse to use it. The repair opens every object without following
+links, sets owner and permissions through that handle (never `takeown /R` or
+`icacls /T`, which follow junctions), deletes planted links, and keeps a child
+only if it was already administrator-only, so a file planted in a pre-created
+folder is removed rather than adopted. `Scanner`, `fleet-tools` and
+`ShellPriority` get no `Users` entry; the others give `Users` read and execute.
+
+Before the service starts Pro as SYSTEM, it opens the image without write or delete sharing, checks the file and each
+parent folder the same way, hashes it fresh and compares the hash with a release pin (set only when
+the service is built with `WINCMD_PRO_SHA256_CURRENT`/`_PREVIOUS`) or with the
+record the elevated installer wrote beside the image;
+the encryption driver gets the same check. The service never writes that record.
+The installer's post-install step (and an elevated app start) run
+`wincommander-free.exe --verify-pro-install`, which writes it for an existing
+administrator-only image only if this build pins the image hash; an image it
+cannot vouch for (a Fleet-kit or hand-copied Pro, or a release this build does
+not pin) is refused with a logged reason until Pro is reinstalled from Settings.
+The previous release pin is accepted on purpose, so a rollback to that one
+signed release is possible. An elevated app runs `es.exe` only
 from an administrator-owned folder and re-checks the voidtools signature before
 each run. Elevated code takes ProgramData, System32 and the user SID from
 Windows APIs and the process token rather than environment variables. The

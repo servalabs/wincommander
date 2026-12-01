@@ -10676,6 +10676,11 @@ pub async fn search_everything(
     .map_err(|_| "Search privacy check failed.".to_string())??;
 
     let Some(es_exe_path) = locate_es_exe() else {
+        // A refused (or absent) es.exe in an elevated app is not "not installed".
+        #[cfg(windows)]
+        if crate::process_privileges::current_process_elevation() != Ok(false) {
+            return Err(everything_engine::ELEVATED_ES_REFUSED.to_string());
+        }
         return Err(
             "Search engine not installed. Install it from the Packages panel and try again."
                 .to_string(),

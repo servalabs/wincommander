@@ -9,7 +9,7 @@ const UNAVAILABLE: &str = "Filename search engine is still loading or not respon
 const QUERY_TIMEOUT: &str =
     "Filename search timed out. The engine is responding; try a narrower query or fewer filters.";
 #[cfg(windows)]
-const ELEVATED_ES_REFUSED: &str = "Filename search is unavailable while WinCommander runs as administrator: es.exe must be signed by voidtools and installed in an administrator-only folder such as Program Files.";
+pub(super) const ELEVATED_ES_REFUSED: &str = "Filename search is unavailable while WinCommander runs as administrator: es.exe must be signed by voidtools and installed in an administrator-only folder such as Program Files.";
 static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, PartialEq, Eq)]
