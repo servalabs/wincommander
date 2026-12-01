@@ -10844,7 +10844,7 @@ fn locate_es_exe_uncached() -> Option<std::path::PathBuf> {
 
     candidate_paths
         .iter()
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && es_candidate_allowed(p))
         .cloned()
         .or_else(|| {
             // Last resort: check %PATH% via `where`
@@ -10866,7 +10866,22 @@ fn locate_es_exe_uncached() -> Option<std::path::PathBuf> {
                 })
         })
         .or_else(resolve_command_via_powershell_es)
-        .filter(|path| path.is_file())
+        .filter(|path| path.is_file() && es_candidate_allowed(path))
+}
+
+/// Elevated: skip user-writable copies (C:\Tools, LocalAppData, PATH, …)
+/// so an administrator-only install is found; each spawn re-checks.
+fn es_candidate_allowed(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        crate::process_privileges::current_process_elevation() == Ok(false)
+            || everything_startup::verify_for_elevated_spawn(path).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 #[cfg(test)]
