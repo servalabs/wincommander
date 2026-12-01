@@ -694,7 +694,7 @@ pub(crate) fn clear_log_records() -> Result<(), String> {
     let log_file = log_dir.join("wincommander.log");
     let result = log_file_io::clear(&log_file);
     // Tamper hook: best-effort, spawn so we never block or panic.
-    // Forwards a generic event label only — no AV-flagged strings here.
+    // Forwards a generic event label only.
     // Pro side (tamper_monitor::record_event) validates and enqueues.
     {
         let hook_args = serde_json::json!({ "signal": "log_cleared" });

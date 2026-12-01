@@ -4,8 +4,8 @@
 //! ts-rs). These are pure data shapes: the protocol's security comes from
 //! Ed25519 signatures + RBAC, not from keeping the definitions private.
 //!
-//! Invariant: NO AV-flagged command strings appear here. Remote commands
-//! reference a catalog id (`catalog_id: String`), never a recombined literal.
+//! Remote commands reference a catalog id (`catalog_id: String`), not the
+//! Pro handler name.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ed25519_dalek::{Signature, VerifyingKey};

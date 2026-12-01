@@ -43,7 +43,7 @@ export interface ToggleTileProps {
     needsAdmin: boolean;
     irreversible: boolean;
     reducesSecurity: boolean;
-    defenderFlagged: boolean;
+    proOnly: boolean;
   };
   managedByOrg?: boolean;
   /** Labels of toggles that conflict with this one. No longer rendered as a
@@ -161,11 +161,11 @@ function ToggleTile({
       data-needs-admin={riskFlags?.needsAdmin ? "true" : undefined}
       data-reduces-security={riskFlags?.reducesSecurity ? "true" : undefined}
       data-irreversible={riskFlags?.irreversible ? "true" : undefined}
-      data-defender-flagged={riskFlags?.defenderFlagged ? "true" : undefined}
+      data-pro-only={riskFlags?.proOnly ? "true" : undefined}
       title={
         riskFlags
           ? [
-              riskFlags.defenderFlagged && "Defender / SmartScreen will flag this",
+              riskFlags.proOnly && "Runs only in WinCommander Pro",
               riskFlags.irreversible && "Permanent — cannot be undone",
               riskFlags.reducesSecurity && "Weakens a Windows security feature",
               riskFlags.needsAdmin && "Requires administrator elevation",

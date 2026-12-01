@@ -10,10 +10,10 @@
 //   1. tier in {"free", "paid"}                         (TS already enforces)
 //   2. irreversible: true   ⇒ needsAdmin: true
 //   3. irreversible: true   ⇒ tier === "paid"
-//   4. defenderFlagged: true ⇒ tier === "paid"
+//   4. proOnly: true ⇒ tier === "paid"
 //   5. reducesSecurity: true ⇒ tier === "paid"
 //      (except REDUCES_SECURITY_FREE_EXEMPT — registry-only, see below)
-//   6. tier === "free"      ⇒ !defenderFlagged   (corollary of 4)
+//   6. tier === "free"      ⇒ !proOnly   (corollary of 4)
 //
 // Exit 0 = all pass. Exit 1 = at least one violation, with a printed
 // summary listing every offending entry. Run via:
@@ -33,19 +33,19 @@ interface RegistryEntry {
   needsAdmin: boolean;
   irreversible: boolean;
   reducesSecurity: boolean;
-  defenderFlagged: boolean;
+  proOnly: boolean;
 }
 
 const VALID_TIERS: ReadonlySet<Tier> = new Set<Tier>(["free", "paid"]);
 
 // ── Invariant 5 exemptions ─────────────────────────────────────────────
 //
-// reducesSecurity ⇒ paid exists because weakening a security feature is
-// normally done by sidecar code that AV flags (Defender disablement, VBS
-// teardown, OOBE bypass). It is a proxy for "this needs the Pro sidecar",
-// not a rule that every security-reducing setting must be sold.
+// reducesSecurity ⇒ paid exists because Free does not ship code that
+// weakens a security feature (Defender disablement, VBS teardown, OOBE
+// bypass). It is a proxy for "this needs the Pro sidecar", not a rule that
+// every security-reducing setting must be sold.
 //
-// These entries are plain HKLM registry DWORD writes: nothing to AV-flag,
+// These entries are plain HKLM registry DWORD writes: nothing destructive,
 // nothing irreversible, and the reducesSecurity flag still drives the
 // warning dialog in the UI. They are Windows Server administration basics
 // and shipping them behind the paywall would be arbitrary. Keep this list
@@ -56,7 +56,7 @@ const REDUCES_SECURITY_FREE_EXEMPT: ReadonlySet<string> = new Set([
   "toggles/serverIeEsc",      // IE ESC Active Setup IsInstalled=0
 ]);
 
-function toEntry(registry: string, t: ToggleDef | { id: string; tier: Tier; needsAdmin: boolean; irreversible: boolean; reducesSecurity: boolean; defenderFlagged: boolean }): RegistryEntry {
+function toEntry(registry: string, t: ToggleDef | { id: string; tier: Tier; needsAdmin: boolean; irreversible: boolean; reducesSecurity: boolean; proOnly: boolean }): RegistryEntry {
   return {
     registry,
     id: t.id,
@@ -64,7 +64,7 @@ function toEntry(registry: string, t: ToggleDef | { id: string; tier: Tier; need
     needsAdmin: t.needsAdmin,
     irreversible: t.irreversible,
     reducesSecurity: t.reducesSecurity,
-    defenderFlagged: t.defenderFlagged,
+    proOnly: t.proOnly,
   };
 }
 
@@ -86,20 +86,19 @@ function checkAll(entries: RegistryEntry[]): string[] {
       violations.push(`${where}: irreversible=true requires tier="paid", got "${e.tier}"`);
     }
 
-    if (e.defenderFlagged && e.tier !== "paid") {
-      violations.push(`${where}: defenderFlagged=true requires tier="paid", got "${e.tier}"`);
+    if (e.proOnly && e.tier !== "paid") {
+      violations.push(`${where}: proOnly=true requires tier="paid", got "${e.tier}"`);
     }
 
     if (e.reducesSecurity && e.tier !== "paid" && !REDUCES_SECURITY_FREE_EXEMPT.has(where)) {
       violations.push(`${where}: reducesSecurity=true requires tier="paid", got "${e.tier}"`);
     }
 
-    if (e.tier === "free" && e.defenderFlagged) {
+    if (e.tier === "free" && e.proOnly) {
       // Corollary of the above; surfaces as a clearer message in the
-      // common case ("you put a Defender-flagged feature in the Free
-      // binary — it's going to AV-flag the installer").
+      // common case ("you put a Pro-only operation in the Free binary").
       violations.push(
-        `${where}: tier="free" must not have defenderFlagged=true (would taint the AV-clean Free binary)`,
+        `${where}: tier="free" must not have proOnly=true (Free does not ship Pro-only operations)`,
       );
     }
   }

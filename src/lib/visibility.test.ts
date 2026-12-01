@@ -15,7 +15,7 @@ function makeToggle(overrides: Partial<ToggleDef>): ToggleDef {
     needsAdmin: false,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     id: "sample",
     label: "Sample",
     description: "Sample toggle",

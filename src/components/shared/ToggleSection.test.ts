@@ -16,7 +16,7 @@ function toggle(id: string): ToggleDef {
     needsAdmin: false,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     domain: "privacy",
   };
 }

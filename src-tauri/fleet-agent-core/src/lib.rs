@@ -8,14 +8,13 @@
 //! preimage construction + raw ed25519 verify) lives in [`fleet_proto`] — this
 //! crate never reimplements it; see [`verify::verify_command`].
 //!
-//! # Feature split (AV-hygiene / Free-tier safety)
+//! # Feature split (Free-tier safety)
 //!
 //! - `types` (always available, even with `default-features = false`): the wire
 //!   types + [`verify::verify_command`] + [`verify::evict_stale_nonces`] +
 //!   [`dispatch::process_checkin`]. **No `reqwest`, no `tokio`.** A types-only
 //!   consumer (e.g. WinCommander Free) can verify a signed command locally
-//!   without linking any transport/network code, keeping the AV-hygiene
-//!   `strings-grep-free` gate clean.
+//!   without linking any transport/network code.
 //! - `transport` (default): adds [`transport::enroll`],
 //!   [`transport::run_checkin_cycle`], [`transport::spawn_fleet_client`], and the
 //!   HTTP/backoff/jitter helpers. This is the part of the crate that depends on

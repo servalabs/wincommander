@@ -19,9 +19,8 @@
 // Do NOT rename these IDs — fleet_push.rs and the Pro handlers.rs match
 // arm both reference them as string literals.
 //
-// AV hygiene: this file must not contain any strings that appear in
-// tools/strings-grep-forbidden.txt. Summaries go to evidence.rs (caller
-// side) — nothing here touches the ledger directly.
+// Summaries go to evidence.rs (caller side) — nothing here touches the
+// ledger directly.
 
 /// Gate + delegate: start the Pro app-usage collector for this subject.
 ///
@@ -76,8 +75,8 @@ pub async fn argus_app_usage_recent(
 // ── Argus — print + removable-media monitor (Pro: print_usb_monitor.rs) ──
 //
 // PINNED feature_ids — do NOT rename. Pro's handlers.rs match arms reference
-// exactly these string literals. AV hygiene: only command-id strings and
-// generic JSON forwarded here — no flaggable strings.
+// exactly these string literals. Only command IDs and generic JSON are
+// forwarded here; the collectors run in Pro.
 
 /// Gate + delegate: start the Pro print+USB monitor.
 #[tauri::command]
@@ -121,8 +120,8 @@ pub async fn argus_print_usb_recent(
 
 // ── Argus — tamper/evasion detector (Pro: tamper_monitor.rs) ─────────────
 //
-// PINNED feature_ids — do NOT rename. AV hygiene: only feature-id strings
-// and generic JSON here — no flaggable strings in this file.
+// PINNED feature_ids — do NOT rename. Only feature IDs and generic JSON
+// are forwarded here; the detector runs in Pro.
 // record_argus_tamper_event is also called from hook sites (log.rs, sidecar.rs).
 
 /// Gate + delegate: start the Pro tamper detector.
@@ -170,8 +169,8 @@ pub async fn argus_tamper_recent(
 /// collector loop is idle. Does NOT require require_paid because it may
 /// be called from non-paid paths; the Pro side validates and enqueues.
 ///
-/// AV hygiene: forwards command-id string + generic JSON args only.
-/// The `signal` value is an opaque label forwarded to Pro — no flaggable content.
+/// Forwards a command ID + generic JSON args only. The `signal` value is an
+/// opaque label forwarded to Pro.
 pub async fn record_tamper_event_hook(args: serde_json::Value) {
     // Spawn best-effort: ignore all errors (never panic, never block callers).
     tokio::spawn(async move {

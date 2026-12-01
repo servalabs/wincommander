@@ -157,8 +157,9 @@ function Set-BitLockerTpmPin {
 # ============================================================================
 
 # Disable-SmartScreen relocated to commander-pro (handlers.rs). Turning off
-# SmartScreen reputation/phishing protection reduces security and is AV-flagged,
-# so it runs in the Pro sidecar via dispatch_paid_command (tier=Paid).
+# SmartScreen reputation/phishing protection reduces security, and Free does
+# not ship security-reducing operations, so it runs in the Pro sidecar via
+# dispatch_paid_command (tier=Paid).
 # Enable-SmartScreen (re-harden) stays Free + local below.
 
 function Enable-SmartScreen {
@@ -251,9 +252,9 @@ function Enable-GameDVR {
 # ============================================================================
 
 # Enable-Win11RequirementsBypass relocated to commander-pro (handlers.rs).
-# Bypassing Secure Boot / TPM enforcement weakens platform integrity and is
-# AV-flagged, so it runs in the Pro sidecar via dispatch_paid_command
-# (tier=Paid). Disable-Win11RequirementsBypass (revert) stays Free + local below.
+# Bypassing Secure Boot / TPM enforcement weakens platform integrity, and Free
+# does not ship security-reducing operations, so it runs in the Pro sidecar via
+# dispatch_paid_command (tier=Paid). Disable-Win11RequirementsBypass (revert) stays Free + local below.
 
 function Disable-Win11RequirementsBypass {
     Assert-IsAdmin

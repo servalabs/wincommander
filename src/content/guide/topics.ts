@@ -3,9 +3,6 @@
 // The guide content SSOT. The spotlight tour is the only surface that reads
 // this list now (the help center article system was removed) — a topic only
 // does anything if it carries a `tour` block; every entry below has one.
-//
-// AV-CLEAN: this content is embedded in the Free binary. Never include the
-// PowerShell command-name tokens in tools/strings-grep-forbidden.txt.
 
 import type { GuideTopic } from "./types";
 import { products } from "../../assets/products";
