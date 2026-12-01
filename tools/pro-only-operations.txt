@@ -1,0 +1,31 @@
+# tools/pro-only-operations.txt
+#
+# Product boundary: the Free binary must not contain Pro-only operations.
+#
+# Free does not ship operations that destroy data or reduce system security.
+# Those live in the separately licensed Pro component (wincommander-pro.exe).
+# Free may still name a Pro command (for example the ID Clear-EventLogs) so it
+# can show the feature and forward the request to an installed Pro component;
+# a name alone does not run anything.
+#
+# This list therefore holds the Windows commands that only Pro operations run.
+# If one appears in wincommander-free.exe, Pro code has been built into Free.
+# tools/strings-grep-free.ps1 matches each entry as a whole word, so the ID
+# Clear-EventLogs does not match the cmdlet Clear-EventLog.
+#
+# One entry per line. Lines starting with # and blank lines are ignored.
+
+# Shadow copy, journal and event log deletion
+vssadmin delete shadows
+Clear-EventLog
+wevtutil cl
+fsutil usn deletejournal
+
+# Free-space overwrite
+cipher /w
+
+# Turning off Microsoft Defender real-time protection
+Set-MpPreference -DisableRealtimeMonitoring
+
+# Local account deletion
+Remove-LocalUser

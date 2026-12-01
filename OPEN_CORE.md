@@ -29,7 +29,7 @@ that lists which files, if any, rely on that licence; see
 
 The Free app and Pro sidecar form one desktop experience. Paid actions require a signed entitlement verified by the backend, then cross an authenticated local IPC boundary to Pro. A locked control in the UI is only a usability cue — it is never the authorization boundary.
 
-Pro contains advanced safeguards, deep cleanup, evidence and vault workflows, enforcement features, fleet capabilities, and investigator workflows. The split also keeps Defender-sensitive implementation out of the Free binary. Free CI enforces that boundary with a blocking strings check.
+Pro contains advanced safeguards, deep cleanup, evidence and vault workflows, enforcement features, fleet capabilities, and investigator workflows. Free does not ship operations that destroy data or reduce system security (for example shadow-copy deletion, free-space overwrite, turning off Defender); those are only in the separately licensed Pro component. Free CI enforces that boundary with a blocking check of the Free release binary against `tools/pro-only-operations.txt`.
 
 New devices may start one 16-day full-feature trial per device. The licence service issues the signed token and enforces the one-trial limit. Portable builds have no trial and require a purchased key for Pro.
 

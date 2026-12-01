@@ -12,7 +12,7 @@ name: invariants
 #                     has_entitlement, run_backend_script tier gate)
 #
 # Also below: strings-grep-free (blocking; scans wincommander-free.exe for
-# forbidden tokens so paid code never taints the AV-clean build). A
+# the Pro-only operations in tools/pro-only-operations.txt). A
 # reproducible-build job is drafted but commented out; tracked in the private roadmap.
 
 on:
@@ -469,24 +469,15 @@ jobs:
       - run: cargo install cargo-deny --locked
       - run: cargo deny check
 
-  # A-5 — Free binary AV-clean strings check.
-  # Activated after A-2 stripped paid PowerShell from Free's encrypted
-  # modules. Build the Free binary (--release for realistic strings
-  # layout), then run tools/strings-grep-free.ps1 which scans for the
-  # spec'd 15-token forbidden list + the additional privacy-clean
-  # markers the script already tracked. Fails the CI run with
-  # GitHub-actions ::error:: annotations on any hit.
-  #
-  # BLOCKING as of 2026-06-25 (L5). The Free release binary passes the scan
-  # after the paid PowerShell/Rust split removed destructive logic AND the last
-  # residual command-name string literals (USBSTOR, Dismount-AllEncryptionVolumes)
-  # were fragmented via wincmd-shared::command_strings (the `~`-embedded
-  # join_parts/matches_parts helpers — separate adjacent literals are NOT enough
-  # because the linker can place them contiguously in .rodata). A fresh frontend
-  # build is done first so the scan covers the embedded Vite bundle too. Any new
-  # contiguous forbidden token in the Free binary now FAILS the merge.
+  # Product boundary: the Free binary must not contain Pro-only operations.
+  # Free does not ship operations that destroy data or reduce system
+  # security. Build the Free binary (--release), then run
+  # tools/strings-grep-free.ps1, which looks for the Windows commands in
+  # tools/pro-only-operations.txt as whole words. Free may name a Pro command
+  # ID to forward it to Pro; the scan looks for the operations themselves.
+  # Any hit FAILS the merge.
   strings-grep-free:
-    name: Free binary AV-clean strings check
+    name: Free binary has no Pro-only operations
     runs-on: windows-latest
     needs: cargo-check
     steps:
