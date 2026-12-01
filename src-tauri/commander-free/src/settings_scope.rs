@@ -1547,10 +1547,6 @@ pub(super) const SYSTEM_STATE_SCOPE_TABLE: &[SystemStateScopeRule] = &[
         scope: SettingsScope::User,
     },
     SystemStateScopeRule {
-        path: "productivity.productivityEngineStealthEnabled",
-        scope: SettingsScope::User,
-    },
-    SystemStateScopeRule {
         path: "productivity.excludeAfk",
         scope: SettingsScope::User,
     },
