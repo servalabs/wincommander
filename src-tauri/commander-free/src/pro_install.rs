@@ -749,14 +749,13 @@ pub async fn get_pro_install_status() -> Result<serde_json::Value, String> {
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
-/// Add the Pro sidecar directory to Defender's path-exclusion list.
-/// Required before downloading Pro — the binary's Privacy Clean code
-/// will be quarantined or deleted otherwise.
+/// Optionally add the Pro sidecar directory to Defender's path-exclusion
+/// list. Pro installs and runs without it; the install dialog offers it
+/// unchecked and it runs only when the user ticks it.
 ///
-/// MUST be invoked with explicit user consent (the Phase 8b modal). We
-/// guard with `requires_consent: bool` so a future automation path that
-/// auto-excludes can't accidentally land without going through the
-/// consent flow.
+/// MUST be invoked with explicit user consent. We guard with
+/// `requires_consent: bool` so a future automation path that auto-excludes
+/// can't accidentally land without going through the consent flow.
 #[cfg(windows)]
 pub fn add_defender_exclusion(requires_consent: bool) -> Result<(), String> {
     if !requires_consent {
@@ -787,11 +786,10 @@ pub fn add_defender_exclusion(requires_consent: bool) -> Result<(), String> {
         "Bypass",
         "-Command",
         &format!(
-            "$cmdlet = ('Add-' + 'Mp' + 'Preference'); \
-             if (-not (Get-Command $cmdlet -ErrorAction SilentlyContinue)) {{ \
+            "if (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {{ \
                 Write-Output 'skipped:no_defender_cmdlet'; exit 0 \
              }} \
-             try {{ & $cmdlet -ExclusionPath '{}' -ErrorAction Stop }} \
+             try {{ Add-MpPreference -ExclusionPath '{}' -ErrorAction Stop }} \
              catch {{ \
                 if ($_.Exception.Message -match 'service is not running|0x800106ba|not found') {{ \
                   Write-Output 'skipped:defender_service_off'; exit 0 \
@@ -823,10 +821,9 @@ pub fn add_defender_exclusion(_requires_consent: bool) -> Result<(), String> {
 //
 // Reads Get-MpPreference and reports whether Tamper Protection is on,
 // whether real-time monitoring is on, and whether the Pro install dir is
-// already excluded. The frontend uses this to render a clear warning
-// BEFORE the user clicks Install -- if Tamper Protection is on,
-// Add-MpPreference will fail silently / vaguely, so we redirect the user
-// to disable it via Settings UI first.
+// already excluded. The frontend uses this only to explain that the
+// optional exclusion is unavailable while Tamper Protection is on; it
+// never asks the user to weaken Defender, and Pro installs either way.
 
 #[derive(serde::Serialize)]
 pub struct DefenderStatus {
@@ -937,12 +934,12 @@ pub async fn get_defender_status() -> Result<DefenderStatus, String> {
 //
 // Frontend collects the download URL + expected SHA-256 from the licence
 // worker (signed URL endpoint that's authenticated against the user's
-// licence key), then calls install_pro_binary with both + an explicit
-// consent flag for the Defender exclusion. The flow:
+// licence key), then calls install_pro_binary with both + an opt-in flag
+// for the optional Defender exclusion (false unless the user ticked it).
+// The flow:
 //
-//   1. Verify consent flag (the frontend Paywall / install modal must
-//      have shown the consent UI — guard against accidental auto-call).
-//   2. Add the Pro sidecar directory to Defender exclusions.
+//   1. Take back a pre-created, non-administrator `bin` folder.
+//   2. Only if opted in, add the Pro sidecar directory to Defender exclusions.
 //   3. Download the binary to a `.tmp` next to the install path.
 //   4. SHA-256-verify against `expected_sha256`.
 //   5. Atomic rename .tmp → wincommander-pro.exe.
@@ -1484,8 +1481,7 @@ async fn install_pro_binary_machine(
     //   "entitlement:..."         -- paid build delivery period ended
     //   "consent:..."             -- the consent flag wasn't set
     //   "validation:..."          -- bad sha256 / bad path / etc.
-    //   "defender_exclusion:..."  -- Add-MpPreference failed (often
-    //                                because Tamper Protection is on)
+    //   (an optional Defender exclusion failure is a warning, never an error)
     //   "download:..."            -- HTTP fetch failed
     //   "sha256_mismatch:..."     -- byte hash didn't match the manifest
     //   "disk:..."                -- tmp create / write / fsync / rename

@@ -20,11 +20,11 @@ interface ProInstallStepBodyProps {
      *  from the startup-nag path. Undefined ⇒ falls back to onClose. */
     onNotNow?: () => void;
     onClose: () => void;
-    /** Combined UpdateFlowDialog auto path: the Defender-exclusion consent was
-     *  already captured by that dialog's upfront confirm and the install fires
-     *  automatically (see useUpdateFlow), so the idle state renders plain
-     *  progress instead of the interactive consent gate. Standalone callers
-     *  (InstallProDialog) omit it and keep the consent flow unchanged. */
+    /** Combined UpdateFlowDialog auto path: the update was confirmed upfront and
+     *  the install fires automatically without a Defender exclusion (see
+     *  useUpdateFlow), so the idle state renders plain progress instead of the
+     *  optional-exclusion checkbox. Standalone callers (InstallProDialog) omit
+     *  it and keep the checkbox, which is unticked by default. */
     autoProgress?: boolean;
 }
 
@@ -77,10 +77,8 @@ export function renderProInstallStep({
             </Button>
         );
     } else if (installState.kind === "error") {
-        // Per-stage actionable copy. Order matters: defender_exclusion
-        // is the most common failure (tamper protection / non-elevated)
-        // and we want the user to know what to do, not just see a
-        // mysterious PS error.
+        // Per-stage actionable copy instead of a raw PowerShell error.
+
         const stage = installState.stage;
         let title = "Install failed";
         let hint: React.ReactNode = null;
@@ -98,12 +96,8 @@ export function renderProInstallStep({
             title = "Couldn't add Defender exclusion";
             hint = (
                 <p style={{ fontSize: 12, marginBottom: 12 }}>
-                    The most common cause is{" "}
-                    <strong>Defender Tamper Protection</strong> being on, which blocks
-                    <code style={{ margin: "0 4px" }}>Add-MpPreference</code> even from elevated
-                    PowerShell. Open <strong>Windows Security → Virus &amp; threat protection →
-                    Manage settings</strong>, switch <strong>Tamper Protection</strong> off, then
-                    click Try again.
+                    The exclusion is optional and Pro does not need it. Click Try again and
+                    leave the exclusion option unticked. Keep Defender protection on.
                 </p>
             );
         } else if (stage === "download") {
