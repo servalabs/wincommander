@@ -5,6 +5,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(windows)]
+    wincommander_lib::restrict_dll_search_when_elevated();
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
     if args.first().map(String::as_str) == Some("--settings-source-proof-lab") {

@@ -225,6 +225,12 @@ pub(crate) use log::{
     LOG_SRC_PRO,
 };
 
+/// First call in `main`: restrict DLL search before anything loads a DLL.
+#[cfg(windows)]
+pub fn restrict_dll_search_when_elevated() {
+    process_privileges::restrict_dll_search_when_elevated();
+}
+
 /// Dispatch the signed, headless UAC helper before the GUI runtime starts.
 /// `main.rs` is a separate binary crate, so this narrow public bridge keeps
 /// the updater implementation private to the library.
