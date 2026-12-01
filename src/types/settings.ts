@@ -657,10 +657,11 @@ export interface PrivacySettings {
   /** M8: Session Assurance (insider-risk / attention monitoring). Paid.
    *  Absent = feature not configured (disabled by default). */
   sessionAssurance?: SessionAssuranceSettings;
-  /** DN-09: Advanced Activity Reduction — expert-only toggles that stop the
-   *  OS from recording execution / device / network activity in the first
+  /** Advanced Activity Reduction — expert-only toggles that stop the OS
+   *  from recording execution / device / network activity in the first
    *  place. Backed by tweaks/prevention.ps1 (Disable-* / Enable-* /
-   *  Get-ActivityReductionStatus). */
+   *  Get-ActivityReductionStatus). Security audit and PowerShell logging
+   *  are restore-only: Free does not turn them off. */
   prevention: ActivityReductionSettings;
   /** Per-browser extension preferences for browser hardening. Keys use
    *  `${browserName}::${slug}` (see browserExtensions.ts); legacy slug-only
@@ -668,11 +669,12 @@ export interface PrivacySettings {
   browserExtensions?: Record<string, boolean>;
 }
 
-/** DN-09: Advanced Activity Reduction. Each flag is `true` when the OS is
+/** Advanced Activity Reduction. Each flag is `true` when the OS is
  *  configured to NOT record that activity (i.e. the Disable-* tweak is
  *  applied). Mirrors the keys returned by Get-ActivityReductionStatus. */
 export interface ActivityReductionSettings {
-  /** Verbose audit sub-categories (process/logon/file-share/PnP) reduced. PAID. */
+  /** Audit policy reports no auditing. Status only: Free can restore the
+   *  Windows defaults (Enable-AuditLogging) but does not reduce them. */
   auditReductionDisabled: boolean | null;
   /** BAM/DAM background activity monitor service disabled. */
   bamDisabled: boolean | null;
@@ -694,7 +696,8 @@ export interface ActivityReductionSettings {
   reliabilityMonitorDisabled: boolean | null;
   /** Windows Error Reporting (WER) disabled. */
   werDisabled: boolean | null;
-  /** PowerShell script-block + module logging disabled. PAID. */
+  /** PowerShell script-block logging disabled by policy. Status only: Free
+   *  can remove that policy (Enable-ScriptBlockLogging) but does not set it. */
   scriptBlockLoggingDisabled: boolean | null;
   /** CompatTelRunner / Compatibility Appraiser disabled. */
   telemetryRunnerDisabled: boolean | null;
@@ -1714,7 +1717,6 @@ export interface AppInventorySummary {
 
 export interface ProductivitySettings {
   trackerEnabled: boolean | null;
-  productivityEngineStealthEnabled: boolean | null;
   excludeAfk: boolean | null;
   defaultRange: string | null;
 }

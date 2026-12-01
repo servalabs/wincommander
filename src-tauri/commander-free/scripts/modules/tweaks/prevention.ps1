@@ -34,30 +34,10 @@ function Get-ActivityReductionStatus {
     }
 }
 
-# ── 1. Audit Policy Reduction ────────────────────────────────────────────────
-# Cuts the sub-categories that produce the most cleanupally-relevant events
-# while keeping enough auditing for basic accountability.
-
-function Disable-AuditLogging {
-    Assert-IsAdmin
-    try {
-        # Disable sub-categories that produce high-value cleanup events
-        $reductions = @(
-            'Process Creation', 'Process Termination',
-            'Detailed File Share', 'File Share',
-            'Other Object Access Events', 'Removable Storage',
-            'Logon', 'Logoff', 'Special Logon',
-            'Account Lockout',
-            'Plug and Play Events'
-        )
-        foreach ($cat in $reductions) {
-            auditpol /set /subcategory:"$cat" /success:disable /failure:disable 2>$null | Out-Null
-        }
-        @{ success = $true }
-    } catch {
-        @{ error = $true; message = $_.Exception.Message }
-    }
-}
+# ── 1. Audit Policy Restore ──────────────────────────────────────────────────
+# Restore-only. Free does not turn Windows security audit logging off; earlier
+# versions offered a reduction, and this puts the Windows defaults back for
+# anyone who applied it.
 
 function Enable-AuditLogging {
     Assert-IsAdmin
@@ -450,26 +430,9 @@ function Enable-CrashDumps {
     }
 }
 
-# ── 12. PowerShell Script Block + Module Logging ─────────────────────────────
-# When enabled, Windows logs every PS script block to the event log (event 4104).
-# Disabling prevents new log entries; existing entries in the event log remain.
-
-function Disable-ScriptBlockLogging {
-    Assert-IsAdmin
-    try {
-        $sbKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'
-        if (-not (Test-Path $sbKey)) { New-Item -Path $sbKey -Force | Out-Null }
-        Set-ItemProperty $sbKey -Name EnableScriptBlockLogging -Value 0 -Type DWord -Force
-        Set-ItemProperty $sbKey -Name EnableScriptBlockInvocationLogging -Value 0 -Type DWord -Force
-
-        $modKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging'
-        if (-not (Test-Path $modKey)) { New-Item -Path $modKey -Force | Out-Null }
-        Set-ItemProperty $modKey -Name EnableModuleLogging -Value 0 -Type DWord -Force
-        @{ success = $true }
-    } catch {
-        @{ error = $true; message = $_.Exception.Message }
-    }
-}
+# ── 12. PowerShell Script Block + Module Logging Restore ─────────────────────
+# Restore-only. Free does not turn PowerShell logging off; earlier versions
+# offered a reduction, and this removes the policy values it wrote.
 
 function Enable-ScriptBlockLogging {
     Assert-IsAdmin
@@ -530,7 +493,7 @@ function Enable-TelemetryRunner {
     }
 }
 
-# ── DN-01: App history trace removal ─────────────────────────────────────────
+# ── App history trace removal ─────────────────────────────────────────
 # Belt-and-suspenders: the app runs PS in -NonInteractive -NoProfile mode so
 # PSReadLine never writes history. This function cleans any stale app-related
 # entries that a prior interactive PS session may have recorded.
