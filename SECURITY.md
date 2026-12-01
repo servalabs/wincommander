@@ -134,6 +134,24 @@ handler. `svc.fleet.contact_observation` (its clear, connection-start, begin
 and offer pre-check steps) and `svc.clipboard.report_event` do not yet do so;
 the clipboard event is a bounded in-memory report only.
 
+## Machine folders and elevated processes
+
+ProgramData lets a standard user create folders, so a folder under
+`%ProgramData%\WinCommander` that holds an executable (`bin`, `bin\engine`,
+`fleet-tools`, `remote-support`, `Scanner`, `ShellPriority`) is trusted only if
+SYSTEM, Administrators or TrustedInstaller own it and no other account can
+write to it. An elevated WinCommander resets a folder that fails this check;
+other processes refuse to use it. Before the service starts Pro as SYSTEM, it
+opens the image without write or delete sharing, checks the file and each
+parent folder the same way, hashes it fresh and compares the hash with the one
+the elevated installer recorded after verifying the signed release manifest;
+the encryption driver gets the same check. An elevated app runs `es.exe` only
+from an administrator-owned folder and re-checks the voidtools signature before
+each run. Elevated code takes ProgramData, System32 and the user SID from
+Windows APIs and the process token rather than environment variables. The
+service does not itself re-verify the release signature; it trusts the record
+in the administrator-only folder.
+
 ## Personal settings and Windows password changes
 
 The personal-settings service derives record ownership exclusively from the
