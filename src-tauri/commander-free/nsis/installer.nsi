@@ -6,6 +6,10 @@
 ; offered before (see ShouldRestoreShortcut), instead of never creating one.
 ; WinCommander change: /UPDATE never restores a shortcut while hide/Calculator mode is on.
 ; Tauri 2.12 utilities require Restart Manager and an absolute installed image path.
+; WinCommander change: with downgrades disabled, EarlyChecks refuses any older version in
+; every mode (/UPDATE, passive, silent), not only silent setups that showed the page.
+; WinCommander change: WebView2 setup is staged in a new admin-only directory and its
+; Microsoft signature is verified before it runs; the HKCU updater path is not trusted.
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -558,6 +562,29 @@ FunctionEnd
 
 
 Section EarlyChecks
+  ; The reinstall page is skipped in passive and /UPDATE modes and never runs
+  ; silently, so it cannot be the downgrade gate. A signed older installer
+  ; served as an "update" must not replace a newer installed version.
+  !if "${ALLOWDOWNGRADES}" == "false"
+  ${If} $WixMode <> 1
+    ReadRegStr $R8 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ${If} $R8 != ""
+      nsis_tauri_utils::SemverCompare "${VERSION}" $R8
+      Pop $R9
+      ${If} $R9 = -1
+        ${If} ${Silent}
+          System::Call 'kernel32::AttachConsole(i -1)i.r0'
+          ${If} $0 <> 0
+            System::Call 'kernel32::GetStdHandle(i -11)i.r0'
+            FileWrite $0 "WinCommander $R8 is installed; setup will not replace it with older version ${VERSION}.$\r$\n"
+          ${EndIf}
+        ${EndIf}
+        Abort "WinCommander $R8 is installed. This setup (${VERSION}) is older and will not replace it. Uninstall the newer version first."
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  !endif
+
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -593,9 +620,9 @@ Section WebView2
     ; Skip if updating
     ${If} $UpdateMode <> 1
       !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        !insertmacro WC_CREATE_PRIVATE_STAGING_DIR_OR_ABORT $7
         DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$7\MicrosoftEdgeWebview2Setup.exe"
         Pop $0
         ${If} $0 == "success"
           DetailPrint "$(webview2DownloadSuccess)"
@@ -603,23 +630,23 @@ Section WebView2
           DetailPrint "$(webview2DownloadError)"
           Abort "$(webview2AbortError)"
         ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$7\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        !insertmacro WC_CREATE_PRIVATE_STAGING_DIR_OR_ABORT $7
+        File "/oname=$7\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$7\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+        !insertmacro WC_CREATE_PRIVATE_STAGING_DIR_OR_ABORT $7
+        File "/oname=$7\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        StrCpy $6 "$7\MicrosoftEdgeWebView2RuntimeInstaller.exe"
         Goto install_webview2
       !endif
 
@@ -627,8 +654,10 @@ Section WebView2
 
       install_webview2:
         DetailPrint "$(installingWebview2)"
-        ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+        ; $6 holds the path to the webview2 installer inside private directory $7
+        !insertmacro WC_VERIFY_MICROSOFT_SIGNATURE_OR_ABORT "$6" "$7"
+        ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
+        RMDir /r "$7"
         ${If} $1 = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
@@ -648,9 +677,13 @@ Section WebView2
           ${Else}
             ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
+          ; An elevated per-machine setup must not execute a path that the
+          ; signed-in user can write in HKCU.
+          !if "${INSTALLMODE}" != "perMachine"
           ${If} $R1 == ""
             ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
+          !endif
           ${If} $R1 != ""
             ; Chromium updater docs: https://source.chromium.org/chromium/chromium/src/+/main:docs/updater/user_manual.md
             ; Modified from "HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft EdgeWebView\ModifyPath"

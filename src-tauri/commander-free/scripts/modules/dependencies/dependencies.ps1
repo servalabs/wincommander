@@ -900,10 +900,13 @@ function Install-PowerShell7FromOfficialRelease {
         throw 'The official PowerShell release returned an unexpected installer URL.'
     }
 
-    $installerPath = Join-Path ([System.IO.Path]::GetTempPath()) ("WinCommander-PowerShell-$version-$architecture-" + [guid]::NewGuid().ToString('N') + '.msi')
     $oldProgressPreference = $ProgressPreference
     $oldSecurityProtocol = [Net.ServicePointManager]::SecurityProtocol
+    $stagingDir = $null
     try {
+        # Verified bytes must be the bytes msiexec runs: never stage in %TEMP%.
+        $stagingDir = New-WinCommanderPrivateStagingDirectory
+        $installerPath = Join-Path $stagingDir "PowerShell-$version-win-$architecture.msi"
         # Windows PowerShell 5.1 can default to TLS versions rejected by GitHub.
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
@@ -920,8 +923,7 @@ function Install-PowerShell7FromOfficialRelease {
             throw 'The downloaded PowerShell 7 installer does not have a valid Microsoft Corporation signature.'
         }
 
-        $msiexecPath = Join-Path $env:WINDIR 'System32\msiexec.exe'
-        if (-not (Test-Path -LiteralPath $msiexecPath -PathType Leaf)) { $msiexecPath = 'msiexec.exe' }
+        $msiexecPath = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
         $arguments = '/i "{0}" /qn /norestart ADD_PATH=1' -f $installerPath
         $process = Start-Process -FilePath $msiexecPath -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
         if ($process.ExitCode -notin @(0, 3010)) {
@@ -933,7 +935,7 @@ function Install-PowerShell7FromOfficialRelease {
     finally {
         $ProgressPreference = $oldProgressPreference
         [Net.ServicePointManager]::SecurityProtocol = $oldSecurityProtocol
-        Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+        if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 

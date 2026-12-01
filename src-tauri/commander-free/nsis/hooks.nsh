@@ -86,6 +86,45 @@ Var WCPairedServiceRunning
   ${EndIf}
 !macroend
 
+; Third-party installers must never run from %TEMP%, which the same user can
+; rewrite without elevation between download and execution. Create a fresh,
+; randomly named directory that only SYSTEM and Administrators can open.
+; CreateDirectoryW fails if the name already exists (CREATE_NEW semantics),
+; and standard users cannot rename entries in %WINDIR%\Temp.
+!macro WC_CREATE_PRIVATE_STAGING_DIR_OR_ABORT target
+  System::Call 'ole32::CoCreateGuid(g .R9) i .R8'
+  ${If} $R8 != 0
+    Abort "Setup could not create a private staging directory."
+  ${EndIf}
+  StrCpy ${target} "$WINDIR\Temp\WinCommander-Setup-$R9"
+  System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", i 1, *p .R8, p 0) i .R9'
+  ${If} $R9 == 0
+    Abort "Setup could not create a private staging directory."
+  ${EndIf}
+  System::Call '*(&l4, p R8, i 0) p .R9'
+  System::Call 'kernel32::CreateDirectoryW(w "${target}", p R9) i .R7'
+  System::Free $R9
+  System::Call 'kernel32::LocalFree(p R8)'
+  ${If} $R7 == 0
+    Abort "Setup could not create a private staging directory."
+  ${EndIf}
+!macroend
+
+; Runs immediately before the staged installer is executed from the private
+; directory, so the verified bytes are the bytes that run.
+!macro WC_VERIFY_MICROSOFT_SIGNATURE_OR_ABORT file stagingDir
+  File /oname=${stagingDir}\verify-authenticode.ps1 "${WC_VERIFY_AUTHENTICODE}"
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${stagingDir}\verify-authenticode.ps1" -Path "${file}"'
+  Pop $R9
+  Pop $R7
+  DetailPrint "$R7"
+  ${If} $R9 != 0
+    RMDir /r "${stagingDir}"
+    Abort "The downloaded component is not signed by Microsoft and was not run."
+  ${EndIf}
+!macroend
+
 !macro WC_WRITE_LIFECYCLE_DIAGNOSTIC stage exit detail
   ; `sc query` contains SCM's STATE, CHECKPOINT and WAIT_HINT on separate
   ; lines. Retain that exact output for post-failure diagnosis.
@@ -641,6 +680,13 @@ FunctionEnd
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-config" "$0" "$1"
     Abort "WinCommander could not configure its machine service."
   ${EndIf}
+  ; The description is informational; a failure must not cancel an update.
+  nsExec::ExecToStack '"${WC_SC_EXE}" description ${WC_SERVICE_NAME} "${WC_SERVICE_DESCRIPTION}"'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-description" "$0" "$1"
+  ${EndIf}
   !ifdef WC_PAIRED_SETTINGS_LAB
     ; The new desktop and service are installed, but the service is stopped.
     ; Re-read and authenticate the source before selecting the new generation.
@@ -692,13 +738,6 @@ FunctionEnd
   ${AndIf} $0 != 1056
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-start" "$0" "$1"
     Abort "WinCommander could not start its machine service."
-  ${EndIf}
-  ; The description is informational; a failure must not cancel an update.
-  nsExec::ExecToStack '"${WC_SC_EXE}" description ${WC_SERVICE_NAME} "${WC_SERVICE_DESCRIPTION}"'
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-description" "$0" "$1"
   ${EndIf}
   !ifdef WC_PAIRED_SETTINGS_LAB
     ; A successful start request does not mean the service actually reached

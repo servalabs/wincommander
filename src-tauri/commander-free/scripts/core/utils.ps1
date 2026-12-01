@@ -152,16 +152,51 @@ function Test-ImDiskInstallerSignature {
     return $null
 }
 
+# Third-party installers are downloaded, verified and run from a fresh,
+# randomly named directory that only SYSTEM and Administrators can open, never
+# from %TEMP%, which the same user can rewrite without elevation between the
+# signature check and execution. Standard users cannot list or rename entries
+# in %WINDIR%\Temp, and the result is refused unless it is a new, ordinary
+# directory with exactly this ACL. Callers remove it when they are done.
+function New-WinCommanderPrivateStagingDirectory {
+    $windows = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+    $path = Join-Path (Join-Path $windows 'Temp') ('WinCommander-' + [Guid]::NewGuid().ToString('N'))
+    if (Test-Path -LiteralPath $path) { throw 'The private staging directory already exists.' }
+    $trusted = @('S-1-5-18', 'S-1-5-32-544')
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $trusted) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+            'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    }
+    [void][IO.Directory]::CreateDirectory($path, $security)
+    $item = Get-Item -LiteralPath $path -Force
+    $acl = Get-Acl -LiteralPath $path
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $foreignRules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.IdentityReference.Value -notin $trusted })
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $acl.AreAccessRulesProtected -or
+        $foreignRules.Count -gt 0 -or $owner -notin ($trusted + $currentSid)) {
+        throw 'The private staging directory could not be verified.'
+    }
+    return $path
+}
+
 # Downloads (HTTPS only), signature-verifies, and runs the upstream installer.
 # Returns @{ ok = $true } or @{ ok = $false; error = '<message>' }. The caller
 # decides how to report the result and polls for driver registration.
 function Install-ImDiskEngineFromUpstream {
     $url = 'https://www.ltr-data.se/files/imdiskinst.exe'
-    $tmpExe = Join-Path $env:TEMP "rde_$([Guid]::NewGuid().ToString('N').Substring(0,8)).exe"
-    $tmpDir = Join-Path $env:TEMP "rde_x_$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+    $stagingDir = $null
     $lastError = $null
 
     try {
+        try { $stagingDir = New-WinCommanderPrivateStagingDirectory }
+        catch { return @{ ok = $false; error = "Could not prepare a private download folder: $($_.Exception.Message)" } }
+        $tmpExe = Join-Path $stagingDir 'imdiskinst.exe'
+        $tmpDir = Join-Path $stagingDir 'extracted'
         try {
             [Net.ServicePointManager]::SecurityProtocol = `
                 [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
@@ -215,7 +250,7 @@ function Install-ImDiskEngineFromUpstream {
         #   /T:<dir> extract destination, /C extract only, /Q quiet.
         # Then run the payload's install.cmd with the args the GUI would use
         # (/64 selects the 64-bit driver, /hide suppresses the window).
-        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        New-Item -ItemType Directory -Path $tmpDir | Out-Null
         $silentOk = $false
         try {
             $extractProc = Start-Process -FilePath $tmpExe `
@@ -223,7 +258,8 @@ function Install-ImDiskEngineFromUpstream {
                 -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
             $installCmd = Join-Path $tmpDir 'install.cmd'
             if ($extractProc.ExitCode -eq 0 -and (Test-Path -LiteralPath $installCmd)) {
-                $cmdProc = Start-Process -FilePath 'cmd.exe' `
+                $cmdExe = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+                $cmdProc = Start-Process -FilePath $cmdExe `
                     -ArgumentList @('/c', "`"$installCmd`"", '/64', '/hide') `
                     -WorkingDirectory $tmpDir -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
                 if ($cmdProc.ExitCode -eq 0) { $silentOk = $true }
@@ -247,8 +283,8 @@ function Install-ImDiskEngineFromUpstream {
         return @{ ok = $true }
     }
     finally {
-        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+        # Admin-only directory: no user can have placed a link inside it.
+        if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
