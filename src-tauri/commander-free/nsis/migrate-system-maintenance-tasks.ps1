@@ -62,21 +62,48 @@ function Test-CleanupTaskAction($Task) {
     return $false
 }
 
-function Remove-OwnedTask([string]$Path, [string]$Name, [scriptblock]$Owned = ${function:Test-ExpectedTaskAction}) {
+function Get-TaskPrincipalSid($Task) {
+    if ($null -eq $Task -or $null -eq $Task.Principal) { return $null }
+    foreach ($name in @([string]$Task.Principal.UserId, [string]$Task.Principal.GroupId)) {
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        if ($name -match '^S-1-\d+(?:-\d+)+$') { return $name }
+        try { return ([Security.Principal.NTAccount]$name).Translate([Security.Principal.SecurityIdentifier]).Value } catch { return $null }
+    }
+    $null
+}
+
+# 3.6.x gave \System Maintenance\ the root's user-write ACL, so a standard user
+# could plant a task under our names. Ours run as SYSTEM or the Users group.
+function Test-ExpectedTaskPrincipal($Task, [string]$Kind) {
+    if (-not $Kind) { return $true }
+    $sid = Get-TaskPrincipalSid $Task
+    switch ($Kind) {
+        'System' { return $sid -eq 'S-1-5-18' }
+        'Users' { return $sid -eq 'S-1-5-32-545' }
+        default { return $false }
+    }
+}
+
+function Get-TriggerCount($Task) { @($Task.Triggers | Where-Object { $null -ne $_ }).Count }
+
+function Remove-OwnedTask([string]$Path, [string]$Name, [scriptblock]$Owned = ${function:Test-ExpectedTaskAction}, [string]$Kind = '', [switch]$StopIfRunning) {
     $task = Get-TaskOrNull $Path $Name
-    if ($null -eq $task -or -not (& $Owned $task)) { return 'skipped' }
-    if ([string]$task.State -eq 'Running') { return 'running' }
+    if ($null -eq $task -or -not (& $Owned $task) -or -not (Test-ExpectedTaskPrincipal $task $Kind)) { return 'skipped' }
+    if ([string]$task.State -eq 'Running') {
+        if (-not $StopIfRunning) { return 'running' }
+        Stop-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction Stop
+    }
     Unregister-ScheduledTask -TaskPath $Path -TaskName $Name -Confirm:$false -ErrorAction Stop
     'removed'
 }
 
-function Move-OwnedTask([string]$OldPath, [string]$OldName, [string]$NewName, [string]$Description) {
+function Move-OwnedTask([string]$OldPath, [string]$OldName, [string]$NewName, [string]$Description, [string]$Kind) {
     $task = Get-TaskOrNull $OldPath $OldName
-    if ($null -eq $task -or -not (Test-ExpectedTaskAction $task)) { return 'skipped' }
+    if ($null -eq $task -or -not (Test-ExpectedTaskAction $task) -or -not (Test-ExpectedTaskPrincipal $task $Kind)) { return 'skipped' }
     if ([string]$task.State -eq 'Running') { return 'running' }
     $existing = Get-TaskOrNull $taskFolderPath $NewName
     if ($existing) {
-        if (-not (Test-ExpectedTaskAction $existing)) { return 'replacement-conflict' }
+        if (-not (Test-ExpectedTaskAction $existing) -or -not (Test-ExpectedTaskPrincipal $existing $Kind)) { return 'replacement-conflict' }
         Unregister-ScheduledTask -TaskPath $OldPath -TaskName $OldName -Confirm:$false -ErrorAction Stop
         return 'removed-legacy-duplicate'
     }
@@ -91,13 +118,25 @@ function Move-OwnedTask([string]$OldPath, [string]$OldName, [string]$NewName, [s
     }
     Initialize-TaskFolder
     Register-ScheduledTask -TaskPath $taskFolderPath -TaskName $NewName -Xml $xml.OuterXml -ErrorAction Stop | Out-Null
+    # The copy must keep the account, run level, trigger count and enabled state.
     $verified = Get-TaskOrNull $taskFolderPath $NewName
-    if ($null -eq $verified -or -not (Test-ExpectedTaskAction $verified)) {
+    $same = $null -ne $verified -and (Test-ExpectedTaskAction $verified) -and
+        (Get-TaskPrincipalSid $verified) -eq (Get-TaskPrincipalSid $task) -and
+        [string]$verified.Principal.RunLevel -eq [string]$task.Principal.RunLevel -and
+        (Get-TriggerCount $verified) -eq (Get-TriggerCount $task) -and
+        ([string]$verified.State -eq 'Disabled') -eq ([string]$task.State -eq 'Disabled')
+    if (-not $same) {
         Unregister-ScheduledTask -TaskPath $taskFolderPath -TaskName $NewName -Confirm:$false -ErrorAction SilentlyContinue
         throw "replacement verification failed for $OldName"
     }
     Unregister-ScheduledTask -TaskPath $OldPath -TaskName $OldName -Confirm:$false -ErrorAction Stop
     'migrated'
+}
+
+# One failing task must not strand the others or skip the folder cleanup.
+function Invoke-TaskStep([string]$Key, [scriptblock]$Step) {
+    try { $result[$Key] = & $Step }
+    catch { $result[$Key] = "failed: $($_.Exception.Message)" }
 }
 
 function Remove-TaskFolderIfEmpty([string]$Path, [switch]$RestrictIfKept) {
@@ -117,13 +156,13 @@ function Remove-TaskFolderIfEmpty([string]$Path, [switch]$RestrictIfKept) {
 
 # Old location -> current name. Root names predate 3.6; SM-* names are 3.6.x.
 $moves = @(
-    @{ New = 'WinCommander Session Guard'; Old = @(@('\', 'WinCommander Session Guard'), @($legacyFolderPath, 'SM-SG'))
+    @{ New = 'WinCommander Session Guard'; Kind = 'System'; Old = @(@('\', 'WinCommander Session Guard'), @($legacyFolderPath, 'SM-SG'))
        Description = 'WinCommander Session Guard: dismounts WinCommander vaults after the configured idle time when no one is attending the session (opt-in RDP setting).' },
-    @{ New = 'WinCommander AI Update Cleanup'; Old = @(@('\', 'WinCommander_AI_UpdateCleanup'), @($legacyFolderPath, 'SM-UC'))
+    @{ New = 'WinCommander AI Update Cleanup'; Kind = 'System'; Old = @(@('\', 'WinCommander_AI_UpdateCleanup'), @($legacyFolderPath, 'SM-UC'))
        Description = 'WinCommander AI Update Cleanup: after a Windows feature update, removes the AI app packages you chose to remove in WinCommander.' },
-    @{ New = 'WinCommander Shell Priority'; Old = @(@('\', 'WinCommanderShellPriorityLogon'), @($legacyFolderPath, 'SM-SP'))
+    @{ New = 'WinCommander Shell Priority'; Kind = 'System'; Old = @(@('\', 'WinCommanderShellPriorityLogon'), @($legacyFolderPath, 'SM-SP'))
        Description = 'WinCommander Shell Priority: raises the CPU and I/O priority of the Windows desktop shell at each sign-in (WinCommander tweak).' },
-    @{ New = 'WinCommander RDP Animation Effects'; Old = @(@('\', 'Keep RDP Animation Effects'), @($legacyFolderPath, 'SM-RA'))
+    @{ New = 'WinCommander RDP Animation Effects'; Kind = 'Users'; Old = @(@('\', 'Keep RDP Animation Effects'), @($legacyFolderPath, 'SM-RA'))
        Description = 'WinCommander RDP Animation Effects: re-applies the animation settings you chose for Remote Desktop sessions at sign-in and reconnect.' }
 )
 # One-shot helpers: a leftover is removed, never re-registered.
@@ -133,39 +172,43 @@ $result = [ordered]@{}
 try {
     if ($Uninstall) {
         foreach ($entry in $moves) {
-            foreach ($old in $entry.Old) { $result["$($old[0])$($old[1])"] = Remove-OwnedTask $old[0] $old[1] }
-            $result["$taskFolderPath$($entry.New)"] = Remove-OwnedTask $taskFolderPath $entry.New
+            foreach ($old in $entry.Old) { Invoke-TaskStep "$($old[0])$($old[1])" { Remove-OwnedTask $old[0] $old[1] -Kind $entry.Kind -StopIfRunning } }
+            Invoke-TaskStep "$taskFolderPath$($entry.New)" { Remove-OwnedTask $taskFolderPath $entry.New -Kind $entry.Kind -StopIfRunning }
         }
     } else {
         foreach ($entry in $moves) {
-            foreach ($old in $entry.Old) { $result["$($old[0])$($old[1])"] = Move-OwnedTask $old[0] $old[1] $entry.New $entry.Description }
+            foreach ($old in $entry.Old) { Invoke-TaskStep "$($old[0])$($old[1])" { Move-OwnedTask $old[0] $old[1] $entry.New $entry.Description $entry.Kind } }
         }
     }
-    foreach ($old in $leftovers) { $result["$($old[0])$($old[1])"] = Remove-OwnedTask $old[0] $old[1] }
+    foreach ($old in $leftovers) { Invoke-TaskStep "$($old[0])$($old[1])" { Remove-OwnedTask $old[0] $old[1] -Kind 'System' -StopIfRunning } }
 
     foreach ($path in @('\', $legacyFolderPath, $taskFolderPath)) {
         foreach ($task in @(Get-ScheduledTask -TaskPath $path -ErrorAction SilentlyContinue)) {
             $name = [string]$task.TaskName
             $key = "$path$name"
             if ($name -match '^(?:WinCommander-RdpIdleDismount-|SM-RD-|WinCommander RDP Idle Dismount )') {
-                $result[$key] = Remove-OwnedTask $path $name
+                Invoke-TaskStep $key { Remove-OwnedTask $path $name -StopIfRunning:$Uninstall }
             } elseif ($name -match '^(?:WinCommander_SSDOptimize_|SM-TR-)([A-Za-z])$') {
-                $result[$key] = if ($Uninstall) { Remove-OwnedTask $path $name } else {
-                    Move-OwnedTask $path $name "WinCommander SSD Trim $($Matches[1].ToUpperInvariant())" "WinCommander SSD Trim: one-time TRIM of drive $($Matches[1].ToUpperInvariant()) after secure deletion."
+                $drive = $Matches[1].ToUpperInvariant()
+                Invoke-TaskStep $key {
+                    if ($Uninstall) { Remove-OwnedTask $path $name -Kind 'System' -StopIfRunning }
+                    else { Move-OwnedTask $path $name "WinCommander SSD Trim $drive" "WinCommander SSD Trim: one-time TRIM of drive $drive after secure deletion." 'System' }
                 }
             } elseif ($Uninstall -and $path -eq $taskFolderPath -and $name -match '^WinCommander SSD Trim [A-Z]$') {
-                $result[$key] = Remove-OwnedTask $path $name
+                Invoke-TaskStep $key { Remove-OwnedTask $path $name -Kind 'System' -StopIfRunning }
             } elseif ($Uninstall -and $path -ne '\' -and $name -match '^(?:SM-(?:S|U)-\d{2}(?:-[A-F0-9]{8})?|WinCommander Cleanup \d{2} [A-Za-z]+(?: [A-F0-9]{8})?)$') {
                 # The cleanup payloads live under ProgramData\WinCommander, which
                 # an uninstall removes; a left-behind task could only fail.
-                $result[$key] = Remove-OwnedTask $path $name ${function:Test-CleanupTaskAction}
+                Invoke-TaskStep $key { Remove-OwnedTask $path $name ${function:Test-CleanupTaskAction} }
             }
         }
     }
 
-    $result['folder:\System Maintenance'] = Remove-TaskFolderIfEmpty $legacyFolderPath -RestrictIfKept
-    if ($Uninstall) { $result['folder:\WinCommander'] = Remove-TaskFolderIfEmpty $taskFolderPath }
-    "WinCommander task migration: $($result | ConvertTo-Json -Compress)"
+    Invoke-TaskStep 'folder:\System Maintenance' { Remove-TaskFolderIfEmpty $legacyFolderPath -RestrictIfKept }
+    if ($Uninstall) { Invoke-TaskStep 'folder:\WinCommander' { Remove-TaskFolderIfEmpty $taskFolderPath } }
+    $failed = @($result.Values | Where-Object { "$_".StartsWith('failed:') }).Count
+    $summary = "WinCommander task migration: $($result | ConvertTo-Json -Compress)"
+    if ($failed -gt 0) { Write-Warning "$failed task step(s) were deferred. $summary" } else { $summary }
 } catch {
     Write-Warning "WinCommander task migration was deferred: $($_.Exception.Message) $($result | ConvertTo-Json -Compress)"
 }

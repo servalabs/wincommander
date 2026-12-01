@@ -246,10 +246,10 @@ $script:moved = @()
 # Never touch the real Scheduler from this fixture.
 function Initialize-TaskFolder { throw 'The fixture must not create a task folder.' }
 function Remove-TaskFolderIfEmpty { param($Path, [switch]$RestrictIfKept) return 'fixture' }
-function Remove-OwnedTask { param($Path, $Name, $Owned) return 'fixture' }
-function Move-OwnedTask($OldPath, $OldName, $NewName, $Description) { $script:moved += $OldName; return 'fixture' }
+function Remove-OwnedTask { param($Path, $Name, $Owned, $Kind, [switch]$StopIfRunning) return 'fixture' }
+function Move-OwnedTask($OldPath, $OldName, $NewName, $Description, $Kind) { $script:moved += $OldName; return 'fixture' }
 function Get-ScheduledTask { param($TaskPath, $ErrorAction) return @() }
-foreach ($statement in @($maintenance.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] })) {
+foreach ($statement in @($maintenance.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -or ($_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Invoke-TaskStep') })) {
     . ([scriptblock]::Create($statement.Extent.Text))
 }
 $body = $maintenance.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }

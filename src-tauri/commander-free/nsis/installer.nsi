@@ -568,6 +568,19 @@ Section EarlyChecks
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} $WixMode <> 1
     ReadRegStr $R8 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ; A registry entry whose install is gone (folder deleted by hand) must not
+    ; block every older setup; only a copy that still exists can be downgraded.
+    ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" ""
+    StrCpy $R6 0
+    ${If} $R7 != ""
+      ${If} ${FileExists} "$R7\uninstall.exe"
+      ${OrIf} ${FileExists} "$R7\${MAINBINARYNAME}.exe"
+        StrCpy $R6 1
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 = 0
+      StrCpy $R8 ""
+    ${EndIf}
     ${If} $R8 != ""
       nsis_tauri_utils::SemverCompare "${VERSION}" $R8
       Pop $R9
@@ -628,6 +641,7 @@ Section WebView2
           DetailPrint "$(webview2DownloadSuccess)"
         ${Else}
           DetailPrint "$(webview2DownloadError)"
+          RMDir /r "$7"
           Abort "$(webview2AbortError)"
         ${EndIf}
         StrCpy $6 "$7\MicrosoftEdgeWebview2Setup.exe"

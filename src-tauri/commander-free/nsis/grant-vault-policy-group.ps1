@@ -11,6 +11,11 @@ $ErrorActionPreference = 'Stop'
 $groupName = 'WinCommander Vault Policy Administrators'
 try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    # A setup run by the service (silent update) has no person to delegate to.
+    if ($sid.Value -in @('S-1-5-18', 'S-1-5-19', 'S-1-5-20')) {
+        Write-Output "Vault policy group membership skipped for service account $($sid.Value)."
+        exit 0
+    }
     $group = Get-LocalGroup -Name $groupName -ErrorAction Stop
     try {
         # -Member takes a SID string; a SecurityIdentifier object is rejected.
