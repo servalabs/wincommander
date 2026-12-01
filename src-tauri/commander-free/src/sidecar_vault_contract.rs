@@ -1,24 +1,23 @@
-use crate::command_strings::matches_parts;
 
 pub(super) fn require_vault_runtime(feature_id: &str, version: Option<u32>) -> Result<(), String> {
     let lifecycle = [
-        &["Create-~", "Encryption~", "Volume~"][..],
-        &["New-~", "Encrypted~", "Volume~"][..],
-        &["Mount-~", "Encryption~", "Volume~"][..],
-        &["Mount-~", "Encrypted~", "Volume~"][..],
-        &["Dismount-~", "Encryption~", "Volume~"][..],
-        &["Dismount-~", "Encrypted~", "Volume~"][..],
-        &["Dismount-~", "AllEncryption~", "Volumes~"][..],
-        &["Dismount-~", "AllEncrypted~", "Volumes~"][..],
-        &["Get-~", "EncryptedVolume~", "Status~"][..],
-        &["Open-~", "Encryption~", "Volume~"][..],
-        &["Get-~", "Volume~", "Info~"][..],
-        &["Clear-~", "Encryption~", "Keys~"][..],
-        &["Set-~", "EncryptionVolume~", "Password~"][..],
-        &["Test-~", "EncryptionVolume~", "Password~"][..],
+        "Create-EncryptionVolume",
+        "New-EncryptedVolume",
+        "Mount-EncryptionVolume",
+        "Mount-EncryptedVolume",
+        "Dismount-EncryptionVolume",
+        "Dismount-EncryptedVolume",
+        "Dismount-AllEncryptionVolumes",
+        "Dismount-AllEncryptedVolumes",
+        "Get-EncryptedVolumeStatus",
+        "Open-EncryptionVolume",
+        "Get-VolumeInfo",
+        "Clear-EncryptionKeys",
+        "Set-EncryptionVolumePassword",
+        "Test-EncryptionVolumePassword",
     ]
     .iter()
-    .any(|parts| matches_parts(feature_id, parts));
+    .any(|name| *name == feature_id);
     if lifecycle && version.unwrap_or(0) < wincmd_shared::vault_inventory::VAULT_RUNTIME_VERSION {
         return Err("vault_runtime_update_required".into());
     }

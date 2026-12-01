@@ -165,8 +165,6 @@ pub const AUTO_ERASE_PS_MODULE: &str = include_str!("../scripts/auto-erase.ps1")
 ///   - `Get-AppCapabilityAccessStatus -Capability <s>`
 ///
 /// Mirrors the four-layer enforcement Free already applies in telemetry.ps1.
-/// AV-clean: no token here appears in tools/strings-grep-forbidden.txt, so it is
-/// safe to embed in the Free binary (wincmd-shared links into both).
 pub const CAPABILITY_ACCESS_PS_MODULE: &str = include_str!("../scripts/capability-access.ps1");
 
 /// The unattended-session-guard PowerShell module — runs as SYSTEM on a
@@ -866,7 +864,6 @@ mod tests {
     }
 }
 
-pub mod command_strings;
 pub mod diagnostics;
 /// Pure Shannon-entropy helpers (not yet wired into the live ransomware monitor).
 pub mod entropy;

@@ -1,5 +1,3 @@
-import { clearCommand } from "./commandIds";
-
 /** The subset of the backend executor used by Search maintenance. Keeping it
  * structural means this module has no React dependency and cannot bypass the
  * hook's loading, error, activity, or command allow-list handling. */
@@ -44,10 +42,10 @@ export function createSearchMaintenanceClient(execute: SearchMaintenanceExecutor
     getSearchPersonalizationInfo: () =>
       execute<SearchMaintenanceInfo>("Get-SearchPersonalizationInfo"),
     clearSearchIndex: () =>
-      execute<{ status: string; removedItems: number }>(clearCommand("SearchIndex")),
+      execute<{ status: string; removedItems: number }>("Clear-SearchIndex"),
     clearExplorerSearchHistory: () =>
-      execute<{ ok: boolean; stdout: string }>(clearCommand("ExplorerSearchHistory")),
+      execute<{ ok: boolean; stdout: string }>("Clear-ExplorerSearchHistory"),
     clearSearchPersonalizationData: () =>
-      execute<{ ok: boolean; stdout: string }>(clearCommand("SearchPersonalizationData")),
+      execute<{ ok: boolean; stdout: string }>("Clear-SearchPersonalizationData"),
   };
 }

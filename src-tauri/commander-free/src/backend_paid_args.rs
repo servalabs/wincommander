@@ -1,4 +1,3 @@
-use crate::command_strings::matches_parts;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -10,35 +9,26 @@ pub(super) fn paid_command_args(
         .iter()
         .map(|(key, value)| (key.clone(), Value::String(value.clone())))
         .collect();
-    let schedule = matches_parts(command, &["Set-~", "Auto~", "Erase~", "Schedule~"])
-        || matches_parts(
-            command,
-            &["Set-~", "Individual~", "Auto~", "Erase~", "Schedule~"],
-        )
-        || matches_parts(
-            command,
-            &["Set-~", "Managed~", "Auto~", "Erase~", "Schedule~"],
-        )
-        || matches_parts(
-            command,
-            &["Set-~", "Multi~", "User~", "Auto~", "Erase~", "Schedule~"],
-        );
+    let schedule = command == "Set-AutoEraseSchedule"
+        || command == "Set-IndividualAutoEraseSchedule"
+        || command == "Set-ManagedAutoEraseSchedule"
+        || command == "Set-MultiUserAutoEraseSchedule";
     let manual_cleanup = [
-        &["Remove-~", "Wlan~", "Profile~"][..],
-        &["Clear-~", "All~", "Wireless~", "Profiles~"][..],
-        &["Clear-~", "Fixture~", "Wireless~", "Profiles~"][..],
-        &["Clear-~", "Browser~", "Footprints~"][..],
-        &["Clear-~", "Notepad~", "State~"][..],
-        &["Clear-~", "WSL~", "Data~"][..],
-        &["Clear-~", "Docker~", "Desktop~", "Data~"][..],
-        &["Clear-~", "Virtual~", "Machine~", "Artifacts~"][..],
-        &["Clear-~", "Developer~", "Caches~"][..],
-        &["Clear-~", "Credential~", "Manager~"][..],
-        &["Clear-~", "SSH~", "State~"][..],
-        &["Clear-~", "Password~", "Manager~", "Caches~"][..],
+        "Remove-WlanProfile",
+        "Clear-AllWirelessProfiles",
+        "Clear-FixtureWirelessProfiles",
+        "Clear-BrowserFootprints",
+        "Clear-NotepadState",
+        "Clear-WSLData",
+        "Clear-DockerDesktopData",
+        "Clear-VirtualMachineArtifacts",
+        "Clear-DeveloperCaches",
+        "Clear-CredentialManager",
+        "Clear-SSHState",
+        "Clear-PasswordManagerCaches",
     ]
     .iter()
-    .any(|parts| matches_parts(command, parts));
+    .any(|name| *name == command);
     for key in [
         "AllowDefaultExcluded",
         "ManagedByAutoSet",
@@ -59,9 +49,9 @@ pub(super) fn paid_command_args(
             args.insert(key.into(), Value::Bool(flag));
         }
     }
-    if matches_parts(command, &["Attach-~", "Stego~", "Container~"])
-        || matches_parts(command, &["Restore-~", "Stego~", "Container~"])
-        || matches_parts(command, &["Refresh-~", "Stego~", "Container~"])
+    if command == "Attach-StegoContainer"
+        || command == "Restore-StegoContainer"
+        || command == "Refresh-StegoContainer"
     {
         if let Some(raw) = params.get("ReplaceExisting") {
             let confirmed = match raw.as_str() {
@@ -83,7 +73,7 @@ pub(super) fn paid_command_args(
     // Preserve the explicit recovery consent as a boolean. The service still
     // derives the actual SID and only allows it for a local administrator on
     // an unmanaged machine mount.
-    if matches_parts(command, &["Mount-~", "Encryption~", "Volume~"]) {
+    if command == "Mount-EncryptionVolume" {
         const REPAIR_PARAM: &str = "RepairCurrentAccountAccess";
         if let Some(raw) = params.get(REPAIR_PARAM) {
             let consent = match raw.as_str() {

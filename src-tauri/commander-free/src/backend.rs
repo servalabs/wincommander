@@ -1,4 +1,3 @@
-use crate::command_strings::{join_parts, matches_parts};
 use crate::license;
 use crate::settings;
 use std::collections::HashMap;
@@ -75,7 +74,7 @@ pub struct CommandEntry {
     pub needs_admin: bool,
     pub irreversible: bool,
     pub reduces_security: bool,
-    pub defender_flagged: bool,
+    pub pro_only: bool,
 }
 
 impl CommandEntry {
@@ -153,11 +152,11 @@ pub fn register_p2_commands() {
         needs_admin: true,
         irreversible: true,
         reduces_security: false,
-        defender_flagged: true,
+        pro_only: true,
     }]);
 }
 
-/// P3: register prevention toggles (DN-09) and auto-erase cleanup (CL-03).
+/// P3: register prevention toggles and auto-erase cleanup (CL-03).
 /// Prevention ops run locally (Free binary); clearers are already in the
 /// fallback match table but listed here so lint:tiers sees them.
 pub fn register_p3_commands() {
@@ -169,24 +168,18 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
-        // ── Audit policy reduction (paid — auditpol manipulation) ───────────
-        CommandEntry {
-            command: "Disable-AuditLogging",
-            tier: CommandTier::Paid,
-            needs_admin: true,
-            irreversible: false,
-            reduces_security: true,
-            defender_flagged: true,
-        },
+        // ── Audit policy restore (free) ──────────────────────────────────────
+        // Restore-only: Free does not turn audit logging off. This puts back
+        // the Windows defaults for a user who applied the old reduction.
         CommandEntry {
             command: "Enable-AuditLogging",
-            tier: CommandTier::Paid,
+            tier: CommandTier::Free,
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Background Activity Monitor (free — registry service flag) ───────
         CommandEntry {
@@ -195,7 +188,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-ActivityMonitor",
@@ -203,7 +196,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── AppCompatCache / ShimCache (free — registry key) ─────────────────
         CommandEntry {
@@ -212,7 +205,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-AppCompatCache",
@@ -220,7 +213,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── UserAssist (free — HKCU registry key) ────────────────────────────
         CommandEntry {
@@ -229,7 +222,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-UserAssistTracking",
@@ -237,7 +230,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── USB event logging (free — service + setupapi) ─────────────────────
         CommandEntry {
@@ -246,7 +239,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-UsbEventLog",
@@ -254,7 +247,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── WLAN SSID history (free — policy key) ────────────────────────────
         CommandEntry {
@@ -263,7 +256,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-SsidHistory",
@@ -271,7 +264,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Storage/Partition ETW channels (free — wevtutil) ─────────────────
         CommandEntry {
@@ -280,7 +273,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-StorageEventLog",
@@ -288,7 +281,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Recent file tracking (free — HKCU) ───────────────────────────────
         CommandEntry {
@@ -297,7 +290,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-RecentActivityTracking",
@@ -305,7 +298,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Diagnostic event channels (free — wevtutil) ──────────────────────
         CommandEntry {
@@ -314,7 +307,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-DiagnosticChannel",
@@ -322,7 +315,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Reliability Monitor (free — task + registry) ──────────────────────
         CommandEntry {
@@ -331,7 +324,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-ReliabilityMonitor",
@@ -339,7 +332,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Windows Error Reporting (free — policy + task) ────────────────────
         CommandEntry {
@@ -348,7 +341,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-ErrorReporting",
@@ -356,24 +349,18 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
-        // ── PS script block + module logging (paid — Defender-flagged) ────────
-        CommandEntry {
-            command: "Disable-ScriptBlockLogging",
-            tier: CommandTier::Paid,
-            needs_admin: true,
-            irreversible: false,
-            reduces_security: true,
-            defender_flagged: true,
-        },
+        // ── PS script block + module logging restore (free) ──────────────────
+        // Restore-only: Free does not turn PowerShell logging off. This
+        // removes the policy values the old reduction wrote.
         CommandEntry {
             command: "Enable-ScriptBlockLogging",
-            tier: CommandTier::Paid,
+            tier: CommandTier::Free,
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── CompatTelRunner (free — task + IFEO) ─────────────────────────────
         CommandEntry {
@@ -382,7 +369,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-TelemetryRunner",
@@ -390,16 +377,16 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
-        // ── DN-01: app history cleanup (free — PS history file) ───────────────
+        // ── App history cleanup (free — PS history file) ───────────────
         CommandEntry {
             command: "Remove-AppHistoryTraces",
             tier: CommandTier::Free,
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── CL-03: auto-erase task purge (free — task scheduler) ──────────────
         CommandEntry {
@@ -408,7 +395,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
     ]);
 }
@@ -422,7 +409,7 @@ pub fn register_file_search_commands() {
         needs_admin: false,
         irreversible: false,
         reduces_security: false,
-        defender_flagged: false,
+        pro_only: false,
     };
     register_commands(vec![
         mk("search_content"),
@@ -932,7 +919,7 @@ const CONTINGENCY_OPS: &[u8] = embedded_module!(
     "../scripts/modules/contingency/ops.ps1",
     "../scripts/modules/contingency/ops.enc"
 );
-// P3: activity-reduction toggles (DN-09)
+// P3: activity-reduction toggles
 const TWEAKS_PREVENTION: &[u8] = embedded_module!(
     "../scripts/modules/tweaks/prevention.ps1",
     "../scripts/modules/tweaks/prevention.enc"
@@ -968,576 +955,573 @@ const AI_CONTROL: &[u8] = embedded_module!(
 
 #[derive(Clone, Copy)]
 struct SensitiveCommand {
-    parts: &'static [&'static str],
+    name: &'static str,
     frontend_module: Option<&'static str>,
     backend_module: Option<&'static str>,
     tier: CommandTier,
 }
 
-// KT: These are stable IPC command IDs, but Free must not embed the full
-// destructive/Pro names contiguously because Tauri release builds include
-// Rust strings and frontend assets in wincommander-free.exe.
+// Stable IPC command IDs that Free gates specially. Paid entries are only
+// forwarded to the separately installed Pro component, which implements them.
 const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
     SensitiveCommand {
-        parts: &["Disable~-", "Windows~", "Defender~"],
+        name: "Disable-WindowsDefender",
         frontend_module: None,
         backend_module: Some("tweaks/system"),
         tier: CommandTier::Paid,
     },
-    // Security-degrading tweaks relocated to commander-pro (AV-clean): the
-    // degrade direction is Defender/EDR-flagged + reduces system security, so
-    // it routes to Pro via dispatch_paid_command. The re-harden direction
-    // (Enable-*/Disable-*Bypass) stays Free + local. Names fragmented so they
-    // never appear contiguously in wincommander-free.exe (strings-grep gate).
+    // Free does not ship tweaks that reduce system security: that direction
+    // routes to Pro via dispatch_paid_command. The re-harden direction
+    // (Enable-*/Disable-*Bypass) stays Free + local.
     SensitiveCommand {
-        parts: &["Disable~-", "UAC~"],
-        frontend_module: None,
-        backend_module: Some("tweaks/system"),
-        tier: CommandTier::Paid,
-    },
-    SensitiveCommand {
-        parts: &["Disable~-", "Windows~", "Update~"],
+        name: "Disable-UAC",
         frontend_module: None,
         backend_module: Some("tweaks/system"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Disable~-", "VBS~"],
+        name: "Disable-WindowsUpdate",
+        frontend_module: None,
+        backend_module: Some("tweaks/system"),
+        tier: CommandTier::Paid,
+    },
+    SensitiveCommand {
+        name: "Disable-VBS",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Disable~-", "Smart~", "Screen~"],
+        name: "Disable-SmartScreen",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Disable~-", "System~", "Restore~"],
+        name: "Disable-SystemRestore",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Set~-", "OOBE~", "Bypass~"],
+        name: "Set-OOBEBypass",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Enable~-", "Win11~", "Requirements~", "Bypass~"],
+        name: "Enable-Win11RequirementsBypass",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Enable~-", "IFEO~", "Telemetry~", "Block~"],
+        name: "Enable-IFEOTelemetryBlock",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Clipboard~"],
+        name: "Clear-Clipboard",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Free,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "USB~", "Device~", "History~"],
+        name: "Clear-USBDeviceHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Execution~", "Cache~"],
+        name: "Clear-ExecutionCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Event~", "Logs~"],
+        name: "Clear-EventLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "SRUM~"],
+        name: "Clear-SRUM",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Recent~", "Files~"],
+        name: "Clear-RecentFiles",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "RDP~", "History~"],
+        name: "Clear-RDPHistory",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "RDP~", "Passwords~"],
+        name: "Clear-RDPPasswords",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Jump~", "Lists~"],
+        name: "Clear-JumpLists",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Browser~", "Footprints~"],
+        name: "Clear-BrowserFootprints",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Prefetch~"],
+        name: "Clear-Prefetch",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Shadow~", "Copies~"],
+        name: "Clear-ShadowCopies",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "NTFS~", "Journals~"],
+        name: "Clear-NTFSJournals",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     // Feature 2 — $LogFile scrub (paid; routes to Pro, no Free module).
     SensitiveCommand {
-        parts: &["Clear~-", "NTFS~", "Log~", "File~"],
+        name: "Clear-NTFSLogFile",
         frontend_module: Some("cleanup"),
         backend_module: None,
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Connectivity~", "History~"],
+        name: "Clear-ConnectivityHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Remove~-", "Wlan~", "Profile~"],
+        name: "Remove-WlanProfile",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Bluetooth~", "Devices~"],
+        name: "Clear-BluetoothDevices",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Network~", "Drives~"],
+        name: "Clear-NetworkDrives",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Shell~", "Bags~"],
+        name: "Clear-ShellBags",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Amcache~"],
+        name: "Clear-Amcache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Recycle~", "Bin~", "Metadata~"],
+        name: "Clear-RecycleBinMetadata",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "NTUser~", "Traces~"],
+        name: "Clear-NTUserTraces",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Notepad~", "State~"],
+        name: "Clear-NotepadState",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "PCA~", "Database~"],
+        name: "Clear-PCADatabase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Web~", "Cache~"],
+        name: "Clear-WebCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "WSL~", "Data~"],
+        name: "Clear-WSLData",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Docker~", "Desktop~", "Data~"],
+        name: "Clear-DockerDesktopData",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Virtual~", "Machine~", "Artifacts~"],
+        name: "Clear-VirtualMachineArtifacts",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Developer~", "Caches~"],
+        name: "Clear-DeveloperCaches",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Credential~", "Manager~"],
+        name: "Clear-CredentialManager",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Network~", "Wizard~", "History~"],
+        name: "Clear-NetworkWizardHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "WER~", "History~"],
+        name: "Clear-WERHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Inactive~", "User~", "Protection~", "Metadata~"],
+        name: "Clear-InactiveUserProtectionMetadata",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Sticky~", "Notes~"],
+        name: "Clear-StickyNotes",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "OneDrive~", "Metadata~"],
+        name: "Clear-OneDriveMetadata",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Spotlight~", "Cache~"],
+        name: "Clear-SpotlightCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Font~", "Cache~"],
+        name: "Clear-FontCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Legacy~", "Icon~", "Cache~"],
+        name: "Clear-LegacyIconCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Game~", "Captures~"],
+        name: "Clear-GameCaptures",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Photos~", "Cache~"],
+        name: "Clear-PhotosCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Xbox~", "Cache~"],
+        name: "Clear-XboxCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Communication~", "Caches~"],
+        name: "Clear-CommunicationCaches",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Editor~", "History~"],
+        name: "Clear-EditorHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Git~", "Activity~"],
+        name: "Clear-GitActivity",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "SSH~", "State~"],
+        name: "Clear-SSHState",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Remote~", "Access~", "Logs~"],
+        name: "Clear-RemoteAccessLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Password~", "Manager~", "Caches~"],
+        name: "Clear-PasswordManagerCaches",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Game~", "Launcher~", "Logs~"],
+        name: "Clear-GameLauncherLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Adobe~", "Recent~"],
+        name: "Clear-AdobeRecent",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Office~", "Temp~", "Files~"],
+        name: "Clear-OfficeTempFiles",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Firewall~", "Log~"],
+        name: "Clear-FirewallLog",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Neighbor~", "Cache~"],
+        name: "Clear-NeighborCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "NetBIOS~", "Cache~"],
+        name: "Clear-NetBIOSCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Geolocation~", "Cache~"],
+        name: "Clear-GeolocationCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "VPN~", "Phonebooks~"],
+        name: "Clear-VPNPhonebooks",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Proxy~", "Cache~"],
+        name: "Clear-ProxyCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Cloud~", "Placeholders~"],
+        name: "Clear-CloudPlaceholders",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "BITS~", "Queue~"],
+        name: "Clear-BITSQueue",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Cellular~", "History~"],
+        name: "Clear-CellularHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Thumbnail~", "Cache~"],
+        name: "Clear-ThumbnailCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Notification~", "Database~"],
+        name: "Clear-NotificationDatabase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Branch~", "Cache~"],
+        name: "Clear-BranchCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Event~", "Transcript~"],
+        name: "Clear-EventTranscript",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Activities~", "Timeline~"],
+        name: "Clear-ActivitiesTimeline",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Rdp~", "Bitmap~", "Cache~"],
+        name: "Clear-RdpBitmapCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Servicing~", "Logs~"],
+        name: "Clear-ServicingLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Device~", "Install~", "Logs~"],
+        name: "Clear-DeviceInstallLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Usage~", "Trace~", "Logs~"],
+        name: "Clear-UsageTraceLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Defender~", "History~"],
+        name: "Clear-DefenderHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "App~", "Launch~", "History~"],
+        name: "Clear-AppLaunchHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Office~", "Mru~"],
+        name: "Clear-OfficeMru",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Embedded~", "Web~", "Cache~"],
+        name: "Clear-EmbeddedWebCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "P2P~", "Update~", "Cache~"],
+        name: "Clear-P2PUpdateCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Reliability~", "History~"],
+        name: "Clear-ReliabilityHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Explorer~", "Search~", "History~"],
+        name: "Clear-ExplorerSearchHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Search~", "Personalization~", "Data~"],
+        name: "Clear-SearchPersonalizationData",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Previous~", "Windows~", "Install~", "Erase~"],
+        name: "Invoke-PreviousWindowsInstallErase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Crash~", "Dump~", "Erase~"],
+        name: "Invoke-CrashDumpErase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "SQLite~", "WAL~", "Killer~"],
+        name: "Invoke-SQLiteWALKiller",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Recall~", "Database~"],
+        name: "Clear-RecallDatabase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Search~", "Index~"],
+        name: "Clear-SearchIndex",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Print~", "Spooler~"],
+        name: "Clear-PrintSpooler",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Unallocated~", "Space~", "Erase~"],
+        name: "Invoke-UnallocatedSpaceErase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "SSD~", "Trim~"],
+        name: "Invoke-SSDTrim",
         frontend_module: Some("cleanup"),
         // Paid Privacy-Clean deep-sanitizer — the Pro sidecar ships the
         // Invoke-SSDTrim handler. Matches its Unallocated-Space-Erase /
@@ -1547,36 +1531,34 @@ const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Virtual~", "Memory~", "Purge~"],
+        name: "Invoke-VirtualMemoryPurge",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Master~", "Privacy~", "Clean~"],
+        name: "Invoke-MasterPrivacyClean",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "7~", "Erase~"],
+        name: "Invoke-7Erase",
         frontend_module: None,
         backend_module: Some("core/utils"),
         tier: CommandTier::Free,
     },
     // Feature 1: MFT-resident + file-slack wipe. Paid + irreversible.
-    // "Clear-" prefix is AV-flagged (see strings-grep-forbidden.txt) so the
-    // full name must never appear contiguously in the Free binary.
+    // Implemented only in Pro.
     SensitiveCommand {
-        parts: &["Clear~-", "MFTResident~", "Slack~"],
+        name: "Clear-MFTResidentSlack",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
     },
     // Feature 3: live pagefile zero (paid destruct step; runs in Pro sidecar).
-    // Full name must never appear contiguously in the Free binary.
     SensitiveCommand {
-        parts: &["Invoke~-", "Pagefile~", "Zero~"],
+        name: "Invoke-PagefileZero",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
@@ -1587,30 +1569,29 @@ const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
         // create+mount+dismount are Pro-only (2026-07-10). Was mis-registered
         // Free here, which silently overrode the (also-paid) fallback match
         // arm for this command since sensitive_command() is checked first.
-        parts: &["Dismount~-", "All~", "Encryption~", "Volumes~"],
+        name: "Dismount-AllEncryptionVolumes",
         frontend_module: Some("vault"),
         backend_module: Some("vault/volumes"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Encryption~", "Keys~"],
+        name: "Clear-EncryptionKeys",
         frontend_module: Some("vault"),
         backend_module: Some("vault/volumes"),
-        // Pro-only per FEATURES.md (Vault surface) + strings-grep-forbidden.txt
-        // ("moved to Pro, absent from Free"); matches Dismount-AllEncryptionVolumes
+        // Pro-only per FEATURES.md (Vault surface); matches Dismount-AllEncryptionVolumes
         // above. Was mis-tiered Free.
         tier: CommandTier::Paid,
     },
     // Feature 5 — real crypto-erase (irreversible, paid, needsAdmin).
-    // Full names MUST NOT appear contiguously in the Free binary (strings-grep gate).
+    // Implemented only in Pro.
     SensitiveCommand {
-        parts: &["Destroy~-", "VeraCrypt~", "Header~"],
+        name: "Destroy-VeraCryptHeader",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Bit~", "Locker~", "Key~", "Protectors~"],
+        name: "Clear-BitLockerKeyProtectors",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
@@ -1624,7 +1605,7 @@ const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
 fn sensitive_command(command: &str) -> Option<&'static SensitiveCommand> {
     SENSITIVE_COMMANDS
         .iter()
-        .find(|entry| matches_parts(command, entry.parts))
+        .find(|entry| entry.name == command)
 }
 
 fn tier_label(tier: CommandTier) -> &'static str {
@@ -1697,9 +1678,9 @@ fn get_required_frontend_module(command: &str) -> Option<&'static str> {
         | "Get-LoggedInUsers"
         | "Invoke-CleanupClearAllUsers"
         | "Get-CleanupSummaryAllUsers"
-        // ── P3: activity-reduction prevention toggles (DN-09) ────
+        // ── P3: activity-reduction prevention toggles ────
         | "Get-ActivityReductionStatus"
-        | "Disable-AuditLogging" | "Enable-AuditLogging"
+        | "Enable-AuditLogging"
         | "Disable-ActivityMonitor" | "Enable-ActivityMonitor"
         | "Disable-AppCompatCache" | "Enable-AppCompatCache"
         | "Disable-UserAssistTracking" | "Enable-UserAssistTracking"
@@ -1710,7 +1691,7 @@ fn get_required_frontend_module(command: &str) -> Option<&'static str> {
         | "Disable-DiagnosticChannel" | "Enable-DiagnosticChannel"
         | "Disable-ReliabilityMonitor" | "Enable-ReliabilityMonitor"
         | "Disable-ErrorReporting" | "Enable-ErrorReporting"
-        | "Disable-ScriptBlockLogging" | "Enable-ScriptBlockLogging"
+        | "Enable-ScriptBlockLogging"
         | "Disable-TelemetryRunner" | "Enable-TelemetryRunner"
         | "Remove-AppHistoryTraces"
         // ── P3: auto-erase task cleanup (CL-03) ───────────────────
@@ -1951,7 +1932,7 @@ pub(crate) fn get_command_tier(command: &str) -> &'static str {
         // fallback-arm map from backend.rs and validates both, so this arm is
         // already covered — it's kept as a manual safety net in case the
         // SENSITIVE_COMMANDS lookup path ever changes, not a lint blind spot.
-        // Also registered in SENSITIVE_COMMANDS (tilde-split) above, which
+        // Also registered in SENSITIVE_COMMANDS above, which
         // catches it first via sensitive_command().
         | "Clear-MFTResidentSlack"
 
@@ -1964,8 +1945,8 @@ pub(crate) fn get_command_tier(command: &str) -> &'static str {
         // Belt-and-braces manual safety net: these arms ensure Paid tier
         // even if SENSITIVE_COMMANDS lookup changes; covered by
         // check-tier-drift.ts, not a lint gap.
-        // Full names NOT spelled out here to avoid contiguous strings in Free;
-        // the tilde-split SENSITIVE_COMMANDS entries catch them first.
+        // The crypto-erase IDs are classified by their SENSITIVE_COMMANDS
+        // entries, which are checked first.
         | "delete_vault_tpm_key"
 
             => "paid",
@@ -1990,7 +1971,7 @@ mod command_tier_tests {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         };
         let mut registry = vec![entry.clone()];
         insert_command_entries(&mut registry, vec![entry.clone(), entry.clone()]).unwrap();
@@ -2005,7 +1986,7 @@ mod command_tier_tests {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         };
         let free = CommandEntry {
             tier: CommandTier::Free,
@@ -2040,13 +2021,9 @@ mod command_tier_tests {
     }
 
     #[test]
-    fn dismount_all_encryption_volumes_is_paid_without_a_contiguous_literal() {
-        // Regression test: this command is a strings-grep forbidden token
-        // (tools/strings-grep-forbidden.txt), so it must never sit as a
-        // contiguous literal in the match-arm fallback table, and its
-        // SENSITIVE_COMMANDS registry entry must classify it "paid" (it was
-        // previously mis-registered "free", silently overriding the — also
-        // paid — match-arm literal that used to exist here).
+    fn dismount_all_encryption_volumes_is_paid() {
+        // Regression test: its SENSITIVE_COMMANDS entry must classify it
+        // "paid" (it was previously mis-registered "free").
         assert_eq!(get_command_tier("Dismount-AllEncryptionVolumes"), "paid");
     }
 
@@ -2136,7 +2113,7 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
         return Some(module);
     }
 
-    if matches_parts(command, &["Dismount-~", "AllEncryption~", "Volumes~"]) {
+    if command == "Dismount-AllEncryptionVolumes" {
         return Some("vault/volumes");
     }
 
@@ -2326,10 +2303,8 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
         "Get-ConnectivityHistory" => Some("privacy/cleanup"),
         "Get-JumpLists" => Some("privacy/cleanup"),
         "Get-BrowserFootprints" => Some("privacy/cleanup"),
-        // Clear-BrowserFootprints is paid (Pro sidecar handler) — it must
-        // NOT appear as a contiguous literal in the Free binary (AV-clean
-        // strings gate). Tier + backend module + frontend gate are all
-        // supplied by its obfuscated SENSITIVE_COMMANDS entry instead.
+        // Clear-BrowserFootprints is paid (Pro sidecar handler); its tier,
+        // backend module and frontend gate come from SENSITIVE_COMMANDS.
         "Get-PrefetchFiles" => Some("privacy/cleanup"),
         "Get-ShadowCopies" => Some("privacy/cleanup"),
         "Get-NTFSJournals" => Some("privacy/cleanup"),
@@ -2859,9 +2834,8 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
             Some("tweaks/disk-cleanup-granular")
         }
 
-        // ── P3: Activity-reduction prevention toggles (DN-09) ─────
+        // ── P3: Activity-reduction prevention toggles ─────
         "Get-ActivityReductionStatus"
-        | "Disable-AuditLogging"
         | "Enable-AuditLogging"
         | "Disable-ActivityMonitor"
         | "Enable-ActivityMonitor"
@@ -2883,7 +2857,6 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
         | "Enable-ReliabilityMonitor"
         | "Disable-ErrorReporting"
         | "Enable-ErrorReporting"
-        | "Disable-ScriptBlockLogging"
         | "Enable-ScriptBlockLogging"
         | "Disable-TelemetryRunner"
         | "Enable-TelemetryRunner"
@@ -3138,11 +3111,11 @@ pub fn list_all_commands() -> Vec<String> {
     .map(String::from)
     .collect();
 
-    commands.push(join_parts(&["Dismount-~", "AllEncryption~", "Volumes~"]));
+    commands.push(String::from("Dismount-AllEncryptionVolumes"));
     commands.extend(
         SENSITIVE_COMMANDS
             .iter()
-            .map(|entry| join_parts(entry.parts)),
+            .map(|entry| entry.name.to_string()),
     );
     commands
 }
@@ -3427,7 +3400,7 @@ fn get_settings_sync_patch(
             return None;
         }
     }
-    if matches_parts(command, &["Disable~-", "Windows~", "Defender~"]) {
+    if command == "Disable-WindowsDefender" {
         return Some(json!({"tweaks":{"security":{"defenderDisabled": true}}}));
     }
 
@@ -6550,7 +6523,7 @@ async fn run_backend_script_inner(
         additional_modules.push_str("\n\n");
     } else if command == "Get-BrowserFootprints"
         || command == "Get-CleanupSummaryAllUsers"
-        || matches_parts(&command, &["Clear~-", "Browser~", "Footprints~"])
+        || command == "Clear-BrowserFootprints"
     {
         // Browser functions need security module for Get-InstalledBrowsers + BrowserMap
         additional_modules.push_str(&load_module("tweaks/security")?);
@@ -9119,7 +9092,7 @@ pub async fn run_bleachbit_clean(
 // skipped. System Cleaner and the app-removal step are special-cased
 // because they're not regular `run_backend_script` commands.
 
-use crate::action_steps::{DestructGroup, DestructStepDef, DESTRUCT_STEPS};
+use crate::lockdown_steps::{DestructGroup, DestructStepDef, DESTRUCT_STEPS};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DestructStep {
@@ -9322,8 +9295,8 @@ async fn run_destruct_step(
             Ok(())
         } else {
             let mut failures = Vec::new();
-            let mft_command = join_parts(&["Clear-MFT~", "Resident~", "Slack~"]);
-            let erase_command = join_parts(&["Invoke-~", "7Erase~"]);
+            let mft_command = String::from("Clear-MFTResidentSlack");
+            let erase_command = String::from("Invoke-7Erase");
             for path in &paths {
                 if wipe_mft_slack {
                     let mft_result = crate::sidecar::dispatch_paid_command(
