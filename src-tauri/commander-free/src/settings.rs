@@ -2751,17 +2751,6 @@ fn scope_for_path(path: &str) -> Result<Option<SettingsScope>, String> {
     Err(format!("Unclassified SystemState leaf: {system_path}"))
 }
 
-/// SystemState leaves removed from the schema. Older settings files can still
-/// contain them, so they are dropped when the stored JSON is split instead of
-/// failing classification.
-const RETIRED_SYSTEM_STATE_LEAVES: &[&str] = &["productivity.productivityEngineStealthEnabled"];
-
-fn is_retired_settings_leaf(path: &str) -> bool {
-    path.split_once('.').is_some_and(|(root, leaf)| {
-        matches!(root, "ideal" | "current") && RETIRED_SYSTEM_STATE_LEAVES.contains(&leaf)
-    })
-}
-
 fn split_settings_value(
     value: serde_json::Value,
 ) -> Result<(serde_json::Value, serde_json::Value), String> {
@@ -2769,9 +2758,6 @@ fn split_settings_value(
         value: serde_json::Value,
         path: &str,
     ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
-        if is_retired_settings_leaf(path) {
-            return Ok((None, None));
-        }
         match (value, scope_for_path(path)?) {
             (value, Some(SettingsScope::Machine)) => Ok((Some(value), None)),
             (value, Some(SettingsScope::User)) => Ok((None, Some(value))),
@@ -5227,15 +5213,16 @@ mod tests {
                 serde_json::Value::Bool(true);
         }
 
-        let (machine, user) = split_settings_value(stored.clone()).unwrap();
-        for partition in [&machine, &user] {
-            for side in ["ideal", "current"] {
-                assert!(partition
-                    .pointer(&format!("/{side}/productivity/productivityEngineStealthEnabled"))
-                    .is_none());
-            }
+        // The stored JSON still splits into partitions, and the removed key is
+        // ignored (then dropped) when it is read back as AppSettings.
+        split_settings_value(stored.clone()).unwrap();
+        let loaded = parse_and_migrate_json_val(stored).unwrap();
+        let reserialized = serde_json::to_value(loaded).unwrap();
+        for side in ["ideal", "current"] {
+            assert!(reserialized
+                .pointer(&format!("/{side}/productivity/productivityEngineStealthEnabled"))
+                .is_none());
         }
-        assert!(parse_and_migrate_json_val(stored).is_ok());
     }
 
     #[test]
