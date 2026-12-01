@@ -165,7 +165,10 @@ describe("Free machine-wide release packaging", () => {
     expect(legacyLaunchMigration).toContain("RunOnce");
     expect(legacyLaunchMigration).toContain("Join-Path $profile.Path 'Desktop'");
     expect(legacyLaunchMigration).toContain("startupShortcutsRemoved");
-    expect(legacyLaunchMigration).toContain("$env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'");
+    expect(legacyLaunchMigration).toContain("[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonStartup)");
+    expect(legacyLaunchMigration).toContain("Test-NoReparsePoint");
+    expect(legacyLaunchMigration).not.toContain("Remove-Item -LiteralPath $payloadPath -Recurse");
+    expect(legacyLaunchMigration).not.toContain("-Filter '*.lnk' -File -Recurse");
     expect(legacyLaunchMigration).not.toContain("Remove-Item -LiteralPath $legacyRoot");
     expect(hooks).not.toContain("WC_PRO_PAYLOAD");
     expect(hooks).not.toContain("WC_PRO_EXE");

@@ -113,7 +113,9 @@ try {
     $fixtureShell = New-Object -ComObject WScript.Shell
     foreach ($account in @('Admin', 'Standard')) {
         $profilePath = Join-Path $fixtureRoot $account
-        $sid = "S-1-5-21-111-222-333-$(if ($account -eq 'Admin') { 1001 } else { 1002 })"
+        # The Admin fixture is the account running setup; only its own payload
+        # folders may be walked and removed.
+        $sid = if ($account -eq 'Admin') { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } else { 'S-1-5-21-111-222-333-1002' }
         $startupRoot = Join-Path $profilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
         $desktop = Join-Path $profilePath 'Desktop'
         foreach ($layout in @('WinCommander', 'Programs\WinCommander')) {
@@ -168,8 +170,11 @@ try {
             $legacyRoot = Join-Path $profilePath "AppData\Local\$layout"
             $linkName = if ($layout -like 'Programs*') { 'WinCommanderPrograms.lnk' } else { 'WinCommander.lnk' }
             if (Test-Path (Join-Path $legacyRoot 'wincommander-free.exe')) { throw 'Old profile executable survived' }
-            foreach ($payload in @('uninstall.exe', 'resources', 'scripts')) {
-                if (Test-Path (Join-Path $legacyRoot $payload)) { throw "Old profile payload survived: $layout $payload" }
+            if (Test-Path (Join-Path $legacyRoot 'uninstall.exe')) { throw "Old profile uninstaller survived: $layout" }
+            foreach ($payload in @('resources', 'scripts')) {
+                $survived = Test-Path (Join-Path $legacyRoot $payload)
+                if ($entry.ProfileImagePath -like '*\Admin' -and $survived) { throw "Setup account payload survived: $layout $payload" }
+                if ($entry.ProfileImagePath -like '*\Standard' -and -not $survived) { throw "Another account's payload folder was walked: $layout $payload" }
             }
             if ((Get-Content (Join-Path $legacyRoot 'settings.dat')) -ne 'user data') { throw 'User settings changed' }
             if (Test-Path (Join-Path $startupRoot $linkName)) { throw 'Old startup shortcut survived' }
