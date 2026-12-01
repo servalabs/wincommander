@@ -127,6 +127,8 @@ mod pipe_transport;
 
 #[cfg(windows)]
 mod pro_broker;
+#[cfg(windows)]
+mod pro_image_pin;
 
 #[cfg(windows)]
 mod encvol_driver;
@@ -175,6 +177,15 @@ fn stop_pending_status() -> ServiceStatus {
 /// Entry point on Windows.
 #[cfg(windows)]
 fn main() {
+    // Never resolve a delay-loaded DLL from the current or a PATH directory.
+    // SAFETY: plain flag call with no pointers; runs before any other thread.
+    unsafe {
+        use windows_sys::Win32::System::LibraryLoader::{
+            SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--console") {
         // Dev mode: run directly without SCM.
