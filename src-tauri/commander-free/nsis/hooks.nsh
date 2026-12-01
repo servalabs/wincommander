@@ -27,6 +27,12 @@ ${Using:StrFunc} StrStr
 ${Using:StrFunc} UnStrStr
 
 !define WC_SERVICE_NAME "WinCommanderSvc"
+!define WC_SERVICE_DISPLAY_NAME "WinCommander Service"
+!define WC_SERVICE_DESCRIPTION "Runs the administrator-level parts of the WinCommander desktop app, such as Vault mounts, protected settings and scheduled maintenance. WinCommander stops working correctly without it."
+; Never resolve system tools through the search path from an elevated installer.
+!define WC_SC_EXE "$SYSDIR\sc.exe"
+!define WC_NET_EXE "$SYSDIR\net.exe"
+!define WC_ICACLS_EXE "$SYSDIR\icacls.exe"
 !define WC_SERVICE_PAYLOAD "$INSTDIR\resources\wincommander-svc.exe"
 !define WC_SERVICE_EXE "$INSTDIR\wincommander-svc.exe"
 !define WC_CALCULATOR_PAYLOAD "$INSTDIR\resources\Calculator.exe"
@@ -39,6 +45,8 @@ ${Using:StrFunc} UnStrStr
 !define WC_CONFIGURE_ELEVATED_LAUNCHERS "${__FILEDIR__}\configure-elevated-launchers.ps1"
 !define WC_MIGRATE_WIPE_TASKS "${__FILEDIR__}\migrate-wipe-tasks.ps1"
 !define WC_MIGRATE_SYSTEM_MAINTENANCE_TASKS "${__FILEDIR__}\migrate-system-maintenance-tasks.ps1"
+!define WC_GRANT_VAULT_POLICY_GROUP "${__FILEDIR__}\grant-vault-policy-group.ps1"
+!define WC_VERIFY_AUTHENTICODE "${__FILEDIR__}\verify-authenticode.ps1"
 !define WC_WIPE_TASK_MODULE "${__FILEDIR__}\..\..\wincmd-shared\scripts\auto-erase.ps1"
 !ifdef WC_EXPERIMENTAL_USER_STAGE_ONLY
 !define WC_STAGE_ORIGINAL_USER_SETTINGS "${__FILEDIR__}\stage-original-user-settings.ps1"
@@ -70,6 +78,8 @@ Var WCPairedServiceRunning
   ; sees only the redirected registry view, leaving native HKLM Run entries.
   ; Use the native host so the helpers inspect both normal and WOW6432Node
   ; paths without changing process-wide filesystem redirection.
+  ; Every helper is passed with -ExecutionPolicy Bypass: the scripts are staged
+  ; unsigned from this installer, and policy would otherwise refuse -File.
   StrCpy ${target} "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
     StrCpy ${target} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
@@ -108,7 +118,8 @@ Var WCPairedServiceRunning
 !macro WC_CLOSE_OWNED_DESKTOP_APP_OR_ABORT stage
   InitPluginsDir
   File /oname=$PLUGINSDIR\wincommander-close-installed-app.ps1 "${WC_CLOSE_INSTALLED_APP}"
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-close-installed-app.ps1" -ExecutablePath "$INSTDIR\wincommander-free.exe" -GraceSeconds 5 -ForceWaitSeconds 5'
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-close-installed-app.ps1" -ExecutablePath "$INSTDIR\wincommander-free.exe" -GraceSeconds 5 -ForceWaitSeconds 5'
   Pop $0
   Pop $1
   !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "${stage}-desktop-close" "$0" "$1"
@@ -160,7 +171,8 @@ Var WCPairedServiceRunning
 !macro WC_REPAIR_SHARED_MACHINE_DATA_ACL_OR_ABORT stage
   InitPluginsDir
   File /oname=$PLUGINSDIR\wincommander-repair-shared-settings.ps1 "${WC_REPAIR_SHARED_SETTINGS}"
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-repair-shared-settings.ps1" -DataRoot "$R5\WinCommander"'
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-repair-shared-settings.ps1" -DataRoot "$R5\WinCommander"'
   Pop $0
   Pop $1
   !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "${stage}-shared-settings-repair" "$0" "$1"
@@ -228,12 +240,12 @@ FunctionEnd
 ; Replacing its executable early can fail silently, then leave the next start
 ; using a stale image. Wait until SCM confirms STOPPED before copying.
 !macro WC_STOP_OWNED_SERVICE_OR_ABORT stage scope
-  nsExec::ExecToStack 'sc.exe query ${WC_SERVICE_NAME}'
+  nsExec::ExecToStack '"${WC_SC_EXE}" query ${WC_SERVICE_NAME}'
   Pop $0
   Pop $1
   ${If} $0 == 0
     !insertmacro WC_WRITE_SERVICE_QUERY_DIAGNOSTIC "${stage}" "0/${WC_SERVICE_STOP_TIMEOUT_SECONDS}"
-    nsExec::ExecToStack 'sc.exe stop ${WC_SERVICE_NAME}'
+    nsExec::ExecToStack '"${WC_SC_EXE}" stop ${WC_SERVICE_NAME}'
     Pop $0
     Pop $1
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "${stage}-service-stop-request" "$0" "$1"
@@ -249,7 +261,7 @@ FunctionEnd
       ; making a stopped service look permanently busy and aborting every update.
       ; `sc query` also reports SCM's STATE, CHECKPOINT and WAIT_HINT so the
       ; lifecycle log records the exact shutdown state if support is needed.
-      nsExec::ExecToStack 'sc.exe query ${WC_SERVICE_NAME}'
+      nsExec::ExecToStack '"${WC_SC_EXE}" query ${WC_SERVICE_NAME}'
       Pop $0
       Pop $1
       ; StrFunc creates a separate un.StrStr function for an uninstaller. Use
@@ -460,7 +472,7 @@ FunctionEnd
 !macroend
 
 !macro WC_DELETE_OWNED_SERVICE_OR_ABORT stage
-  nsExec::ExecToStack 'sc.exe delete ${WC_SERVICE_NAME}'
+  nsExec::ExecToStack '"${WC_SC_EXE}" delete ${WC_SERVICE_NAME}'
   Pop $0
   Pop $1
   !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "${stage}-service-delete-request" "$0" "$1"
@@ -473,7 +485,7 @@ FunctionEnd
   ${EndIf}
   StrCpy $R8 0
   wc_wait_for_service_delete_${stage}:
-    nsExec::ExecToStack 'sc.exe query ${WC_SERVICE_NAME}'
+    nsExec::ExecToStack '"${WC_SC_EXE}" query ${WC_SERVICE_NAME}'
     Pop $0
     Pop $1
     ${If} $0 == 1060
@@ -579,7 +591,8 @@ FunctionEnd
   IfFileExists "$R5\WinCommander\bin\engine" 0 wc_no_driver_access_repair
     InitPluginsDir
     File /oname=$PLUGINSDIR\wincommander-repair-vault-driver-access.ps1 "${WC_REPAIR_VAULT_DRIVER_ACCESS}"
-    nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-repair-vault-driver-access.ps1"'
+    !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+    nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-repair-vault-driver-access.ps1"'
     Pop $0
     Pop $1
     ${If} $0 != 0
@@ -613,7 +626,7 @@ FunctionEnd
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-copy" "failed" "${WC_SERVICE_PAYLOAD}"
     Abort "WinCommander could not install its machine-service executable."
   ${EndIf}
-  nsExec::ExecToStack 'sc.exe create ${WC_SERVICE_NAME} binPath= "\$\"${WC_SERVICE_EXE}\$\"" start= auto obj= LocalSystem'
+  nsExec::ExecToStack '"${WC_SC_EXE}" create ${WC_SERVICE_NAME} binPath= "\$\"${WC_SERVICE_EXE}\$\"" start= auto obj= LocalSystem DisplayName= "${WC_SERVICE_DISPLAY_NAME}"'
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -621,7 +634,7 @@ FunctionEnd
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-create" "$0" "$1"
     Abort "WinCommander could not register its machine service."
   ${EndIf}
-  nsExec::ExecToStack 'sc.exe config ${WC_SERVICE_NAME} binPath= "\$\"${WC_SERVICE_EXE}\$\"" start= auto obj= LocalSystem'
+  nsExec::ExecToStack '"${WC_SC_EXE}" config ${WC_SERVICE_NAME} binPath= "\$\"${WC_SERVICE_EXE}\$\"" start= auto obj= LocalSystem DisplayName= "${WC_SERVICE_DISPLAY_NAME}"'
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -672,13 +685,20 @@ FunctionEnd
       Abort "Protected settings could not be selected. Existing settings were preserved; retry setup before starting WinCommander."
     ${EndIf}
   !endif
-  nsExec::ExecToStack 'sc.exe start ${WC_SERVICE_NAME}'
+  nsExec::ExecToStack '"${WC_SC_EXE}" start ${WC_SERVICE_NAME}'
   Pop $0
   Pop $1
   ${If} $0 != 0
   ${AndIf} $0 != 1056
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-start" "$0" "$1"
     Abort "WinCommander could not start its machine service."
+  ${EndIf}
+  ; The description is informational; a failure must not cancel an update.
+  nsExec::ExecToStack '"${WC_SC_EXE}" description ${WC_SERVICE_NAME} "${WC_SERVICE_DESCRIPTION}"'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "service-description" "$0" "$1"
   ${EndIf}
   !ifdef WC_PAIRED_SETTINGS_LAB
     ; A successful start request does not mean the service actually reached
@@ -698,7 +718,8 @@ FunctionEnd
   ; Rename only verified, owned wipe tasks; never run the wipe actions.
   File /oname=$PLUGINSDIR\migrate-wipe-tasks.ps1 "${WC_MIGRATE_WIPE_TASKS}"
   File /oname=$PLUGINSDIR\auto-erase.ps1 "${WC_WIPE_TASK_MODULE}"
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\migrate-wipe-tasks.ps1" -ModulePath "$PLUGINSDIR\auto-erase.ps1"'
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\migrate-wipe-tasks.ps1" -ModulePath "$PLUGINSDIR\auto-erase.ps1"'
   Pop $0
   Pop $1
   !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "wipe-tasks-migration" "$0" "$1"
@@ -750,7 +771,7 @@ FunctionEnd
   ; deny-only in a non-elevated UAC token and would send the app back to an
   ; unnecessary credential prompt. Other users remain unable to alter policy
   ; until a device administrator explicitly grants them this group.
-  nsExec::ExecToStack 'net.exe localgroup "WinCommander Vault Policy Administrators" /add'
+  nsExec::ExecToStack '"${WC_NET_EXE}" localgroup "WinCommander Vault Policy Administrators" /add'
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -760,14 +781,14 @@ FunctionEnd
     ; local-group creation, but that must never cancel a normal app update.
     DetailPrint "Warning: Vault policy administrator group was not created."
   ${EndIf}
-  ; `$USERNAME` is not an NSIS variable. Let cmd.exe expand its own environment
-  ; variable, otherwise `net localgroup` receives the literal text "$USERNAME"
-  ; and silently-installed releases abort on a non-existent account.
-  nsExec::ExecToStack 'cmd.exe /c net.exe localgroup "WinCommander Vault Policy Administrators" "%USERNAME%" /add'
+  ; Grant by the installing token's SID. No account name or environment
+  ; variable is ever placed on a command line.
+  File /oname=$PLUGINSDIR\wincommander-grant-vault-policy-group.ps1 "${WC_GRANT_VAULT_POLICY_GROUP}"
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-grant-vault-policy-group.ps1"'
   Pop $0
   Pop $1
   ${If} $0 != 0
-  ${AndIf} $0 != 1378
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "vault-policy-group-grant" "$0" "$1"
     DetailPrint "Warning: Vault policy administration was not granted to this account."
   ${EndIf}
@@ -886,7 +907,7 @@ FunctionEnd
     CreateDirectory "$R5\WinCommander"
     ; Restore the device-data ACL before putting the retained entitlement back.
     ; Standard users may read it but cannot replace the shared token or state.
-    nsExec::ExecToStack 'icacls.exe "$R5\WinCommander" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"'
+    nsExec::ExecToStack '"${WC_ICACLS_EXE}" "$R5\WinCommander" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"'
     Pop $0
     Pop $1
     ${If} $0 != 0
