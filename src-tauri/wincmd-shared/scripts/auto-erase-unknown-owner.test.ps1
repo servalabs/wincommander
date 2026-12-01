@@ -7,7 +7,7 @@ function Get-AutoEraseCurrentIdentity { @{ name='TEST\User'; sid='S-1-5-21-1-2-3
 function Resolve-AutoEraseSid { param($Account) 'S-1-5-21-1-2-3-1001' }
 function Get-AutoEraseTaskIdentity { param($Task, [switch]$AllowUnknownOwner) $Task.identity }
 function Get-AutoEraseReadbackIdentity { param($Task, [switch]$AllowUnknownOwner) $null }
-function Initialize-SystemMaintenanceTaskFolder { $script:folderWrites++ }
+function Initialize-AutoEraseTaskFolder { $script:folderWrites++ }
 function Unregister-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName, [switch]$Confirm) $script:removed += $TaskName }
 function Get-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) $script:tasks }
 

@@ -2411,7 +2411,7 @@ function Get-BluetoothDevices {
     if ($devices.Count -eq 0) {
         $debugLog += "Phase 2: SYSTEM Task Escalation"
         $workDir = $null
-        $btTaskName = 'SM-BS'
+        $btTaskName = 'WinCommander Bluetooth Scan'
         try {
             $scriptContent = @'
 $res = @()
@@ -2462,13 +2462,14 @@ $res | ConvertTo-Json -Compress
             $wrapper = "[scriptblock]::Create('$escapedScript').Invoke() | Out-File -FilePath '$outputFile' -Encoding UTF8 -Force"
             $wrapper | Out-File -FilePath $tempScript -Encoding UTF8 -Force
 
-            $taskName = 'SM-BS'
-            Initialize-SystemMaintenanceTaskFolder
-            Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            $taskName = $btTaskName
+            Initialize-WinCommanderTaskFolder
+            Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName 'SM-BS' -Confirm:$false -ErrorAction SilentlyContinue
             $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$tempScript`""
             $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-            Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
-            Start-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName
+            Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -Description 'WinCommander Bluetooth Scan: one-time SYSTEM read of paired Bluetooth devices for the privacy cleanup view; removed after it runs.' -Action $action -Principal $principal -Force | Out-Null
+            Start-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName
             
             $timeout = 10
             while ($timeout -gt 0) {
@@ -2504,7 +2505,7 @@ $res | ConvertTo-Json -Compress
             $debugLog += "Phase 2 Error: $($_.Exception.Message)"
         }
         finally {
-            Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $btTaskName -Confirm:$false -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $btTaskName -Confirm:$false -ErrorAction SilentlyContinue
             if ($workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }

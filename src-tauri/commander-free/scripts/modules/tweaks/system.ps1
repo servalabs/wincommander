@@ -803,7 +803,8 @@ function Reset-Win32PrioritySeparation {
 # Desktop shell priority (all interactive users, including Windows Server/RDS)
 # ============================================================================
 
-$script:ShellPriorityTaskName = 'SM-SP'
+$script:ShellPriorityTaskName = 'WinCommander Shell Priority'
+$script:CompactShellPriorityTaskName = 'SM-SP'
 $script:LegacyShellPriorityTaskName = 'WinCommanderShellPriorityLogon'
 $script:ShellPriorityDirectory = Join-Path $env:ProgramData 'WinCommander\ShellPriority'
 $script:ShellPriorityScriptPath = Join-Path $script:ShellPriorityDirectory 'Apply-ShellPriority.ps1'
@@ -907,7 +908,8 @@ function Get-DesktopShellPriorityStatus {
         $options -and $options.CpuPriorityClass -eq 3 -and $options.IoPriority -eq 3
     } | Measure-Object).Count -eq $script:ShellPriorityTargets.Count)
 
-    $task = Get-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:ShellPriorityTaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:ShellPriorityTaskName -ErrorAction SilentlyContinue
+    if (-not $task) { $task = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -ErrorAction SilentlyContinue }
     $taskConfigured = [bool]($task -and (Test-ShellPriorityTaskOwned -Task $task))
     $helperConfigured = (Test-ShellPriorityPathSecure -Path $script:ShellPriorityDirectory) -and
         (Test-ShellPriorityPathSecure -Path $script:ShellPriorityScriptPath)
@@ -996,8 +998,8 @@ function Set-DesktopShellPriority {
         $trigger.Delay = 'PT5S'
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-        Initialize-SystemMaintenanceTaskFolder
-        Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:ShellPriorityTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+        Initialize-WinCommanderTaskFolder
+        Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:ShellPriorityTaskName -Description 'WinCommander Shell Priority: raises the CPU and I/O priority of the Windows desktop shell at each sign-in (WinCommander tweak).' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
         # Older versions installed the same helper at the scheduler root.  It
         # can survive an upgrade and reapply the setting after a user turns it
@@ -1005,6 +1007,10 @@ function Set-DesktopShellPriority {
         $legacyTask = Get-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -ErrorAction SilentlyContinue
         if ($legacyTask -and (Test-ShellPriorityTaskOwned -Task $legacyTask)) {
             Unregister-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -Confirm:$false -ErrorAction Stop
+        }
+        $compactTask = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -ErrorAction SilentlyContinue
+        if ($compactTask -and (Test-ShellPriorityTaskOwned -Task $compactTask)) {
+            Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -Confirm:$false -ErrorAction Stop
         }
 
         # Register-ScheduledTask can be eventually consistent, especially
@@ -1037,7 +1043,11 @@ function Set-DesktopShellPriority {
 function Reset-DesktopShellPriority {
     Assert-IsAdmin
     try {
-        Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:ShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:ShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        $compactTask = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -ErrorAction SilentlyContinue
+        if ($compactTask -and (Test-ShellPriorityTaskOwned -Task $compactTask)) {
+            Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        }
         $legacyTask = Get-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -ErrorAction SilentlyContinue
         if ($legacyTask -and (Test-ShellPriorityTaskOwned -Task $legacyTask)) {
             Unregister-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue

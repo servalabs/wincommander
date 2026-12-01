@@ -238,11 +238,18 @@ Write-Output 'PASS: both legacy install layouts preserve disabled tasks for ever
 # the authoritative startup reconciliation removed it or respected OFF.
 $maintenance = Read-ScriptAst '../src-tauri/commander-free/nsis/migrate-system-maintenance-tasks.ps1'
 $script:moved = @()
-function Ensure-TaskFolder { }
-function Move-OwnedTask($OldName, $NewName) { $script:moved += $OldName; return 'fixture' }
+# Never touch the real Scheduler from this fixture.
+function Initialize-TaskFolder { throw 'The fixture must not create a task folder.' }
+function Remove-TaskFolderIfEmpty { param($Path, [switch]$RestrictIfKept) return 'fixture' }
+function Remove-OwnedTask { param($Path, $Name, $Owned) return 'fixture' }
+function Move-OwnedTask($OldPath, $OldName, $NewName, $Description) { $script:moved += $OldName; return 'fixture' }
 function Get-ScheduledTask { param($TaskPath, $ErrorAction) return @() }
+foreach ($statement in @($maintenance.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] })) {
+    . ([scriptblock]::Create($statement.Extent.Text))
+}
 $body = $maintenance.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }
 & ([scriptblock]::Create($body.Extent.Text)) | Out-Null
 if ($script:moved -contains 'SL-AS' -or $script:moved -contains 'SL-EL') { throw 'Secondary migration can recreate an obsolete automatic or manual startup task' }
-if ($script:moved -notcontains 'WinCommander Session Guard') { throw 'Unrelated maintenance migration stopped working' }
+if ($script:moved -notcontains 'WinCommander Session Guard' -or $script:moved -notcontains 'SM-SG') { throw 'Unrelated maintenance migration stopped working' }
+if (@($script:moved | Where-Object { $_ -in @('SM-AS', 'SM-EL') -or $_ -like 'SM-S-*' -or $_ -like 'SM-U-*' -or $_ -eq 'SM-BA' }).Count) { throw 'Task migration took over routes owned by another migration' }
 Write-Output 'PASS: maintenance migration cannot resurrect startup'

@@ -111,9 +111,11 @@ describe("Free machine-wide release packaging", () => {
     expect(hooks).toContain("WC_REMOVE_AUTOSTART_ROUTES_OR_ABORT");
     expect(hooks).toContain("-RemoveAutostartRoutes -RemoveManualLauncher -RemoveAutostartPreference");
     expect(hooks).toContain("could not configure its required automatic startup route");
-    expect(elevatedLaunchers).toContain("$manualTaskName = 'SM-EL'");
-    expect(elevatedLaunchers).toContain("$autostartTaskName = 'SM-AS'");
-    expect(elevatedLaunchers).toContain("$systemMaintenanceTaskPath = '\\System Maintenance\\'");
+    expect(elevatedLaunchers).toContain("$manualTaskName = 'WinCommander Administrator Launcher'");
+    expect(elevatedLaunchers).toContain("$autostartTaskName = 'WinCommander Sign-in Startup'");
+    expect(elevatedLaunchers).toContain("$taskFolderPath = '\\WinCommander\\'");
+    expect(elevatedLaunchers).not.toContain("-Argument '--elevated-relaunch $(Arg0)'");
+    expect(elevatedLaunchers).not.toContain("Description 'System Maintenance");
     expect(elevatedLaunchers).toContain("$obsoleteElevatedAutostartTaskName = 'WinCommander Elevated Autostart'");
     expect(elevatedLaunchers).toContain("Register-LogonRouterTask");
     expect(elevatedLaunchers).toContain("Remove-OwnedRunValues");

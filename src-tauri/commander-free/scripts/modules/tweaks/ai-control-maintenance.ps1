@@ -39,11 +39,12 @@ function Set-AIControlScheduledTasks {
 function Set-AIControlUpdateCleanup {
     param([ValidateSet('apply', 'revert')][string]$Mode)
     Assert-AIControlAdmin
-    $taskName = 'SM-UC'
+    $taskName = 'WinCommander AI Update Cleanup'
     $root = Get-AIControlDataRoot
     $scriptPath = Join-Path $root 'update-cleanup.ps1'
     if ($Mode -eq 'revert') {
-        Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName 'SM-UC' -Confirm:$false -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
         return [pscustomobject]@{ status = 'disabled'; operation = 'update-cleanup'; changed = 1; requiresReboot = $false }
     }
@@ -77,8 +78,9 @@ New-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' -Na
     $triggers = @((New-ScheduledTaskTrigger -AtLogOn), (New-ScheduledTaskTrigger -Daily -At 3am))
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
-    Initialize-SystemMaintenanceTaskFolder
-    Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+    Initialize-WinCommanderTaskFolder
+    Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -Description 'WinCommander AI Update Cleanup: after a Windows feature update, removes the AI app packages you chose to remove in WinCommander.' -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+    Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName 'SM-UC' -Confirm:$false -ErrorAction SilentlyContinue
     [pscustomobject]@{ status = 'enabled'; operation = 'update-cleanup'; changed = 1; requiresReboot = $false }
 }
 

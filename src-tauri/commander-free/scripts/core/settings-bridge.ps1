@@ -669,10 +669,13 @@ function Get-WCSystemProbe {
         if ($wp -and $wp.Win32PrioritySeparation -eq 38) { $state.tweaks.os.win32PrioritySeparation = $true }
     } catch {}
     try {
-        $shellPriorityTask = Get-ScheduledTask -TaskPath '\System Maintenance\' -TaskName 'SM-SP' -ErrorAction SilentlyContinue
+        $shellPriorityTask = Get-ScheduledTask -TaskPath '\WinCommander\' -TaskName 'WinCommander Shell Priority' -ErrorAction SilentlyContinue
         if (-not $shellPriorityTask) {
-            # Read legacy installs during the one-time migration only; new tasks
-            # are always registered in the System Maintenance folder.
+            # Read older installs until the installer migration moves them; new
+            # tasks are always registered in the \WinCommander\ folder.
+            $shellPriorityTask = Get-ScheduledTask -TaskPath '\System Maintenance\' -TaskName 'SM-SP' -ErrorAction SilentlyContinue
+        }
+        if (-not $shellPriorityTask) {
             $shellPriorityTask = Get-ScheduledTask -TaskPath '\' -TaskName 'WinCommanderShellPriorityLogon' -ErrorAction SilentlyContinue
         }
         $shellPriorityHelper = Join-Path $env:ProgramData 'WinCommander\ShellPriority\Apply-ShellPriority.ps1'
@@ -717,7 +720,10 @@ function Get-WCSystemProbe {
         $state.tweaks.server.isServerSku = ($pt -eq 2 -or $pt -eq 3)
     } catch {}
     try {
-        $rdpAnimationTask = Get-ScheduledTask -TaskPath '\System Maintenance\' -TaskName 'SM-RA' -EA SilentlyContinue
+        $rdpAnimationTask = Get-ScheduledTask -TaskPath '\WinCommander\' -TaskName 'WinCommander RDP Animation Effects' -EA SilentlyContinue
+        if (-not $rdpAnimationTask) {
+            $rdpAnimationTask = Get-ScheduledTask -TaskPath '\System Maintenance\' -TaskName 'SM-RA' -EA SilentlyContinue
+        }
         if (-not $rdpAnimationTask) {
             $rdpAnimationTask = Get-ScheduledTask -TaskPath '\' -TaskName 'Keep RDP Animation Effects' -EA SilentlyContinue
         }

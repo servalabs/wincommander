@@ -50,15 +50,21 @@ function Get-KernelDMAProtectionObservation {
     }
 }
 
-$script:SystemMaintenanceTaskPath = '\System Maintenance\'
-$script:SystemMaintenanceTaskFolderPath = '\System Maintenance'
+# Every WinCommander task lives in this admin/SYSTEM-only folder under a name
+# that states what it does. 3.6.x used compact SM-* names under the
+# \System Maintenance\ folder; those are only read or removed, never created.
+$script:WinCommanderTaskPath = '\WinCommander\'
+$script:LegacySystemMaintenanceTaskPath = '\System Maintenance\'
+$script:WinCommanderTaskFolderSddl = 'D:P(A;CI;FA;;;BA)(A;OI;0x1f019f;;;BA)(A;CI;FA;;;SY)(A;OI;0x1f019f;;;SY)(A;OICI;FR;;;AU)(A;OICIIO;FA;;;CO)'
 
-function Initialize-SystemMaintenanceTaskFolder {
+function Initialize-WinCommanderTaskFolder {
     $service = New-Object -ComObject Schedule.Service
     $service.Connect()
-    $root = $service.GetFolder('\')
-    try { [void]$service.GetFolder($script:SystemMaintenanceTaskFolderPath) }
-    catch { [void]$root.CreateFolder('System Maintenance', $null) }
+    $folderPath = $script:WinCommanderTaskPath.TrimEnd('\')
+    try { $folder = $service.GetFolder($folderPath) } catch { $folder = $null }
+    # A pre-existing folder may carry a standard user's permissive ACL.
+    if ($null -eq $folder) { [void]$service.GetFolder('\').CreateFolder($folderPath.TrimStart('\'), $script:WinCommanderTaskFolderSddl) }
+    else { $folder.SetSecurityDescriptor($script:WinCommanderTaskFolderSddl, 0) }
 }
 
 # Registry-write helper used across modules. Previously lived in
@@ -632,7 +638,7 @@ function Schedule-SSDOptimization {
     }
 
     # Deferred path (legacy behaviour): schedule at next 30-minute boundary.
-    $taskName = "SM-TR-$drive"
+    $taskName = "WinCommander SSD Trim $drive"
     $now = Get-Date
     if ($now.Minute -lt 30) {
         $targetTime = $now.Date.AddHours($now.Hour).AddMinutes(30)
@@ -646,10 +652,11 @@ function Schedule-SSDOptimization {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 1)
 
     try {
-        $existing = Get-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -ErrorAction SilentlyContinue
+        $existing = Get-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -ErrorAction SilentlyContinue
+        if (-not $existing) { $existing = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName "SM-TR-$drive" -ErrorAction SilentlyContinue }
         if ($existing) { return }
-        Initialize-SystemMaintenanceTaskFolder
-        Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+        Initialize-WinCommanderTaskFolder
+        Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -Description "WinCommander SSD Trim: one-time TRIM of drive $drive after secure deletion." -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     } catch {}
 }
 

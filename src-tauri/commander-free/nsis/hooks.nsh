@@ -708,13 +708,16 @@ FunctionEnd
     DetailPrint "Scheduled-cleanup task migration deferred; setup will continue."
   ${EndIf}
 
+  ; Move 3.6.x "\System Maintenance\SM-*" tasks to the admin-only
+  ; \WinCommander\ folder under descriptive names; remove the old folder if empty.
   File /oname=$PLUGINSDIR\wincommander-migrate-system-maintenance-tasks.ps1 "${WC_MIGRATE_SYSTEM_MAINTENANCE_TASKS}"
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-migrate-system-maintenance-tasks.ps1"'
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-migrate-system-maintenance-tasks.ps1"'
   Pop $0
   Pop $1
-  !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "system-maintenance-task-migration" "$0" "$1"
+  !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "task-folder-migration" "$0" "$1"
   ${If} $0 != 0
-    DetailPrint "System Maintenance task migration deferred; setup will continue."
+    DetailPrint "WinCommander task migration deferred; setup will continue."
   ${EndIf}
 
   ; Move every existing local profile away from the obsolete per-user binary.
@@ -809,6 +812,14 @@ FunctionEnd
     ${If} $0 != 0
       Abort "WinCommander could not remove per-user automatic startup routes. See installer-lifecycle.log."
     ${EndIf}
+    ; Remove WinCommander's remaining tasks (current and 3.6.x names) and the
+    ; task folders once empty. Best effort: never blocks an uninstall.
+    File /oname=$PLUGINSDIR\wincommander-migrate-system-maintenance-tasks.ps1 "${WC_MIGRATE_SYSTEM_MAINTENANCE_TASKS}"
+    !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+    nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-migrate-system-maintenance-tasks.ps1" -Uninstall'
+    Pop $0
+    Pop $1
+    !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "uninstall-task-cleanup" "$0" "$1"
   ${EndIf}
 
   ; Tauri marks an in-place replacement with /UPDATE. An update must retain

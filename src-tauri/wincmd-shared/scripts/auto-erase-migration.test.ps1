@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 function Assert-AutoEraseAdmin {}
 function Invoke-AutoEraseScheduleLock { param($CategoryId,$Operation) $script:locks += $CategoryId; & $Operation }
 $script:locks = @()
-function Initialize-SystemMaintenanceTaskFolder {}
+function Initialize-AutoEraseTaskFolder {}
 function ConvertTo-AutoEraseComparableTaskXml { param([xml]$Document) $Document }
 function Get-AutoEraseTaskIdentity { param($Task) @{ categoryId=$Task.Category; ownerSid='S-1-5-21-1-2-3-1001'; taskName=$Task.TaskName } }
 $script:payloadState = 'valid'
@@ -43,7 +43,7 @@ function ConvertTo-AutoEraseTaskArgument {
 $script:disabled = @(); $script:registrations = 0; $script:registeredXml = ''
 $script:nextRunTime = [DateTime]::Parse('2026-11-02T01:00:00Z')
 $script:task = [pscustomobject]@{
-    Category='dnsCache'; TaskPath='\System Maintenance\'; TaskName='SM-U-08-12345678'; State='Disabled'
+    Category='dnsCache'; TaskPath='\WinCommander\'; TaskName='SM-U-08-12345678'; State='Disabled'
     Description='System Maintenance scheduled cleanup v4 (managed)'
     Principal=[pscustomobject]@{ UserId='TestUser' }
     Actions=@([pscustomobject]@{ Arguments='-File "C:\ProgramData\WinCommander\auto-erase\scripts\dnsCache.user-TestUser.ps1"' })
@@ -71,21 +71,21 @@ if ($result.error -or $script:registrations -ne 1 -or $result.migrated.Count -ne
 foreach ($section in @('Triggers','Principals','Settings')) {
     if ($before.Task.$section.OuterXml -ne $after.Task.$section.OuterXml) { throw "Migration changed $section" }
 }
-if ($after.Task.RegistrationInfo.Description -ne 'System Maintenance scheduled cleanup v22 (managed)') { throw 'Managed ownership was lost.' }
+if ($after.Task.RegistrationInfo.Description -ne 'WinCommander scheduled cleanup v22 (managed)') { throw 'Managed ownership was lost.' }
 $script:task.Description = 'System Maintenance scheduled cleanup v5 (managed)'
 $script:originalXml = $script:originalXml -replace 'v4 \(managed\)', 'v5 (managed)'
 $script:registeredXml = ''; $script:registrations = 0
 $upgradedV5 = Invoke-AutoEraseMigration -CategoryId 'dnsCache'
 if ($upgradedV5.error -or $script:registrations -ne 1 -or $upgradedV5.migrated.Count -ne 1) { throw 'Existing v5 managed schedule must receive the updated cleanup payload.' }
 [xml]$upgradedV5Xml = $script:registeredXml
-if ($upgradedV5Xml.Task.RegistrationInfo.Description -ne 'System Maintenance scheduled cleanup v22 (managed)' -or $upgradedV5Xml.Task.Settings.Enabled -ne 'false' -or $upgradedV5Xml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml -or $upgradedV5Xml.Task.Principals.OuterXml -ne $before.Task.Principals.OuterXml) { throw 'The v5 migration lost managed ownership, schedule, owner or disabled state.' }
+if ($upgradedV5Xml.Task.RegistrationInfo.Description -ne 'WinCommander scheduled cleanup v22 (managed)' -or $upgradedV5Xml.Task.Settings.Enabled -ne 'false' -or $upgradedV5Xml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml -or $upgradedV5Xml.Task.Principals.OuterXml -ne $before.Task.Principals.OuterXml) { throw 'The v5 migration lost managed ownership, schedule, owner or disabled state.' }
 $script:task.Description = 'System Maintenance scheduled cleanup v7 (managed)'
 $script:originalXml = $script:registeredXml -replace 'v22 \(managed\)', 'v7 (managed)'
 $script:registeredXml = ''; $script:registrations = 0
 $upgradedV7 = Invoke-AutoEraseMigration -CategoryId 'dnsCache'
 if ($upgradedV7.error -or $script:registrations -ne 1 -or $upgradedV7.migrated.Count -ne 1) { throw 'Existing v7 managed schedule must receive the updated cleanup payload.' }
 [xml]$upgradedV7Xml = $script:registeredXml
-if ($upgradedV7Xml.Task.RegistrationInfo.Description -ne 'System Maintenance scheduled cleanup v22 (managed)' -or $upgradedV7Xml.Task.Settings.Enabled -ne 'false' -or $upgradedV7Xml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml -or $upgradedV7Xml.Task.Principals.OuterXml -ne $before.Task.Principals.OuterXml) { throw 'The v7 migration lost managed ownership, schedule, owner or disabled state.' }
+if ($upgradedV7Xml.Task.RegistrationInfo.Description -ne 'WinCommander scheduled cleanup v22 (managed)' -or $upgradedV7Xml.Task.Settings.Enabled -ne 'false' -or $upgradedV7Xml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml -or $upgradedV7Xml.Task.Principals.OuterXml -ne $before.Task.Principals.OuterXml) { throw 'The v7 migration lost managed ownership, schedule, owner or disabled state.' }
 foreach ($version in 8..21) {
     $script:task.Description = "System Maintenance scheduled cleanup v$version (managed)"
     $script:originalXml = $script:registeredXml -replace 'v22 \(managed\)', "v$version (managed)"
@@ -93,7 +93,7 @@ foreach ($version in 8..21) {
     $upgraded = Invoke-AutoEraseMigration -CategoryId 'dnsCache'
     if ($upgraded.error -or $script:registrations -ne 1 -or $upgraded.migrated.Count -ne 1) { throw "Existing v$version managed schedule must receive the updated cleanup payload." }
     [xml]$upgradedXml = $script:registeredXml
-    if ($upgradedXml.Task.RegistrationInfo.Description -ne 'System Maintenance scheduled cleanup v22 (managed)' -or $upgradedXml.Task.Settings.Enabled -ne 'false' -or $upgradedXml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml) { throw "The v$version managed schedule did not keep its ownership, enabled state and trigger." }
+    if ($upgradedXml.Task.RegistrationInfo.Description -ne 'WinCommander scheduled cleanup v22 (managed)' -or $upgradedXml.Task.Settings.Enabled -ne 'false' -or $upgradedXml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml) { throw "The v$version managed schedule did not keep its ownership, enabled state and trigger." }
 }
 $script:task.Description = 'System Maintenance scheduled cleanup v22 (managed)'
 $script:task | Add-Member -NotePropertyName Settings -NotePropertyValue ([pscustomobject]@{ Hidden=$true }) -Force
@@ -119,7 +119,7 @@ $script:registeredXml = ''; $script:registrations = 0
 $upgradedV7Manual = Invoke-AutoEraseMigration -CategoryId 'browserFootprints'
 if ($upgradedV7Manual.error -or $script:registrations -ne 1 -or $upgradedV7Manual.migrated.Count -ne 1) { throw 'Existing v7 manual schedule must receive the updated cleanup payload.' }
 [xml]$upgradedV7ManualXml = $script:registeredXml
-if ($upgradedV7ManualXml.Task.RegistrationInfo.Description -ne 'System Maintenance scheduled cleanup v22 (manual opt-in)' -or $upgradedV7ManualXml.Task.Settings.Enabled -ne 'false' -or $upgradedV7ManualXml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml -or $upgradedV7ManualXml.Task.Principals.OuterXml -ne $before.Task.Principals.OuterXml) { throw 'The v7 migration lost consent, schedule, owner or disabled state.' }
+if ($upgradedV7ManualXml.Task.RegistrationInfo.Description -ne 'WinCommander scheduled cleanup v22 (manual opt-in)' -or $upgradedV7ManualXml.Task.Settings.Enabled -ne 'false' -or $upgradedV7ManualXml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml -or $upgradedV7ManualXml.Task.Principals.OuterXml -ne $before.Task.Principals.OuterXml) { throw 'The v7 migration lost consent, schedule, owner or disabled state.' }
 foreach ($version in 8..21) {
     $script:task.Description = "System Maintenance scheduled cleanup v$version (manual opt-in)"
     $script:originalXml = $script:registeredXml -replace 'v22 \(manual opt-in\)', "v$version (manual opt-in)"
@@ -127,12 +127,22 @@ foreach ($version in 8..21) {
     $upgraded = Invoke-AutoEraseMigration -CategoryId 'browserFootprints'
     if ($upgraded.error -or $script:registrations -ne 1 -or $upgraded.migrated.Count -ne 1) { throw "Existing v$version manual schedule must receive the updated cleanup payload." }
     [xml]$upgradedXml = $script:registeredXml
-    if ($upgradedXml.Task.RegistrationInfo.Description -ne 'System Maintenance scheduled cleanup v22 (manual opt-in)' -or $upgradedXml.Task.Settings.Enabled -ne 'false' -or $upgradedXml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml) { throw "The v$version manual schedule did not keep its ownership, enabled state and trigger." }
+    if ($upgradedXml.Task.RegistrationInfo.Description -ne 'WinCommander scheduled cleanup v22 (manual opt-in)' -or $upgradedXml.Task.Settings.Enabled -ne 'false' -or $upgradedXml.Task.Triggers.OuterXml -ne $before.Task.Triggers.OuterXml) { throw "The v$version manual schedule did not keep its ownership, enabled state and trigger." }
 }
-$script:task.Description = 'System Maintenance scheduled cleanup v22 (manual opt-in)'
+$script:task.Description = 'WinCommander scheduled cleanup v22 (manual opt-in)'
 $script:registrations = 0
 $unchanged = Invoke-AutoEraseMigration -CategoryId 'browserFootprints'
 if ($unchanged.error -or $script:registrations -or $unchanged.migrated.Count) { throw 'A current, visible schedule must not be rewritten.' }
+# A current payload under the retired disguised description is renamed in place only.
+$script:task.Description = 'System Maintenance scheduled cleanup v22 (manual opt-in)'
+$currentXml = $script:registeredXml
+$script:originalXml = $currentXml -replace 'WinCommander scheduled cleanup', 'System Maintenance scheduled cleanup'
+$script:registeredXml = ''; $script:registrations = 0
+$renamed = Invoke-AutoEraseMigration -CategoryId 'browserFootprints'
+[xml]$renamedXml = $script:registeredXml; [xml]$legacyXml = $script:originalXml
+if ($renamed.error -or $script:registrations -ne 1 -or $renamedXml.Task.RegistrationInfo.Description -ne 'WinCommander scheduled cleanup v22 (manual opt-in)' -or $renamedXml.Task.Actions.OuterXml -ne $legacyXml.Task.Actions.OuterXml -or $renamedXml.Task.Triggers.OuterXml -ne $legacyXml.Task.Triggers.OuterXml) { throw 'The disguised description was not replaced without touching the payload.' }
+$script:task.Description = 'WinCommander scheduled cleanup v22 (manual opt-in)'
+$script:registeredXml = $currentXml
 $script:payloadState = 'missing'; $script:registrations = 0; $script:originalXml = $script:registeredXml; $script:registeredXml = ''
 $repaired = Invoke-AutoEraseMigration -CategoryId 'browserFootprints'
 if ($repaired.error -or $script:registrations -ne 1 -or $repaired.migrated.Count -ne 1) { throw 'A missing current payload was not repaired.' }
