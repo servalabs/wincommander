@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// src-tauri/commander-free/src/lockdown_words.rs
+// src-tauri/commander-free/src/lockdown_phrases.rs
 //
 // ═══════════════════════════════════════════════════════════════════════
 // COERCION CODE-PHRASE TRIGGER (F-5) — Pro feature

@@ -8,7 +8,7 @@ use tauri::{
     Emitter, Listener, Manager, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-mod action_steps;
+mod lockdown_steps;
 #[cfg(feature = "amcache-snapshot-experimental")]
 mod amcache_reader;
 #[cfg(feature = "amcache-snapshot-experimental")]
@@ -34,7 +34,7 @@ pub fn run_internal_amcache_scan() -> Result<serde_json::Value, String> {
 }
 mod activity_watch_autostart;
 mod advisor;
-mod appearance;
+mod decoy_mode;
 mod argus;
 mod attend_watch;
 mod authz;
@@ -53,7 +53,6 @@ mod backend;
 mod child_jobs;
 pub mod cli;
 mod ipc_boundary;
-pub use wincmd_shared::command_strings;
 mod auth_anomaly;
 #[cfg(all(feature = "autonomous-test", debug_assertions))]
 pub mod autonomous_agent_test;
@@ -123,7 +122,7 @@ mod gpo_policy;
 #[allow(clippy::duplicate_mod)] // the same file is deliberately included under more than one module path
 #[path = "updater/hybrid_free_anchor.rs"]
 mod hybrid_update_anchor;
-mod inactivity_timer;
+mod dead_mans_switch;
 mod investigator_install;
 mod license;
 mod local_clipboard_rules;
@@ -141,14 +140,14 @@ mod net;
 mod net_traffic_alert;
 mod network_guard;
 mod network_maintenance;
-mod network_toggle;
+mod internet_kill_switch;
 mod package_updates;
 mod paste_monitor;
 mod path_identity;
 mod paths;
 mod payments;
 mod port_monitor;
-mod print_log;
+mod print_audit;
 mod pro_install;
 mod process_privileges;
 mod ransomware_monitor;
@@ -157,11 +156,11 @@ mod rdp_session_watch;
 mod reboot_usb;
 pub mod recovery_wipe_plan;
 mod registry_hygiene;
-mod remote_sessions;
+mod remote_access_detect;
 mod routine_cleaner;
 mod runtime_visibility;
 mod safe_clip;
-mod screen_privacy;
+mod screen_capture_detect;
 mod scrub_content_type;
 mod scrub_file_listing;
 mod scrub_file_outcomes;
@@ -187,7 +186,7 @@ mod file_package_picker;
 mod file_package_identity;
 mod shared_shortcut_claim;
 mod shield_quota;
-mod shortcut_actions;
+mod lockdown_phrases;
 mod shortcut_cleaner;
 mod sidecar;
 mod sidecar_process_auth;
@@ -2357,7 +2356,7 @@ pub fn run() {
                 // has_paid_entitlement() -> current_device_hash() -> 2x PowerShell on the
                 // main thread BEFORE the window could appear (the 45-70s post-login hang).
                 // The React TitleBar effect re-applies the correct edition title on mount,
-                // and appearance::apply_on_startup() below still applies any decoy/rebrand
+                // and decoy_mode::apply_on_startup() below still applies any decoy/rebrand
                 // label synchronously. A brief default-name title for Pro users until React
                 // mounts is the accepted trade-off for a fast cold start.
                 let _ = window.set_title(paths::app_display_name());
@@ -2372,7 +2371,7 @@ pub fn run() {
                 // Appearance mode: if the user left it enabled, override the title
                 // (and tray tooltip) with the alternate label before first paint so
                 // the real name never flashes in the taskbar / Task Manager.
-                appearance::apply_on_startup(app.handle());
+                decoy_mode::apply_on_startup(app.handle());
                 // Re-enforce tray hidden state after apply_on_startup: calling
                 // set_tooltip() via Shell_NotifyIcon(NIM_MODIFY) without
                 // NIF_STATE|NIS_HIDDEN can un-hide an already-hidden icon on Windows.
@@ -2675,7 +2674,7 @@ pub fn run() {
             // Bootstrap the inactivity-timer watchdog. Idempotent —
             // safe to call repeatedly. Auto-resets the timer on startup.
             let inactivity_app = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || inactivity_timer::init(&inactivity_app));
+            tauri::async_runtime::spawn_blocking(move || dead_mans_switch::init(&inactivity_app));
             dev_startup_trace("background services initialized");
             startup_trace::milestone(app.handle(), "critical-listeners.armed");
 
@@ -2948,20 +2947,20 @@ pub fn run() {
             wifi_check::add_wifi_guard_ssid,
             wifi_check::trust_wifi_guard_current,
             // ── #4 Remote-session monitor (PAID, Pro detector via B2) ──
-            remote_sessions::start_remote_access_monitor,
-            remote_sessions::stop_remote_access_monitor,
-            remote_sessions::remote_access_monitor_status,
-            remote_sessions::get_remote_access_recent,
-            remote_sessions::clear_remote_access_recent,
-            remote_sessions::get_remote_access_tools,
-            remote_sessions::set_remote_access_tool_enabled,
+            remote_access_detect::start_remote_access_monitor,
+            remote_access_detect::stop_remote_access_monitor,
+            remote_access_detect::remote_access_monitor_status,
+            remote_access_detect::get_remote_access_recent,
+            remote_access_detect::clear_remote_access_recent,
+            remote_access_detect::get_remote_access_tools,
+            remote_access_detect::set_remote_access_tool_enabled,
             // ── #5 Screen privacy (PAID detect via B2) + own-window protect ──
             set_capture_protection,
-            screen_privacy::start_screen_capture_watch,
-            screen_privacy::stop_screen_capture_watch,
-            screen_privacy::screen_capture_watch_status,
-            screen_privacy::get_recent_screen_capture,
-            screen_privacy::clear_recent_screen_capture,
+            screen_capture_detect::start_screen_capture_watch,
+            screen_capture_detect::stop_screen_capture_watch,
+            screen_capture_detect::screen_capture_watch_status,
+            screen_capture_detect::get_recent_screen_capture,
+            screen_capture_detect::clear_recent_screen_capture,
             // ── #6 Driver health (PAID scan/watch via B2) + FREE Device Manager ──
             driver_health::get_driver_health,
             driver_health::start_driver_watch,
@@ -3092,18 +3091,18 @@ pub fn run() {
             // ── Calculator lock (FREE — dashboard lock button, contract with F1) ──
             lock_to_calculator,
             // ── F-5 Shortcut actions trigger (PAID) ──
-            shortcut_actions::start_lockdown_words,
-            shortcut_actions::stop_lockdown_words,
-            shortcut_actions::lockdown_words_status,
-            shortcut_actions::register_lockdown_words,
-            shortcut_actions::set_lockdown_words,
-            shortcut_actions::list_lockdown_words,
-            shortcut_actions::test_fire_lockdown_words,
+            lockdown_phrases::start_lockdown_words,
+            lockdown_phrases::stop_lockdown_words,
+            lockdown_phrases::lockdown_words_status,
+            lockdown_phrases::register_lockdown_words,
+            lockdown_phrases::set_lockdown_words,
+            lockdown_phrases::list_lockdown_words,
+            lockdown_phrases::test_fire_lockdown_words,
             // ── Distress phrase (method C keyboard hook + method D palette) ──
-            shortcut_actions::register_distress_phrase,
-            shortcut_actions::set_distress_phrases,
-            shortcut_actions::list_distress_phrases,
-            shortcut_actions::check_distress_phrase,
+            lockdown_phrases::register_distress_phrase,
+            lockdown_phrases::set_distress_phrases,
+            lockdown_phrases::list_distress_phrases,
+            lockdown_phrases::check_distress_phrase,
             backend::lockdown,
             backend::full_lockdown,
             backend::run_bleachbit_clean,
@@ -3267,8 +3266,8 @@ pub fn run() {
             // ── Windows certificate trust-store transparency (read-only) ──
             trust_store_audit::trust_store_audit,
             // ── Network toggle (free, in-process firewall block) ──
-            network_toggle::internet_kill_switch_set,
-            network_toggle::internet_kill_switch_get,
+            internet_kill_switch::internet_kill_switch_set,
+            internet_kill_switch::internet_kill_switch_get,
             bluetooth_control::bluetooth_control_status,
             bluetooth_control::bluetooth_control_set,
             // ── Smart-glasses BLE proximity scan (free, read-only) ──
@@ -3287,8 +3286,8 @@ pub fn run() {
             net_traffic_alert::metric_alerts_set_config,
             net_traffic_alert::metric_alerts_get_config,
             // ── Appearance mode (paid setter — rebrand app) ──
-            appearance::decoy_mode_set,
-            appearance::decoy_mode_get,
+            decoy_mode::decoy_mode_set,
+            decoy_mode::decoy_mode_get,
             // ── F-6 File-watch lockdown trigger ──
             file_watch_trigger::start_file_watch_triggers,
             file_watch_trigger::stop_file_watch_triggers,
@@ -3325,9 +3324,9 @@ pub fn run() {
             flow_bridge::flow_fire_now,
             file_metadata::scrub_metadata_paths,
             file_metadata::get_metadata_scrubber_status,
-            print_log::get_print_audit_status,
-            print_log::set_print_audit_enabled,
-            print_log::get_print_audit_log,
+            print_audit::get_print_audit_status,
+            print_audit::set_print_audit_enabled,
+            print_audit::get_print_audit_log,
             evidence::evidence_record,
             evidence::evidence_read,
             evidence::evidence_status,
@@ -3337,11 +3336,11 @@ pub fn run() {
             evidence_vault::export_evidence_affidavit,
             // Feature 5 — crypto-erase: delete TPM vault key (irreversible, paid)
             evidence_vault::delete_vault_tpm_key,
-            inactivity_timer::get_dead_mans_switch_config,
-            inactivity_timer::get_dead_mans_switch_status,
-            inactivity_timer::set_dead_mans_switch_config,
-            inactivity_timer::reset_dead_mans_switch_timer,
-            inactivity_timer::clear_dead_mans_switch_fired,
+            dead_mans_switch::get_dead_mans_switch_config,
+            dead_mans_switch::get_dead_mans_switch_status,
+            dead_mans_switch::set_dead_mans_switch_config,
+            dead_mans_switch::reset_dead_mans_switch_timer,
+            dead_mans_switch::clear_dead_mans_switch_fired,
             apply_wincommander_hide_mode,
             wincommander_hidden_status,
             // ── Runtime Visibility Manager (Phase 1+2) ──

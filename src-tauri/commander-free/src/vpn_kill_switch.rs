@@ -11,10 +11,10 @@
 // rules) so no traffic leaks over the bare connection until the tunnel
 // comes back (or the user releases the block).
 //
-// All probes use native exes (tailscale.exe, netsh) — no PowerShell, no
-// AV-flaggable strings, no Pro sidecar. The firewall ops are the same Free
+// All probes use native exes (tailscale.exe, netsh) — no PowerShell, no Pro
+// sidecar. The firewall ops are the same Free
 // primitives the Dashboard's internet kill switch already uses
-// (network_toggle::internet_kill_switch_set).
+// (internet_kill_switch::internet_kill_switch_set).
 //
 // Fires ONLY on a genuine UP→DOWN transition, never on the first poll
 // (treated as UNKNOWN), so a VPN that hasn't connected yet at app launch
@@ -229,7 +229,7 @@ fn spawn_watcher(app: AppHandle, my_epoch: u64) {
             let curr = probe_state(&cfg.provider);
             match evaluate_transition(prev, curr) {
                 Action::Block => {
-                    if crate::network_toggle::internet_kill_switch_set_internal(true).is_ok() {
+                    if crate::internet_kill_switch::internet_kill_switch_set_internal(true).is_ok() {
                         FIRED.store(true, Ordering::SeqCst);
                         LAST_FIRED_AT.store(now_secs(), Ordering::SeqCst);
                         let stamp = chrono::Utc::now();
@@ -272,7 +272,7 @@ fn spawn_watcher(app: AppHandle, my_epoch: u64) {
                 Action::Release => {
                     // Only auto-release the block if WE engaged it.
                     if FIRED.swap(false, Ordering::SeqCst) {
-                        let _ = crate::network_toggle::internet_kill_switch_set_internal(false);
+                        let _ = crate::internet_kill_switch::internet_kill_switch_set_internal(false);
                         let stamp = chrono::Utc::now();
                         let _ = crate::diagnostics::record(DiagnosticEvent {
                             event_id: format!("evt-vpn-{}", stamp.timestamp_millis()),
@@ -324,7 +324,7 @@ pub fn vpn_kill_switch_arm(app: AppHandle, enable: bool) -> Result<(), String> {
         EPOCH.fetch_add(1, Ordering::SeqCst); // signal any running watcher to exit
                                               // If we had cut traffic, restore it on disarm so the user isn't stranded.
         if FIRED.swap(false, Ordering::SeqCst) {
-            let _ = crate::network_toggle::internet_kill_switch_set_internal(false);
+            let _ = crate::internet_kill_switch::internet_kill_switch_set_internal(false);
             let _ = app.emit("vpn-kill-switch-fired", false);
         }
     }

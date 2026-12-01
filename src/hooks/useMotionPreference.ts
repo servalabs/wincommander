@@ -11,8 +11,7 @@
 //      app motion with localStorage "wc-motion"="1"
 //   2. html.wc-no-motion class is present (Appearance drawer toggle or the
 //      localStorage "wc-motion"="0" preference applied in AppShell)
-//   3. App is in its low-profile posture (decoy mode) — motion suppressed
-//      by behavior, not by name (DN-07 compliant).
+//   3. App is in decoy mode — motion suppressed.
 
 import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAuthMode } from "../context/AuthModeContext";
@@ -96,8 +95,7 @@ export function MotionPreferenceProvider({ children }: { children: ReactNode }) 
     };
   }, []);
 
-  // Low-profile posture: decoy mode suppresses conspicuous motion.
-  // Named by behavior (mode check), not by tell-words (DN-07).
+  // Decoy mode suppresses conspicuous motion.
   const isLowProfile = mode === "decoy";
   // The browser exposes logical cores but cannot reliably distinguish Windows
   // 10 from 11. The startup probe provides the canonical OS name and exact RAM.

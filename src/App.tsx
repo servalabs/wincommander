@@ -1012,7 +1012,7 @@ function AppContent({ splashDone, onSplashComplete }: {
           setAuthMode("decoy");
         } else if (ev.payload.mode === "reboot_usb") {
           // F6 reboot-to-USB wipe: the Rust distress handler already spawned
-          // the orchestrator in-process (see shortcut_actions.rs).
+          // the orchestrator in-process (see lockdown_phrases.rs).
           // Nothing for the frontend to do except acknowledge — the orchestrator
           // runs gate + stage-1 + stage-2 and reboots or logs the error itself.
           // We do NOT invoke a separate Tauri command here to keep the

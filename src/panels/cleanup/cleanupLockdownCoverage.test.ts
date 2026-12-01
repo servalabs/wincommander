@@ -39,7 +39,7 @@ describe("System Cleanup lockdown coverage", () => {
 
   test("every expanded cleanup category is configurable and dispatched through the guarded lockdown path", async () => {
     const frontend = await Bun.file("src/types/lockdownSteps.ts").text();
-    const free = await Bun.file("src-tauri/commander-free/src/action_steps.rs").text();
+    const free = await Bun.file("src-tauri/commander-free/src/lockdown_steps.rs").text();
     const pro = await readProCleanupSteps();
 
     for (const id of EXPANDED_CATEGORY_IDS) {
@@ -51,7 +51,7 @@ describe("System Cleanup lockdown coverage", () => {
 
   test("all high-value forensic trace stores are exposed in lockdown and the scheduler", async () => {
     const frontend = await Bun.file("src/types/lockdownSteps.ts").text();
-    const free = await Bun.file("src-tauri/commander-free/src/action_steps.rs").text();
+    const free = await Bun.file("src-tauri/commander-free/src/lockdown_steps.rs").text();
     const pro = await readProCleanupSteps();
     const categories = await Bun.file("src/panels/cleanup/cleanupCategories.ts").text();
     const scheduler = await Bun.file("src-tauri/wincmd-shared/scripts/auto-erase.ps1").text();

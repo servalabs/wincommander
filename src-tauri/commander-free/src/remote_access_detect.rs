@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// src-tauri/commander-free/src/remote_access.rs
+// src-tauri/commander-free/src/remote_access_detect.rs
 //
 // ═══════════════════════════════════════════════════════════════════════
 // REMOTE-ACCESS MONITOR — Free-side dispatch wrappers (#4)

@@ -196,7 +196,7 @@ pub(crate) async fn local_monitors(app: AppHandle, paid: bool) -> Vec<Value> {
     rows.push(configuration_only_row(!paid, rdp_count));
 
     if paid {
-        let print_status = crate::print_log::get_print_audit_status()
+        let print_status = crate::print_audit::get_print_audit_status()
             .await
             .map(|status| {
                 json!({
@@ -216,7 +216,7 @@ pub(crate) async fn local_monitors(app: AppHandle, paid: bool) -> Vec<Value> {
             None,
             &["print-service-channel", "job-history", "channel-health"],
             print_status,
-            crate::print_log::get_print_audit_log(Some(50))
+            crate::print_audit::get_print_audit_log(Some(50))
                 .await
                 .ok()
                 .map(|items| items.len() as u64),

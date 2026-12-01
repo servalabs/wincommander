@@ -979,8 +979,8 @@ function AppInstallerPanel({
       }}
     >
       {/* Green-sweep confirmation when an app finishes installing this
-          session (justInstalledIds clears after 600ms). Non-erase
-          completion — opt-in per SuccessFill's deniability contract. */}
+          session (justInstalledIds clears after 600ms). SuccessFill is
+          opt-in per surface. */}
       <SuccessFill active={justInstalledIds.has(app.id)} label={`${app.name} installed`} />
       {showCheckbox && (
         <span className="app-checkbox-wrap" onClick={(e) => e.stopPropagation()}>
