@@ -125,6 +125,15 @@ authorization still uses the separately impersonated pipe caller. Restricted
 token tests exercise the metadata grant and denied process-control rights;
 installed-service standard-user acceptance remains a separate release check.
 
+Session-helper verbs are admitted by checking the caller's session, its
+executable path in the protected install folder, and a rate limit. That check
+is not a boundary against the signed-in user: any process that user runs can
+start or control a pinned helper. A session-helper verb that changes machine
+state must therefore verify a signature over its payload in the service
+handler. `svc.fleet.contact_observation` (its clear, connection-start, begin
+and offer pre-check steps) and `svc.clipboard.report_event` do not yet do so;
+the clipboard event is a bounded in-memory report only.
+
 ## Personal settings and Windows password changes
 
 The personal-settings service derives record ownership exclusively from the
