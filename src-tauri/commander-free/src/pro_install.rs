@@ -165,13 +165,12 @@ fn is_managed_program_files_install(
 fn select_pro_binary(
     install: Option<PathBuf>,
     sibling: Option<PathBuf>,
-    legacy_install: Option<PathBuf>,
     prefer_managed_install: bool,
 ) -> Option<PathBuf> {
     if prefer_managed_install {
-        install.or(sibling).or(legacy_install)
+        install.or(sibling)
     } else {
-        sibling.or(install).or(legacy_install)
+        sibling.or(install)
     }
 }
 
@@ -210,17 +209,11 @@ pub fn pro_resolve_path() -> Option<PathBuf> {
     {
         return None;
     }
+    // The user-writable legacy %APPDATA% copy is never run: Pro comes only
+    // from the verified machine install or a side-by-side portable kit.
     let install = pro_install_path().ok().filter(|p| p.exists());
-    let legacy_install = crate::paths::legacy_pro_sidecar_path()
-        .ok()
-        .filter(|p| p.exists());
     let dev = pro_dev_path().ok().filter(|p| p.exists());
-    select_pro_binary(
-        install,
-        dev,
-        legacy_install,
-        should_prefer_managed_install(),
-    )
+    select_pro_binary(install, dev, should_prefer_managed_install())
 }
 
 #[cfg(test)]
@@ -245,7 +238,7 @@ mod path_selection_tests {
         let managed = PathBuf::from(r"C:\ProgramData\WinCommander\bin\wincommander-pro.exe");
         let sibling = PathBuf::from(r"C:\Program Files\WinCommander\wincommander-pro.exe");
         assert_eq!(
-            select_pro_binary(Some(managed.clone()), Some(sibling), None, true),
+            select_pro_binary(Some(managed.clone()), Some(sibling), true),
             Some(managed),
         );
     }
@@ -255,7 +248,7 @@ mod path_selection_tests {
         let managed = PathBuf::from(r"C:\ProgramData\WinCommander\bin\wincommander-pro.exe");
         let sibling = PathBuf::from(r"C:\FleetKit\wincommander-pro.exe");
         assert_eq!(
-            select_pro_binary(Some(managed), Some(sibling.clone()), None, false),
+            select_pro_binary(Some(managed), Some(sibling.clone()), false),
             Some(sibling),
         );
     }
@@ -1513,6 +1506,9 @@ async fn install_pro_binary_machine(
         .parent()
         .ok_or_else(|| "validation:install path has no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("disk:create install dir: {}", e))?;
+    // A pre-created, user-owned bin must be taken back before Pro lands in it.
+    crate::paths::machine_security::require_admin_only_dir(parent)
+        .map_err(|e| format!("disk:install dir is not administrator-only: {e}"))?;
     let _install_reservation = update_guard::reserve_install(&install_path)?;
     #[cfg(feature = "experimental-pq-pro-release")]
     hybrid_rollback::check_and_record_floor(

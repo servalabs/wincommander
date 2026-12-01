@@ -662,37 +662,16 @@ pub async fn connect_rdp(hostname: String) -> Result<(), String> {
     Ok(())
 }
 
+/// System32 PowerShell located with `GetSystemDirectoryW`; `%WINDIR%` is
+/// caller-controlled and must not choose what an elevated process runs.
 fn resolve_powershell_path() -> String {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-
-    if let Ok(windir) = std::env::var("WINDIR") {
-        let base = PathBuf::from(windir);
-        candidates.push(
-            base.join("System32")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-        candidates.push(
-            base.join("Sysnative")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-        candidates.push(
-            base.join("SysWOW64")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-    }
-
-    for candidate in candidates {
+    #[cfg(windows)]
+    if let Ok(system) = crate::paths::system_directory() {
+        let candidate = system.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
         if candidate.exists() {
             return candidate.to_string_lossy().to_string();
         }
     }
-
     "powershell".to_string()
 }
 
