@@ -26,9 +26,11 @@
 //! - **[`CapabilityClass::ReadOnly`]** — queries and status checks that carry
 //!   no privilege risk.  The service allows these from any authenticated peer
 //!   (interactive user session or restricted helper).
-//! - **[`CapabilityClass::UserScoped`]** — opaque preferences owned exclusively
-//!   by the Windows SID captured from the pipe token. Both read and write require
-//!   a captured peer; administrator status never selects another owner's record.
+//! - **[`CapabilityClass::UserScoped`]** — state owned by, or actions bound to,
+//!   the Windows SID captured from the pipe token (personal preferences, the
+//!   caller's own Vault mounts). Both read and write require a captured peer;
+//!   administrator status never selects another owner's record. Mutating verbs
+//!   must never be `ReadOnly`.
 //! - **[`CapabilityClass::SessionHelper`]** — a named action performed by a
 //!   specific, pinned per-user helper process that is *not* an admin:
 //!   submitting an already-locally-generated event/receipt, or installing a
@@ -426,13 +428,16 @@ pub fn classify_verb(feature_id: &str) -> CapabilityClass {
         // initiated.  It is safe here only because the service derives the
         // connected process token and re-checks policy membership itself; the
         // client cannot provide a path, SID, ACL, or presentation decision.
-        "svc.vault.authorize_mount"
-        | "svc.vault.mount"
+        // These mutate state, so they are UserScoped (same admission as
+        // ReadOnly: any captured peer; the handler binds the work to its SID).
+        "svc.vault.mount"
         | "svc.vault.unmount"
         | "svc.vault.dismount_personal"
         | "svc.vault.enroll_personal_syncthing"
         | "svc.vault.manage_personal_syncthing"
-        | "svc.vault.release_orphaned_drive_letters"
+        | "svc.vault.release_orphaned_drive_letters" => CapabilityClass::UserScoped,
+
+        "svc.vault.authorize_mount"
         | "svc.vault.list_authorized"
         | "svc.vault.drive_letters"
         // Policy reads remain caller-filtered so authorized users can mount.
@@ -552,7 +557,6 @@ mod tests {
             "svc.vault.capabilities",
             "svc.vault.list_authorized",
             "svc.vault.drive_letters",
-            "svc.vault.dismount_personal",
         ] {
             assert_eq!(
                 classify_verb(verb),
@@ -875,6 +879,108 @@ mod tests {
         assert!(CapabilityClass::InteractiveSession.rank() < CapabilityClass::SessionHelper.rank());
         assert!(CapabilityClass::SessionHelper.rank() < CapabilityClass::Privileged.rank());
     }
+    /// Every dispatched verb, scanned from `is_known_verb`'s own source so a new
+    /// verb cannot be added without being placed in one of the lists below.
+    fn all_known_verbs() -> Vec<&'static str> {
+        let source = include_str!("svc.rs");
+        let start = source.find("pub fn is_known_verb").expect("is_known_verb");
+        let end = start + source[start..].find("\n}").expect("is_known_verb end");
+        let mut verbs: Vec<&'static str> = source[start..end]
+            .match_indices("\"svc.")
+            .map(|(index, _)| {
+                let rest = &source[start + index + 1..];
+                &rest[..rest.find('"').unwrap()]
+            })
+            .collect();
+        verbs.extend([
+            APPLY_MACHINE_SETTING_VERB,
+            STORE_LICENSE_CACHE_VERB,
+            VERIFY_LICENSE_CACHE_VERB,
+            RENEW_HYBRID_LICENSE_VERB,
+            ENROL_HYBRID_LICENSE_VERB,
+            RELEASE_HYBRID_LICENSE_VERB,
+            ACTIVATE_HYBRID_LICENSE_VERB,
+        ]);
+        verbs
+    }
+
+    // Verbs whose handlers never change service, machine, or mount state.
+    const NON_MUTATING: &[&str] = &[
+        "svc.status", "svc.get_settings", "svc.ping", "svc.health",
+        "svc.diagnostics.query", "svc.bluetooth.policy.status",
+        "svc.managed_deployment.status", "svc.personal_settings.read",
+        "svc.clipboard.get_policy", "svc.fleet.get_trust", "svc.fleet.get_hybrid_trust",
+        "svc.fleet.read_hybrid_trust", "svc.fleet.get_policy",
+        "svc.fleet.recovery.execution_status", "svc.fleet.recovery.execute_list",
+        "svc.fleet.recovery.leave_status", "svc.vault.authorize_mount",
+        "svc.vault.list_authorized", "svc.vault.drive_letters", "svc.vault.get_policy",
+        "svc.vault.get_status", "svc.vault.personal_status", "svc.vault.display_names",
+        "svc.vault.capabilities", "svc.vault.list_principals",
+        "svc.vault.get_access_directory", "svc.search.fence_capabilities",
+    ];
+
+    // Verbs that change state (or may, depending on the handler's branch).
+    const MUTATING: &[&str] = &[
+        "svc.managed_deployment.bind", "svc.managed_deployment.apply",
+        "svc.bluetooth.policy.set_blocked", "svc.personal_settings.write",
+        APPLY_MACHINE_SETTING_VERB, STORE_LICENSE_CACHE_VERB, VERIFY_LICENSE_CACHE_VERB,
+        RENEW_HYBRID_LICENSE_VERB, ENROL_HYBRID_LICENSE_VERB, RELEASE_HYBRID_LICENSE_VERB,
+        ACTIVATE_HYBRID_LICENSE_VERB, "svc.clipboard.report_event", "svc.clipboard.set_enabled",
+        "svc.policy.install_epoch", "svc.fleet.provision_trust", "svc.fleet.begin_enrollment",
+        "svc.fleet.replace_trust", "svc.fleet.bind_origins", "svc.fleet.provision_hybrid_trust",
+        "svc.fleet.begin_hybrid_enrollment", "svc.fleet.cancel_hybrid_enrollment",
+        "svc.fleet.operator_key.pin", "svc.fleet.recovery.stage", "svc.fleet.recovery.handoff",
+        "svc.fleet.recovery.finish", "svc.fleet.recovery.resolve_unknown",
+        "svc.fleet.recovery.contact", "svc.fleet.recovery.execute_grant",
+        "svc.fleet.recovery.stop_poll", "svc.fleet.recovery.legacy_work_start",
+        "svc.fleet.recovery.legacy_work_complete", "svc.fleet.recovery.upgrade_challenge",
+        "svc.fleet.recovery.upgrade_confirm", "svc.fleet.recovery.stop_complete",
+        "svc.fleet.recovery.execute_start", "svc.fleet.recovery.leave_request",
+        "svc.fleet.recovery.execute_result", "svc.fleet.recovery.resume",
+        "svc.fleet.recovery.readmission", "svc.fleet.install_policy",
+        "svc.fleet.contact_observation", "svc.shared_shortcuts.set_claim",
+        "svc.vault.apply_owner_fragment", "svc.vault.apply_policy",
+        "svc.vault.forget_entry_policy_only", "svc.vault.mount", "svc.vault.create_personal",
+        "svc.vault.change_password_personal", "svc.vault.probe_password", "svc.vault.rename",
+        "svc.vault.unmount", "svc.vault.dismount_personal",
+        "svc.vault.enroll_personal_syncthing", "svc.vault.manage_personal_syncthing",
+        "svc.vault.setup_cloud_backup", "svc.vault.manage_cloud_backup",
+        "svc.vault.attest_cloud_backup", "svc.vault.release_orphaned_drive_letters",
+        "svc.vault.reconcile_access_groups", "svc.vault.save_access_directory",
+    ];
+
+    #[test]
+    fn every_verb_class_matches_whether_it_mutates() {
+        let verbs = all_known_verbs();
+        assert!(verbs.len() > 60, "verb scan found too few verbs");
+        for verb in &verbs {
+            assert!(is_known_verb(verb), "scan produced unknown verb {verb}");
+            let reads = NON_MUTATING.contains(verb);
+            let writes = MUTATING.contains(verb);
+            assert!(reads != writes, "{verb} must be listed exactly once as mutating or not");
+            if classify_verb(verb) == CapabilityClass::ReadOnly {
+                assert!(reads, "{verb} is ReadOnly but mutates state");
+            }
+        }
+        for verb in NON_MUTATING.iter().chain(MUTATING) {
+            assert!(verbs.contains(verb), "{verb} is listed but not dispatched");
+        }
+    }
+
+    #[test]
+    fn mutating_vault_verbs_keep_read_only_admission_under_user_scope() {
+        for verb in [
+            "svc.vault.mount",
+            "svc.vault.unmount",
+            "svc.vault.dismount_personal",
+            "svc.vault.enroll_personal_syncthing",
+            "svc.vault.manage_personal_syncthing",
+            "svc.vault.release_orphaned_drive_letters",
+        ] {
+            assert_eq!(classify_verb(verb), CapabilityClass::UserScoped, "{verb}");
+        }
+    }
+
     #[test]
     fn recovery_verbs_keep_distinct_administrator_and_helper_gates() {
         for verb in ["svc.fleet.operator_key.pin", "svc.fleet.recovery.stage", "svc.fleet.recovery.handoff", "svc.fleet.recovery.finish", "svc.fleet.recovery.resolve_unknown", "svc.fleet.recovery.resume"] {
