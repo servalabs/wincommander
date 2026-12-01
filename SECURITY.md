@@ -241,6 +241,19 @@ not controlled by a per-cycle in-app consent switch. Deploying organizations
 are responsible for a lawful basis, clear notice, appropriate roles, retention,
 export controls, and employee/user rights in their jurisdiction.
 
+Privacy Shield can save a screenshot of all screens and a webcam clip when it
+detects a phone or several faces, if capture is switched on. Those files are
+uploaded to the Fleet server only if the device's own user switches on "Send
+incident captures to Fleet"; a Fleet policy cannot switch it on. Without that
+setting, Fleet receives detection and episode records, not images or video.
+
+On a device with remote commands (`app.fleet.dispatch`) switched on, signed
+Fleet commands can start Lockdown, the contingency sequence, the duress wipe
+and secure shutdown without the device's local Self-Destruct setting being on.
+Only the "all clear / revoke" command checks that setting. The protections are
+the on-device dispatch switch, the signature check, and the Fleet server's own
+roles and approvals. See [TRANSPARENCY.md](TRANSPARENCY.md).
+
 ## Current operational limits
 
 These qualify the product's security claims and are stated here because this

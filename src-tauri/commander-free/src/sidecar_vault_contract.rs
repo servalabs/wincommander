@@ -1,4 +1,3 @@
-
 pub(super) fn require_vault_runtime(feature_id: &str, version: Option<u32>) -> Result<(), String> {
     let lifecycle = [
         "Create-EncryptionVolume",

@@ -11,8 +11,8 @@
 # code was built into Free. CI runs it with -HardGate (blocking) in the
 # strings-grep-free job.
 #
-# Each entry matches as a whole word: "Clear-EventLog" does not match the
-# command ID "Clear-EventLogs", which Free may forward to Pro.
+# Each entry matches as a whole word, ignoring case: "Clear-EventLog" does not
+# match the command ID "Clear-EventLogs", which Free may forward to Pro.
 #
 # Usage:
 #   pwsh -ExecutionPolicy Bypass -File tools/strings-grep-free.ps1
@@ -83,9 +83,15 @@ $text  = [System.Text.Encoding]::GetEncoding("latin1").GetString($bytes)
 
 $found = @()
 foreach ($entry in $Entries) {
-  # Whole-word match: no identifier character directly before or after.
-  $pattern = '(?<![A-Za-z0-9_-])' + [regex]::Escape($entry) + '(?![A-Za-z0-9_])'
-  $match = [regex]::Match($text, $pattern, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+  # Whole-word, case-insensitive match (Windows commands ignore case). Spaces
+  # in an entry match any run of whitespace, and the program name may carry
+  # ".exe" ("vssadmin.exe delete shadows"). No identifier character may sit
+  # directly before or after the match.
+  $words = @($entry -split '\s+' | Where-Object { $_ -ne '' } | ForEach-Object { [regex]::Escape($_) })
+  $words[0] = $words[0] + '(?:\.exe)?'
+  $pattern = '(?<![A-Za-z0-9_-])' + ($words -join '\s+') + '(?![A-Za-z0-9_])'
+  $options = [System.Text.RegularExpressions.RegexOptions]::CultureInvariant -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+  $match = [regex]::Match($text, $pattern, $options)
   if ($match.Success) {
     $found += [PSCustomObject]@{ Entry = $entry; Offset = $match.Index }
   }

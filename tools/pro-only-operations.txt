@@ -10,15 +10,19 @@
 #
 # This list therefore holds the Windows commands that only Pro operations run.
 # If one appears in wincommander-free.exe, Pro code has been built into Free.
-# tools/strings-grep-free.ps1 matches each entry as a whole word, so the ID
-# Clear-EventLogs does not match the cmdlet Clear-EventLog.
+# tools/strings-grep-free.ps1 matches each entry as a whole word, ignoring
+# case, with any run of whitespace between words and an optional ".exe" after
+# the program name. The ID Clear-EventLogs therefore does not match the
+# cmdlet Clear-EventLog.
 #
 # One entry per line. Lines starting with # and blank lines are ignored.
 
 # Shadow copy, journal and event log deletion
 vssadmin delete shadows
+wmic shadowcopy delete
 Clear-EventLog
 wevtutil cl
+wevtutil clear-log
 fsutil usn deletejournal
 
 # Free-space overwrite

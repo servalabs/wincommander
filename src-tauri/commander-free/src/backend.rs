@@ -9971,7 +9971,7 @@ async fn lockdown_impl_with_config(
     plan: crate::authz::LockdownPlanSnapshot,
 ) -> Result<(), String> {
     // Explicit opt-in gate — mirrors the check in full_lockdown. Covers all
-    // direct callers: inactivity_timer (dead-man's switch) and the destroy
+    // direct callers: dead_mans_switch (dead-man's switch) and the destroy
     // PIN. Refuse before any destructive work if the user hasn't opted in.
     if plan.self_destruct.enabled != Some(true) {
         crate::log_message(

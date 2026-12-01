@@ -19,6 +19,9 @@ lists only a selection of those changes.
   settings files that still contain it load normally.
 - Added [TRANSPARENCY.md](TRANSPARENCY.md): what runs on the PC, what Fleet
   can and cannot do, and how the anti-coercion features work.
+- Privacy Shield: the card no longer says "100% on-device". Video and
+  screenshots leave the device only if you turn on "Send incident captures to
+  Fleet", and the card now says so.
 
 - Fleet: camera availability is reported on its own whenever it changes, so a
   device with no camera (or used over Remote Desktop) no longer shows "Not
