@@ -639,6 +639,20 @@ FunctionEnd
       DetailPrint "Warning: WinCommander could not verify the existing Vault driver access."
     ${EndIf}
   wc_no_driver_access_repair:
+  ; An existing Pro image needs the administrator-written record the service
+  ; checks before it starts Pro. Installs made before that record existed get
+  ; it here, once the new executable is in place. Never fatal and never
+  ; downloads: an image this build does not trust is left for the Settings
+  ; reinstall, and the exit code (3) is only logged.
+  IfFileExists "$R5\WinCommander\bin\wincommander-pro.exe" 0 wc_no_pro_record
+    nsExec::ExecToStack /TIMEOUT=120000 '"$INSTDIR\wincommander-free.exe" --verify-pro-install'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "pro-install-record" "$0" "$1"
+      DetailPrint "Warning: WinCommander could not verify the installed Pro module. Reinstall Pro from Settings if Vault stops working."
+    ${EndIf}
+  wc_no_pro_record:
   ; Prefer the normal preserved token. Only restore this fallback if an older
   ; uninstaller lost it; never overwrite a freshly activated/repaired token.
   IfFileExists "$R5\WinCommander\license_cache.json" wc_remove_upgrade_license_backup 0

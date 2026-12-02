@@ -47,6 +47,21 @@ pub(crate) fn process_elevation(
     result
 }
 
+/// An elevated (or undeterminable) process never resolves a DLL from the
+/// current directory or PATH, only System32 and the application folder.
+#[cfg(windows)]
+pub(crate) fn restrict_dll_search_when_elevated() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    if current_process_elevation() != Ok(false) {
+        // SAFETY: plain flag call with no pointers.
+        unsafe {
+            SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+        }
+    }
+}
+
 #[cfg(not(windows))]
 pub(crate) fn current_process_elevation() -> Result<bool, String> {
     Err("Windows process elevation is unavailable on this platform.".into())

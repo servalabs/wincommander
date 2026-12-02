@@ -224,11 +224,31 @@ pub(crate) use log::{
     LOG_SRC_PRO,
 };
 
+/// First call in `main`: restrict DLL search before anything loads a DLL.
+#[cfg(windows)]
+pub fn restrict_dll_search_when_elevated() {
+    process_privileges::restrict_dll_search_when_elevated();
+}
+
 /// Dispatch the signed, headless UAC helper before the GUI runtime starts.
 /// `main.rs` is a separate binary crate, so this narrow public bridge keeps
 /// the updater implementation private to the library.
 pub fn run_machine_pro_update_if_requested(args: &[String]) -> Option<i32> {
     pro_install::run_machine_pro_update_if_requested(args)
+}
+
+/// The installer's post-install step: record an installed Pro image for the
+/// vault service (see `pro_install::record`).
+pub fn run_verify_pro_install_if_requested(args: &[String]) -> Option<i32> {
+    #[cfg(windows)]
+    {
+        pro_install::run_verify_pro_install_if_requested(args)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        None
+    }
 }
 
 /// Release the current device's paid seat without constructing the desktop
@@ -1888,6 +1908,14 @@ pub fn run() {
     #[cfg(windows)]
     if !cli_mode {
         let cli_args: Vec<String> = std::env::args().collect();
+        // Helper modes act on caller-chosen paths. Accept one only as the
+        // exact first argument of a non-elevated-relaunch invocation; a helper
+        // flag anywhere else is refused outright rather than reaching the
+        // single-instance forwarder or an elevated process.
+        if let Err(code) = startup_elevation::helper_mode_invocation(&cli_args) {
+            eprintln!("WinCommander: refused. An Explorer helper flag must be the first argument, appear once, and never accompany the elevated-relaunch flag.");
+            std::process::exit(code);
+        }
         if cli_args.iter().any(|a| a == "--safe-copy") {
             safe_clip::handle_safe_copy_cli(&cli_args);
             // Safe Copy's STA publisher has already handed the cleaned file
@@ -2000,6 +2028,11 @@ pub fn run() {
             // the forwarded args.  Nothing more to do.
             std::process::exit(0);
         }
+    }
+    // An elevated start records an existing Pro image for the vault service.
+    #[cfg(windows)]
+    if !cli_mode {
+        pro_install::verify_install_record_in_background();
     }
     // Fail loud if the Edge WebView2 runtime is missing — otherwise the webview
     // window silently never paints (the #1 portable failure mode on a clean

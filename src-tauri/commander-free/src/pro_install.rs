@@ -44,6 +44,13 @@ mod pro_manifest_body;
 mod update_process;
 #[path = "pro_update_replace.rs"]
 mod update_replace;
+#[cfg(windows)]
+#[path = "pro_install/record.rs"]
+mod record;
+#[cfg(windows)]
+pub use record::run_verify_pro_install_if_requested;
+#[cfg(windows)]
+pub(crate) use record::verify_in_background as verify_install_record_in_background;
 use update_process::stop_running_pro_at_path;
 
 pub(crate) fn pro_operation_lease() -> Result<Option<update_guard::ImageLease>, String> {
@@ -165,13 +172,12 @@ fn is_managed_program_files_install(
 fn select_pro_binary(
     install: Option<PathBuf>,
     sibling: Option<PathBuf>,
-    legacy_install: Option<PathBuf>,
     prefer_managed_install: bool,
 ) -> Option<PathBuf> {
     if prefer_managed_install {
-        install.or(sibling).or(legacy_install)
+        install.or(sibling)
     } else {
-        sibling.or(install).or(legacy_install)
+        sibling.or(install)
     }
 }
 
@@ -210,17 +216,11 @@ pub fn pro_resolve_path() -> Option<PathBuf> {
     {
         return None;
     }
+    // The user-writable legacy %APPDATA% copy is never run: Pro comes only
+    // from the verified machine install or a side-by-side portable kit.
     let install = pro_install_path().ok().filter(|p| p.exists());
-    let legacy_install = crate::paths::legacy_pro_sidecar_path()
-        .ok()
-        .filter(|p| p.exists());
     let dev = pro_dev_path().ok().filter(|p| p.exists());
-    select_pro_binary(
-        install,
-        dev,
-        legacy_install,
-        should_prefer_managed_install(),
-    )
+    select_pro_binary(install, dev, should_prefer_managed_install())
 }
 
 #[cfg(test)]
@@ -245,7 +245,7 @@ mod path_selection_tests {
         let managed = PathBuf::from(r"C:\ProgramData\WinCommander\bin\wincommander-pro.exe");
         let sibling = PathBuf::from(r"C:\Program Files\WinCommander\wincommander-pro.exe");
         assert_eq!(
-            select_pro_binary(Some(managed.clone()), Some(sibling), None, true),
+            select_pro_binary(Some(managed.clone()), Some(sibling), true),
             Some(managed),
         );
     }
@@ -255,7 +255,7 @@ mod path_selection_tests {
         let managed = PathBuf::from(r"C:\ProgramData\WinCommander\bin\wincommander-pro.exe");
         let sibling = PathBuf::from(r"C:\FleetKit\wincommander-pro.exe");
         assert_eq!(
-            select_pro_binary(Some(managed), Some(sibling.clone()), None, false),
+            select_pro_binary(Some(managed), Some(sibling.clone()), false),
             Some(sibling),
         );
     }
@@ -544,7 +544,10 @@ fn write_pro_install_metadata(
     };
     let bytes =
         serde_json::to_vec_pretty(&metadata).map_err(|e| format!("disk:metadata encode: {}", e))?;
-    atomic_replace_shared_file(&path, &bytes)
+    atomic_replace_shared_file(&path, &bytes)?;
+    // The service trusts the record only if an administrator owns it.
+    crate::paths::machine_security::adopt_admin_file(&path, true)
+        .map_err(|error| format!("disk:metadata owner: {error}"))
 }
 
 fn remove_file_if_present(
@@ -749,14 +752,13 @@ pub async fn get_pro_install_status() -> Result<serde_json::Value, String> {
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
-/// Add the Pro sidecar directory to Defender's path-exclusion list.
-/// Required before downloading Pro — the binary's Privacy Clean code
-/// will be quarantined or deleted otherwise.
+/// Optionally add the Pro sidecar directory to Defender's path-exclusion
+/// list. Pro installs and runs without it; the install dialog offers it
+/// unchecked and it runs only when the user ticks it.
 ///
-/// MUST be invoked with explicit user consent (the Phase 8b modal). We
-/// guard with `requires_consent: bool` so a future automation path that
-/// auto-excludes can't accidentally land without going through the
-/// consent flow.
+/// MUST be invoked with explicit user consent. We guard with
+/// `requires_consent: bool` so a future automation path that auto-excludes
+/// can't accidentally land without going through the consent flow.
 #[cfg(windows)]
 pub fn add_defender_exclusion(requires_consent: bool) -> Result<(), String> {
     if !requires_consent {
@@ -787,11 +789,10 @@ pub fn add_defender_exclusion(requires_consent: bool) -> Result<(), String> {
         "Bypass",
         "-Command",
         &format!(
-            "$cmdlet = ('Add-' + 'Mp' + 'Preference'); \
-             if (-not (Get-Command $cmdlet -ErrorAction SilentlyContinue)) {{ \
+            "if (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {{ \
                 Write-Output 'skipped:no_defender_cmdlet'; exit 0 \
              }} \
-             try {{ & $cmdlet -ExclusionPath '{}' -ErrorAction Stop }} \
+             try {{ Add-MpPreference -ExclusionPath '{}' -ErrorAction Stop }} \
              catch {{ \
                 if ($_.Exception.Message -match 'service is not running|0x800106ba|not found') {{ \
                   Write-Output 'skipped:defender_service_off'; exit 0 \
@@ -823,10 +824,9 @@ pub fn add_defender_exclusion(_requires_consent: bool) -> Result<(), String> {
 //
 // Reads Get-MpPreference and reports whether Tamper Protection is on,
 // whether real-time monitoring is on, and whether the Pro install dir is
-// already excluded. The frontend uses this to render a clear warning
-// BEFORE the user clicks Install -- if Tamper Protection is on,
-// Add-MpPreference will fail silently / vaguely, so we redirect the user
-// to disable it via Settings UI first.
+// already excluded. The frontend uses this only to explain that the
+// optional exclusion is unavailable while Tamper Protection is on; it
+// never asks the user to weaken Defender, and Pro installs either way.
 
 #[derive(serde::Serialize)]
 pub struct DefenderStatus {
@@ -937,12 +937,12 @@ pub async fn get_defender_status() -> Result<DefenderStatus, String> {
 //
 // Frontend collects the download URL + expected SHA-256 from the licence
 // worker (signed URL endpoint that's authenticated against the user's
-// licence key), then calls install_pro_binary with both + an explicit
-// consent flag for the Defender exclusion. The flow:
+// licence key), then calls install_pro_binary with both + an opt-in flag
+// for the optional Defender exclusion (false unless the user ticked it).
+// The flow:
 //
-//   1. Verify consent flag (the frontend Paywall / install modal must
-//      have shown the consent UI — guard against accidental auto-call).
-//   2. Add the Pro sidecar directory to Defender exclusions.
+//   1. Take back a pre-created, non-administrator `bin` folder.
+//   2. Only if opted in, add the Pro sidecar directory to Defender exclusions.
 //   3. Download the binary to a `.tmp` next to the install path.
 //   4. SHA-256-verify against `expected_sha256`.
 //   5. Atomic rename .tmp → wincommander-pro.exe.
@@ -1484,8 +1484,7 @@ async fn install_pro_binary_machine(
     //   "entitlement:..."         -- paid build delivery period ended
     //   "consent:..."             -- the consent flag wasn't set
     //   "validation:..."          -- bad sha256 / bad path / etc.
-    //   "defender_exclusion:..."  -- Add-MpPreference failed (often
-    //                                because Tamper Protection is on)
+    //   (an optional Defender exclusion failure is a warning, never an error)
     //   "download:..."            -- HTTP fetch failed
     //   "sha256_mismatch:..."     -- byte hash didn't match the manifest
     //   "disk:..."                -- tmp create / write / fsync / rename
@@ -1517,6 +1516,9 @@ async fn install_pro_binary_machine(
         .parent()
         .ok_or_else(|| "validation:install path has no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("disk:create install dir: {}", e))?;
+    // A pre-created, user-owned bin must be taken back before Pro lands in it.
+    crate::paths::machine_security::require_admin_only_dir(parent)
+        .map_err(|e| format!("disk:install dir is not administrator-only: {e}"))?;
     let _install_reservation = update_guard::reserve_install(&install_path)?;
     #[cfg(feature = "experimental-pq-pro-release")]
     hybrid_rollback::check_and_record_floor(

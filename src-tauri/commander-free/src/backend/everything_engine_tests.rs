@@ -232,7 +232,7 @@ async fn pending_launch_keeps_database_readiness_polling() {
 async fn actual_cli_exit_codes_identify_ipc_failure_without_english_error_text() {
     let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let executor = ProcessExecutor(shell.to_str().unwrap());
+    let executor = ProcessExecutor(shell.to_str().unwrap(), false);
     for code in [7, 8] {
         assert_eq!(
             executor
@@ -255,7 +255,7 @@ async fn actual_cli_exit_codes_identify_ipc_failure_without_english_error_text()
 async fn actual_hung_cli_is_bounded() {
     let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let executor = ProcessExecutor(shell.to_str().unwrap());
+    let executor = ProcessExecutor(shell.to_str().unwrap(), false);
     let started = std::time::Instant::now();
     assert_eq!(
         executor

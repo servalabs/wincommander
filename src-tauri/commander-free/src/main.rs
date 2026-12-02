@@ -5,6 +5,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(windows)]
+    wincommander_lib::restrict_dll_search_when_elevated();
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
     if args.first().map(String::as_str) == Some("--settings-source-proof-lab") {
@@ -127,6 +129,11 @@ fn main() {
     // CLI/Tauri startup so the elevated child never creates a second window,
     // listener, or normal application instance.
     if let Some(exit_code) = wincommander_lib::run_machine_pro_update_if_requested(&args) {
+        std::process::exit(exit_code);
+    }
+    // Installer post-install step: record an existing Pro image for the vault
+    // service. Handled before GUI startup so it never opens a window.
+    if let Some(exit_code) = wincommander_lib::run_verify_pro_install_if_requested(&args) {
         std::process::exit(exit_code);
     }
     // A true NSIS uninstall releases the device seat before removing the

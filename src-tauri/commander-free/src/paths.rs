@@ -216,21 +216,29 @@ fn harden_dir_acl_result(dir: &std::path::Path) -> bool {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-        // Resolve current user as DOMAIN\user (or just user for local accounts).
-        let user = {
-            let domain = std::env::var("USERDOMAIN").unwrap_or_default();
-            let name = std::env::var("USERNAME").unwrap_or_default();
-            if domain.is_empty() || domain == std::env::var("COMPUTERNAME").unwrap_or_default() {
-                name
-            } else {
-                format!("{}\\{}", domain, name)
-            }
+        // icacls follows links, so in an elevated process a planted junction
+        // would make this re-permission whatever it points at.
+        if crate::process_privileges::current_process_elevation() != Ok(false)
+            && std::fs::symlink_metadata(dir).map_or(true, |metadata| {
+                std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0
+            })
+        {
+            return false;
+        }
+
+        // The token's own SID: %USERNAME%/%USERDOMAIN% are caller-controlled
+        // and could name another account in an elevated process.
+        let Some(user) = machine_security::current_user_sid() else {
+            return false;
         };
 
         let dir_str = dir.to_string_lossy();
-        let grant_user = format!("{}:(OI)(CI)F", user);
+        let grant_user = format!("*{}:(OI)(CI)F", user);
+        let Ok(system) = system_directory() else {
+            return false;
+        };
 
-        let child = std::process::Command::new("icacls")
+        let child = std::process::Command::new(system.join("icacls.exe"))
             .args([
                 dir_str.as_ref(),
                 "/inheritance:r",
@@ -286,12 +294,60 @@ pub fn legacy_user_program_install_dir() -> Result<PathBuf, String> {
         .join(APP_DIR_NAME))
 }
 
+#[path = "paths_machine_security.rs"]
+pub(crate) mod machine_security;
+
+/// `%ProgramData%` from the shell known-folder registry. The environment
+/// variable is caller-controlled and must not steer an elevated process.
+pub fn program_data_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::FOLDERID_ProgramData;
+        known_folder(&FOLDERID_ProgramData).ok_or_else(|| "ProgramData not available".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        env_path("ProgramData")
+    }
+}
+
+/// System32 from `GetSystemDirectoryW`, independent of `%WINDIR%`.
+#[cfg(windows)]
+pub fn system_directory() -> Result<PathBuf, String> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = vec![0u16; 32_768];
+    // The buffer is valid and writable for the whole call.
+    let count = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if count == 0 || count >= buffer.len() {
+        return Err("Windows system directory is unavailable".to_string());
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..count]));
+    path.is_absolute()
+        .then_some(path)
+        .ok_or_else(|| "Windows system directory is unavailable".to_string())
+}
+
+#[cfg(windows)]
+pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
+    let mut value: *mut u16 = std::ptr::null_mut();
+    // Windows allocates the buffer; it is freed below on every path.
+    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut value) };
+    let path = (result >= 0 && !value.is_null()).then(|| {
+        let length = (0..32_768).find(|&offset| unsafe { *value.add(offset) } == 0).unwrap_or(0);
+        PathBuf::from(OsString::from_wide(unsafe { std::slice::from_raw_parts(value, length) }))
+    });
+    if !value.is_null() {
+        unsafe { CoTaskMemFree(value.cast()) };
+    }
+    path.filter(|path| path.is_absolute())
+}
+
+static MACHINE_FOLDERS_REPAIRED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
 pub fn machine_data_dir() -> Result<PathBuf, String> {
-    let base = std::env::var("ProgramData")
-        .map(PathBuf::from)
-        .or_else(|_| std::env::var("ALLUSERSPROFILE").map(PathBuf::from))
-        .map_err(|_| "ProgramData not available".to_string())?;
-    let dir = base.join(APP_DIR_NAME);
+    let dir = program_data_dir()?.join(APP_DIR_NAME);
     let was_missing = !dir.exists();
     fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create machine data directory: {}", e))?;
@@ -303,6 +359,9 @@ pub fn machine_data_dir() -> Result<PathBuf, String> {
         harden_machine_data_dir_acl(&dir)?;
         let _ = MACHINE_DATA_ACL_INITIALIZED.set(());
     }
+    // An elevated process takes back any executable folder a standard user
+    // pre-created; standard processes verify at each use instead.
+    MACHINE_FOLDERS_REPAIRED.get_or_init(|| machine_security::repair_machine_folders(&dir));
     Ok(dir)
 }
 
@@ -336,7 +395,7 @@ fn harden_machine_data_dir_acl(dir: &std::path::Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let dir_str = dir.to_string_lossy();
-        let output = std::process::Command::new("icacls")
+        let output = std::process::Command::new(system_directory()?.join("icacls.exe"))
             .args([
                 dir_str.as_ref(),
                 "/inheritance:r",
@@ -603,6 +662,7 @@ pub fn pro_sidecar_path() -> Result<PathBuf, String> {
     let dir = machine_data_dir()?.join("bin");
     fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create Pro sidecar directory: {}", e))?;
+    machine_security::require_admin_only_dir(&dir)?;
     Ok(dir.join("wincommander-pro.exe"))
 }
 
@@ -685,18 +745,10 @@ pub fn migrate_user_data_layout() -> Result<(), String> {
         }
     }
 
+    // A user-profile binary is never promoted into the machine folder: Pro
+    // reaches ProgramData only through the verified, signed download.
     if let (Ok(old_pro), Ok(new_pro)) = (legacy_pro_sidecar_path(), pro_sidecar_path()) {
-        if old_pro.exists() && !new_pro.exists() {
-            if let Some(parent) = new_pro.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            // KT: only remove the legacy Roaming copy when the copy to ProgramData
-            // succeeded — deleting unconditionally would leave the user with no Pro
-            // binary if the copy failed (e.g. disk full, permissions).
-            if fs::copy(&old_pro, &new_pro).is_ok() {
-                let _ = fs::remove_file(&old_pro);
-            }
-        } else if old_pro.exists() && new_pro.exists() {
+        if old_pro.exists() && new_pro.exists() {
             // KT: ProgramData already has the binary (migration ran previously or the
             // installer placed it directly), but the legacy Roaming copy still lingers.
             // Remove it so pro_resolve_path never picks the stale duplicate.  Safe to

@@ -19,8 +19,35 @@ pub(crate) fn system_directory() -> Result<PathBuf, &'static str> {
     Ok(path)
 }
 
+/// `%ProgramData%` from the shell known-folder registry, never the environment.
+pub(crate) fn program_data_dir() -> Result<PathBuf, &'static str> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath},
+    };
+    const UNAVAILABLE: &str = "ProgramData directory is unavailable";
+    let mut value: *mut u16 = std::ptr::null_mut();
+    // Windows allocates the buffer; it is freed below on every path.
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut value) };
+    let path = (result >= 0 && !value.is_null()).then(|| {
+        let length = (0..32768).find(|&offset| unsafe { *value.add(offset) } == 0).unwrap_or(0);
+        PathBuf::from(OsString::from_wide(unsafe { std::slice::from_raw_parts(value, length) }))
+    });
+    if !value.is_null() {
+        unsafe { CoTaskMemFree(value.cast()) };
+    }
+    path.filter(|path| path.is_absolute()).ok_or(UNAVAILABLE)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn program_data_is_absolute() {
+        assert!(super::program_data_dir().unwrap().is_absolute());
+    }
+
     #[test]
     fn system_directory_is_absolute_and_contains_cmd() {
         let dir = super::system_directory().unwrap();

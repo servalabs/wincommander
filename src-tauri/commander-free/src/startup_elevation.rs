@@ -61,6 +61,28 @@ fn is_helper_launch(args: &[String]) -> bool {
     })
 }
 
+/// Headless Explorer helpers that act on caller-chosen paths.
+const PATH_HELPER_FLAGS: [&str; 4] = ["--safe-copy", "--context-shred", "--scrub", "--safe-paste"];
+
+/// `args` includes argv[0]. A helper mode is accepted only as argv[1], once,
+/// and never together with the elevated-relaunch sentinel: an elevated copy
+/// must not inherit a destructive verb smuggled into the original argv.
+/// `Err` carries the process exit code for a refused invocation.
+pub fn helper_mode_invocation(args: &[String]) -> Result<(), i32> {
+    let helper_positions: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, arg)| PATH_HELPER_FLAGS.contains(&arg.as_str()))
+        .map(|(index, _)| index)
+        .collect();
+    match helper_positions.as_slice() {
+        [] => Ok(()),
+        [1] if !is_elevated_relaunch(args) => Ok(()),
+        _ => Err(2),
+    }
+}
+
 fn is_logon_router_launch(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--autostart")
 }
@@ -358,6 +380,37 @@ pub fn offer_startup_elevation(_args: &[String]) -> StartupElevationResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn argv(parts: &[&str]) -> Vec<String> {
+        std::iter::once("app.exe").chain(parts.iter().copied()).map(String::from).collect()
+    }
+
+    #[test]
+    fn helper_modes_run_only_as_the_first_argument() {
+        for flag in PATH_HELPER_FLAGS {
+            assert_eq!(helper_mode_invocation(&argv(&[flag, r"C:\Users\Ada\a.txt"])), Ok(()));
+            assert_eq!(helper_mode_invocation(&argv(&["--focus", flag, r"C:\a.txt"])), Err(2));
+            assert_eq!(helper_mode_invocation(&argv(&[r"C:\a.txt", flag])), Err(2));
+        }
+        assert_eq!(helper_mode_invocation(&argv(&["--scrub", "--context-shred", r"C:\a"])), Err(2));
+        assert_eq!(helper_mode_invocation(&argv(&["--focus"])), Ok(()));
+        assert_eq!(helper_mode_invocation(&argv(&[])), Ok(()));
+    }
+
+    #[test]
+    fn elevated_relaunch_never_runs_a_helper_mode() {
+        for flag in PATH_HELPER_FLAGS {
+            assert_eq!(
+                helper_mode_invocation(&argv(&[flag, r"C:\Windows\System32", ELEVATED_RELAUNCH_FLAG])),
+                Err(2)
+            );
+            assert_eq!(
+                helper_mode_invocation(&argv(&[ELEVATED_RELAUNCH_FLAG, flag, r"C:\Windows"])),
+                Err(2)
+            );
+        }
+        assert_eq!(helper_mode_invocation(&argv(&[ELEVATED_RELAUNCH_FLAG])), Ok(()));
+    }
 
     #[test]
     fn foreground_gui_launch_offers_elevation() {

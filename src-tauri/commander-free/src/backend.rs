@@ -649,37 +649,16 @@ pub async fn connect_rdp(hostname: String) -> Result<(), String> {
     Ok(())
 }
 
+/// System32 PowerShell located with `GetSystemDirectoryW`; `%WINDIR%` is
+/// caller-controlled and must not choose what an elevated process runs.
 fn resolve_powershell_path() -> String {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-
-    if let Ok(windir) = std::env::var("WINDIR") {
-        let base = PathBuf::from(windir);
-        candidates.push(
-            base.join("System32")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-        candidates.push(
-            base.join("Sysnative")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-        candidates.push(
-            base.join("SysWOW64")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-    }
-
-    for candidate in candidates {
+    #[cfg(windows)]
+    if let Ok(system) = crate::paths::system_directory() {
+        let candidate = system.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
         if candidate.exists() {
             return candidate.to_string_lossy().to_string();
         }
     }
-
     "powershell".to_string()
 }
 
@@ -10670,6 +10649,11 @@ pub async fn search_everything(
     .map_err(|_| "Search privacy check failed.".to_string())??;
 
     let Some(es_exe_path) = locate_es_exe() else {
+        // A refused (or absent) es.exe in an elevated app is not "not installed".
+        #[cfg(windows)]
+        if crate::process_privileges::current_process_elevation() != Ok(false) {
+            return Err(everything_engine::ELEVATED_ES_REFUSED.to_string());
+        }
         return Err(
             "Search engine not installed. Install it from the Packages panel and try again."
                 .to_string(),
@@ -10838,7 +10822,7 @@ fn locate_es_exe_uncached() -> Option<std::path::PathBuf> {
 
     candidate_paths
         .iter()
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && es_candidate_allowed(p))
         .cloned()
         .or_else(|| {
             // Last resort: check %PATH% via `where`
@@ -10860,7 +10844,22 @@ fn locate_es_exe_uncached() -> Option<std::path::PathBuf> {
                 })
         })
         .or_else(resolve_command_via_powershell_es)
-        .filter(|path| path.is_file())
+        .filter(|path| path.is_file() && es_candidate_allowed(path))
+}
+
+/// Elevated: skip user-writable copies (C:\Tools, LocalAppData, PATH, …)
+/// so an administrator-only install is found; each spawn re-checks.
+fn es_candidate_allowed(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        crate::process_privileges::current_process_elevation() == Ok(false)
+            || everything_startup::verify_for_elevated_spawn(path).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 #[cfg(test)]

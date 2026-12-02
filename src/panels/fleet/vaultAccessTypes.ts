@@ -74,7 +74,7 @@ const VAULT_MOUNT_REASON_LABELS: Record<VaultMountReason, string> = {
   invalid_request: "The Vault request is invalid",
   already_mounted: "This Vault is already mounted. Open the existing drive, or dismount it before changing its mount settings",
   broker_unavailable: "The secure Vault service is unavailable",
-  broker_rejected: "The secure Vault service rejected the request",
+  broker_rejected: "The secure Vault service rejected the request. If Pro was installed or updated outside WinCommander, open WinCommander as administrator once or reinstall Pro from Settings",
   broker_identity_rejected: "The secure Vault helper identity could not be verified",
   broker_handshake_rejected: "The secure Vault helper handshake could not be verified",
   broker_reply_rejected: "The secure Vault helper reply could not be verified",

@@ -221,6 +221,8 @@ windows-sys = { version = "0.61", features = [
   # GetTickCount — paired with GetLastInputInfo for the native idle probe
   # (get_system_idle_seconds) the RDP-idle hook polls once per second.
   "Win32_System_SystemInformation",
+  # SetDefaultDllDirectories for elevated launches.
+  "Win32_System_LibraryLoader",
   "Win32_Foundation",
   # SHGetKnownFolderPath returns a CoTaskMemAlloc'd string we must free.
   "Win32_System_Com",

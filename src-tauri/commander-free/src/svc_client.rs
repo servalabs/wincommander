@@ -406,8 +406,7 @@ fn unverified_management_reply(feature_id: &str, fallback: String) -> String {
 
 #[cfg(windows)]
 fn retries_service_startup_handshake(feature_id: &str) -> bool {
-    // Keep this deliberately narrower than the protocol's `ReadOnly` class:
-    // mount/unmount are authorized as ReadOnly but still change Windows state.
+    // Keep this deliberately narrower than the protocol's `ReadOnly` class.
     // These verbs only fetch startup/page state and have no mutation
     // request to repeat.
     matches!(

@@ -5,9 +5,10 @@
 //! authenticated vault-mount path, accepts no caller input, and refuses to
 //! start a driver whose payload or containing engine tree is not locked down.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use wincmd_shared::encvol_driver_activation::{ActivationRecord, ActivationStatus};
 
 #[path = "encvol_driver_activation.rs"]
@@ -29,13 +30,9 @@ const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
 const ERROR_SERVICE_EXISTS: i32 = 1073;
 const ERROR_SERVICE_ALREADY_RUNNING: i32 = 1056;
 
-#[derive(Clone, PartialEq, Eq)]
-struct DriverIdentity {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-}
-
-static VALIDATED_DRIVER: OnceLock<Mutex<Option<DriverIdentity>>> = OnceLock::new();
+// Authenticode is a property of the bytes, and the bytes are pinned to
+// DRIVER_SHA256, so one successful signature check per process suffices.
+static SIGNATURE_VERIFIED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug)]
 pub(crate) enum EnsureDriverError {
@@ -75,8 +72,9 @@ pub(crate) fn fixed_payload_present() -> bool {
 /// encryption work.  Validation precedes every SCM change; the client cannot
 /// influence the service name, driver path, signer policy, or ACL policy.
 pub(crate) fn ensure_for_vault_mount() -> Result<(), EnsureDriverError> {
-    let identity = driver_identity().map_err(|_| EnsureDriverError::PayloadValidation)?;
-    validate_payload_cached(&identity).map_err(|_| EnsureDriverError::PayloadValidation)?;
+    // Held until return: the payload cannot be rewritten or swapped between
+    // validation and the SCM start that loads it.
+    let _pinned = pin_payload().map_err(|_| EnsureDriverError::PayloadValidation)?;
 
     // VeraCrypt exposes one machine-wide `\\.\VeraCrypt` control device.
     // Its official driver and the signed WinCommander payload intentionally use
@@ -92,8 +90,6 @@ pub(crate) fn ensure_for_vault_mount() -> Result<(), EnsureDriverError> {
     }
 
     let activation = ActivationStore::open()?;
-    let identity = driver_identity().map_err(|_| EnsureDriverError::PayloadValidation)?;
-    validate_payload_cached(&identity).map_err(|_| EnsureDriverError::PayloadValidation)?;
     let record = activation.read()?;
 
     let query =
@@ -216,41 +212,57 @@ fn confirm_running_activation(
     }
 }
 
-/// Validation is expensive (hash, signature, and ACL inspection) but the
-/// driver is immutable for a normal boot. Revalidate if its file identity
-/// changes; otherwise reuse only a successful in-process verification.
-fn driver_identity() -> std::io::Result<DriverIdentity> {
-    let metadata = std::fs::metadata(DRIVER_PATH)?;
-    Ok(DriverIdentity {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-    })
-}
-
-fn cached_identity_matches(
-    cache: &OnceLock<Mutex<Option<DriverIdentity>>>,
-    identity: &DriverIdentity,
-) -> bool {
-    cache
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .map(|cached| cached.as_ref() == Some(identity))
-        .unwrap_or(false)
-}
-
-fn cache_identity(cache: &OnceLock<Mutex<Option<DriverIdentity>>>, identity: DriverIdentity) {
-    if let Ok(mut cached) = cache.get_or_init(|| Mutex::new(None)).lock() {
-        *cached = Some(identity);
+/// Open the fixed payload without write/delete sharing, then check on every
+/// call (no length/mtime cache): each parent below ProgramData and the file
+/// itself are administrator-owned with no non-administrator write access, and
+/// the bytes read through the pinned handle hash to `DRIVER_SHA256`.
+fn pin_payload() -> std::io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    let denied = || std::io::Error::other("driver validation failed");
+    for parent in payload_parents(Path::new(DRIVER_PATH)) {
+        crate::peer_auth_deployment_acl::verify_component(parent).map_err(|_| denied())?;
     }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(DRIVER_PATH)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(denied());
+    }
+    crate::peer_auth_deployment_acl::verify_file_handle(&file).map_err(|_| denied())?;
+    if !sha256_of(&file)?.eq_ignore_ascii_case(DRIVER_SHA256) {
+        return Err(denied());
+    }
+    if !SIGNATURE_VERIFIED.load(Ordering::Acquire) {
+        validate_signature()?;
+        SIGNATURE_VERIFIED.store(true, Ordering::Release);
+    }
+    Ok(file)
 }
 
-fn validate_payload_cached(identity: &DriverIdentity) -> std::io::Result<()> {
-    if cached_identity_matches(&VALIDATED_DRIVER, identity) {
-        return Ok(());
+/// `bin\engine`, `bin` and `WinCommander`: every directory below ProgramData.
+fn payload_parents(driver: &Path) -> Vec<&Path> {
+    driver.ancestors().skip(1).take(3).collect()
+}
+
+fn sha256_of(mut file: &File) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
     }
-    validate_payload()?;
-    cache_identity(&VALIDATED_DRIVER, identity.clone());
-    Ok(())
+    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn run_sc(args: &[&str]) -> std::io::Result<Output> {
@@ -333,49 +345,23 @@ fn fixed_image_path(value: &str) -> bool {
     value.eq_ignore_ascii_case(DRIVER_PATH)
 }
 
-/// Uses a fixed, non-interactive system PowerShell invocation to check the
-/// Authenticode chain, pinned SHA-256, reparse-free parents, and the driver's
-/// own ownership/DACL.  The engine directories can legitimately inherit a
-/// create-child ACE from ProgramData; the pinned file itself must still not be
-/// writable by ordinary users. No command text or path is derived from the
-/// pipe request. ACL failures are intentionally indistinguishable to the
-/// caller, avoiding a filesystem-discovery oracle.
-fn validate_payload() -> std::io::Result<()> {
+/// Fixed, non-interactive system PowerShell Authenticode check of the pinned
+/// payload. Ownership, ACL and hash are checked natively in `pin_payload`. No
+/// command text or path is derived from the pipe request, and failures are
+/// indistinguishable to the caller, avoiding a filesystem-discovery oracle.
+fn validate_signature() -> std::io::Result<()> {
     const SCRIPT: &str = r#"
 $ErrorActionPreference='Stop'
-$driver='C:\ProgramData\WinCommander\bin\engine\EncVolKm.sys'
-$hash='{driver_hash}'
-$trusted=@('S-1-5-18','S-1-5-32-544')
-$write=[System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData -bor [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership
-function Get-Sid([object]$identity) { ([System.Security.Principal.NTAccount]$identity).Translate([System.Security.Principal.SecurityIdentifier]).Value }
-function Test-WcParent([string]$path) {
-  $item=Get-Item -LiteralPath $path -Force
-  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
-}
-function Test-WcDriver([string]$path) {
-  Test-WcParent $path
-  $acl=Get-Acl -LiteralPath $path
-  if ($trusted -notcontains (Get-Sid $acl.Owner)) { throw 'owner' }
-  foreach($ace in $acl.Access) {
-    if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and (($ace.FileSystemRights -band $write) -ne 0) -and ($trusted -notcontains (Get-Sid $ace.IdentityReference))) { throw 'acl' }
-  }
-}
-foreach($path in @('C:\ProgramData\WinCommander','C:\ProgramData\WinCommander\bin','C:\ProgramData\WinCommander\bin\engine')) { Test-WcParent $path }
-Test-WcDriver $driver
-$actual=(Get-FileHash -Algorithm SHA256 -LiteralPath $driver).Hash
-if (-not $actual.Equals($hash,[StringComparison]::OrdinalIgnoreCase)) { throw 'hash' }
-$signature=Get-AuthenticodeSignature -LiteralPath $driver
+$signature=Get-AuthenticodeSignature -LiteralPath 'C:\ProgramData\WinCommander\bin\engine\EncVolKm.sys'
 if ($signature.Status -ne 'Valid') { throw 'signature' }
 "#;
-    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let powershell = PathBuf::from(system_root)
-        .join("System32")
+    let powershell = crate::system_paths::system_directory()
+        .map_err(std::io::Error::other)?
         .join("WindowsPowerShell")
         .join("v1.0")
         .join("powershell.exe");
-    let script = SCRIPT.replace("{driver_hash}", DRIVER_SHA256);
     let result = Command::new(powershell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .output()?;
     if result.status.success() {
         Ok(())
@@ -441,19 +427,28 @@ mod tests {
     }
 
     #[test]
-    fn readiness_cache_requires_the_exact_driver_identity() {
-        let cache = OnceLock::new();
-        let first = DriverIdentity {
-            len: 10,
-            modified: Some(std::time::UNIX_EPOCH),
-        };
-        let changed = DriverIdentity {
-            len: 11,
-            modified: Some(std::time::UNIX_EPOCH),
-        };
-        assert!(!cached_identity_matches(&cache, &first));
-        cache_identity(&cache, first.clone());
-        assert!(cached_identity_matches(&cache, &first));
-        assert!(!cached_identity_matches(&cache, &changed));
+    fn every_directory_below_program_data_is_checked() {
+        let parents = payload_parents(Path::new(DRIVER_PATH));
+        assert_eq!(
+            parents,
+            [
+                Path::new(r"C:\ProgramData\WinCommander\bin\engine"),
+                Path::new(r"C:\ProgramData\WinCommander\bin"),
+                Path::new(r"C:\ProgramData\WinCommander"),
+            ]
+        );
+    }
+
+    #[test]
+    fn payload_hash_is_read_fresh_from_the_pinned_handle() {
+        let path = std::env::temp_dir().join(format!("wc-encvol-{}.sys", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&path, b"abc").unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(
+            sha256_of(&file).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        drop(file);
+        std::fs::remove_file(path).unwrap();
     }
 }
