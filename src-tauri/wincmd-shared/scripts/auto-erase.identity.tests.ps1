@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 function Assert-AutoEraseAdmin {}
 function Invoke-AutoEraseScheduleLock { param($CategoryId,$Operation) & $Operation }
 function Test-AutoEraseCurrentPayload { $true }
-function Initialize-SystemMaintenanceTaskFolder {}
+function Initialize-AutoEraseTaskFolder {}
 function Assert-True($Value, [string]$Message) { if (-not $Value) { throw $Message } }
 $script:tasks = @{}
 $script:mutations = @()
@@ -37,14 +37,14 @@ function Register-ScheduledTask { param($TaskName, $TaskPath, $Xml, [switch]$For
     if ($script:denyCreate) { throw 'simulated register denied' }
     $script:mutations += 'register:' + $TaskName
     Set-Fixture $TaskName $Xml $TaskPath
-    if ($script:corruptReadback -and $TaskName.StartsWith('SM-')) {
+    if ($script:corruptReadback -and $TaskName.StartsWith('WinCommander Cleanup ')) {
         [xml]$changed = $script:tasks[$TaskName].Xml
         $changed.Task.Principals.Principal.UserId = 'S-1-5-18'
         Set-Fixture $TaskName $changed.OuterXml
     }
 }
 function Unregister-ScheduledTask { param($TaskName, $TaskPath, $Confirm, $ErrorAction)
-    if ($script:denyDelete -and $TaskName.StartsWith('WinCommander')) { throw 'simulated delete denied' }
+    if ($script:denyDelete -and $TaskName.StartsWith('WinCommander_')) { throw 'simulated delete denied' }
     $script:mutations += 'delete:' + $TaskName
     $script:tasks.Remove($TaskName)
 }
@@ -64,8 +64,9 @@ function ConvertTo-AutoEraseComparableTaskXml { param([xml]$Document) return $Do
 $legacy = 'WinCommander_AutoErase_clipboard'
 $sid = 'S-1-5-21-10-20-30-1001'
 $newName = Get-AutoEraseTaskName 'clipboard' $sid
-Assert-True ($newName -match '^SM-U-02-[A-F0-9]{8}$') 'Expected coded per-user name'
-Assert-True ((Get-AutoEraseTaskName 'clipboard' 'S-1-5-18') -eq 'SM-S-02') 'Expected distinct SYSTEM name'
+Assert-True ($newName -match '^WinCommander Cleanup 02 clipboard [A-F0-9]{8}$') 'Expected coded per-user name'
+Assert-True ((Get-AutoEraseTaskName 'clipboard' 'S-1-5-18') -eq 'WinCommander Cleanup 02 clipboard') 'Expected distinct SYSTEM name'
+Assert-True ((Get-LegacyAutoEraseTaskName 'clipboard' 'S-1-5-18') -eq 'SM-S-02') 'Expected the 3.6.x SYSTEM name to remain recognizable'
 Assert-True ($newName -ne (Get-AutoEraseTaskName 'clipboard' 'S-1-5-21-10-20-30-1002')) 'Users must have distinct task names'
 New-Fixture $legacy $sid $false
 $before = $script:tasks[$legacy].Xml

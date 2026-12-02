@@ -103,11 +103,13 @@ the backend and private component before execution.
 
 ### Maintenance
 
-- Scheduled cleanup uses compact Task Scheduler names: `SL-SW-<code>` for
-  system tasks and `SL-UW-<code>-<SID>` for per-user tasks. App updates migrate
+- Scheduled cleanup tasks are named `WinCommander Cleanup <nn> <category>` (a
+  trailing owner hash marks per-user tasks) in the `\WinCommander\` Task
+  Scheduler folder. App updates migrate
   recognized legacy tasks while preserving their schedules and disabled state.
 - Turning auto-start off removes the app's logon and elevated-launch tasks;
-  turning it on recreates them as `SM-AS` and `SM-EL` under `\System Maintenance\`.
+  turning it on recreates them as `WinCommander Sign-in Startup` and
+  `WinCommander Administrator Launcher` under `\WinCommander\`.
   Installed sign-in startup uses the account's highest available token;
   standard users remain in their own limited session. Updates preserve OFF.
 - Secret Settings includes **Start silently in tray** beside auto-start. It is

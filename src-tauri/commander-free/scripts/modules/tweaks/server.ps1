@@ -35,7 +35,8 @@ function Assert-IsServerSku {
 
 # --- PERSISTENT RDP ANIMATIONS ---
 
-$script:RdpAnimationTaskName = 'SM-RA'
+$script:RdpAnimationTaskName = 'WinCommander RDP Animation Effects'
+$script:LegacyRdpAnimationTaskName = 'SM-RA'
 $script:RdpAnimationDirectory = Join-Path $env:ProgramData 'WinCommander'
 $script:RdpAnimationScriptPath = Join-Path $script:RdpAnimationDirectory 'Keep-RdpAnimationEffects.ps1'
 
@@ -180,9 +181,10 @@ function Enable-PersistentRdpAnimations {
         $remoteTrigger.Delay = 'PT2S'
         $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-        Initialize-SystemMaintenanceTaskFolder
-        Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:RdpAnimationTaskName -Action $action -Trigger @($logonTrigger, $remoteTrigger) -Principal $principal -Settings $settings -Force | Out-Null
+        Initialize-WinCommanderTaskFolder
+        Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:RdpAnimationTaskName -Description 'WinCommander RDP Animation Effects: re-applies the animation settings you chose for Remote Desktop sessions at sign-in and reconnect.' -Action $action -Trigger @($logonTrigger, $remoteTrigger) -Principal $principal -Settings $settings -Force | Out-Null
 
+        Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:LegacyRdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
         & $script:RdpAnimationScriptPath
         @{ status = 'enabled'; scope = 'server'; taskName = $script:RdpAnimationTaskName }
     }
@@ -193,7 +195,8 @@ function Disable-PersistentRdpAnimations {
     Assert-IsAdmin
     Assert-IsServerSku
     try {
-        Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:RdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:RdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:LegacyRdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $script:RdpAnimationScriptPath -Force -ErrorAction SilentlyContinue
         Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DWM' -Name 'DisallowAnimations' -Force -ErrorAction SilentlyContinue
 
@@ -205,7 +208,8 @@ function Disable-PersistentRdpAnimations {
 }
 
 function Get-PersistentRdpAnimationsStatus {
-    $task = Get-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:RdpAnimationTaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:RdpAnimationTaskName -ErrorAction SilentlyContinue
+    if (-not $task) { $task = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:LegacyRdpAnimationTaskName -ErrorAction SilentlyContinue }
     $policy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DWM' -Name 'DisallowAnimations' -ErrorAction SilentlyContinue
     $visualEffects = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' -Name 'VisualFXSetting' -ErrorAction SilentlyContinue
     $windowMetrics = Get-ItemProperty -Path 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name 'MinAnimate' -ErrorAction SilentlyContinue

@@ -113,7 +113,9 @@ try {
     $fixtureShell = New-Object -ComObject WScript.Shell
     foreach ($account in @('Admin', 'Standard')) {
         $profilePath = Join-Path $fixtureRoot $account
-        $sid = "S-1-5-21-111-222-333-$(if ($account -eq 'Admin') { 1001 } else { 1002 })"
+        # The Admin fixture is the account running setup; only its own payload
+        # folders may be walked and removed.
+        $sid = if ($account -eq 'Admin') { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } else { 'S-1-5-21-111-222-333-1002' }
         $startupRoot = Join-Path $profilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
         $desktop = Join-Path $profilePath 'Desktop'
         foreach ($layout in @('WinCommander', 'Programs\WinCommander')) {
@@ -168,8 +170,11 @@ try {
             $legacyRoot = Join-Path $profilePath "AppData\Local\$layout"
             $linkName = if ($layout -like 'Programs*') { 'WinCommanderPrograms.lnk' } else { 'WinCommander.lnk' }
             if (Test-Path (Join-Path $legacyRoot 'wincommander-free.exe')) { throw 'Old profile executable survived' }
-            foreach ($payload in @('uninstall.exe', 'resources', 'scripts')) {
-                if (Test-Path (Join-Path $legacyRoot $payload)) { throw "Old profile payload survived: $layout $payload" }
+            if (Test-Path (Join-Path $legacyRoot 'uninstall.exe')) { throw "Old profile uninstaller survived: $layout" }
+            foreach ($payload in @('resources', 'scripts')) {
+                $survived = Test-Path (Join-Path $legacyRoot $payload)
+                if ($entry.ProfileImagePath -like '*\Admin' -and $survived) { throw "Setup account payload survived: $layout $payload" }
+                if ($entry.ProfileImagePath -like '*\Standard' -and -not $survived) { throw "Another account's payload folder was walked: $layout $payload" }
             }
             if ((Get-Content (Join-Path $legacyRoot 'settings.dat')) -ne 'user data') { throw 'User settings changed' }
             if (Test-Path (Join-Path $startupRoot $linkName)) { throw 'Old startup shortcut survived' }
@@ -238,11 +243,18 @@ Write-Output 'PASS: both legacy install layouts preserve disabled tasks for ever
 # the authoritative startup reconciliation removed it or respected OFF.
 $maintenance = Read-ScriptAst '../src-tauri/commander-free/nsis/migrate-system-maintenance-tasks.ps1'
 $script:moved = @()
-function Ensure-TaskFolder { }
-function Move-OwnedTask($OldName, $NewName) { $script:moved += $OldName; return 'fixture' }
+# Never touch the real Scheduler from this fixture.
+function Initialize-TaskFolder { throw 'The fixture must not create a task folder.' }
+function Remove-TaskFolderIfEmpty { param($Path, [switch]$RestrictIfKept) return 'fixture' }
+function Remove-OwnedTask { param($Path, $Name, $Owned, $Kind, [switch]$StopIfRunning) return 'fixture' }
+function Move-OwnedTask($OldPath, $OldName, $NewName, $Description, $Kind) { $script:moved += $OldName; return 'fixture' }
 function Get-ScheduledTask { param($TaskPath, $ErrorAction) return @() }
+foreach ($statement in @($maintenance.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -or ($_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Invoke-TaskStep') })) {
+    . ([scriptblock]::Create($statement.Extent.Text))
+}
 $body = $maintenance.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }
 & ([scriptblock]::Create($body.Extent.Text)) | Out-Null
 if ($script:moved -contains 'SL-AS' -or $script:moved -contains 'SL-EL') { throw 'Secondary migration can recreate an obsolete automatic or manual startup task' }
-if ($script:moved -notcontains 'WinCommander Session Guard') { throw 'Unrelated maintenance migration stopped working' }
+if ($script:moved -notcontains 'WinCommander Session Guard' -or $script:moved -notcontains 'SM-SG') { throw 'Unrelated maintenance migration stopped working' }
+if (@($script:moved | Where-Object { $_ -in @('SM-AS', 'SM-EL') -or $_ -like 'SM-S-*' -or $_ -like 'SM-U-*' -or $_ -eq 'SM-BA' }).Count) { throw 'Task migration took over routes owned by another migration' }
 Write-Output 'PASS: maintenance migration cannot resurrect startup'

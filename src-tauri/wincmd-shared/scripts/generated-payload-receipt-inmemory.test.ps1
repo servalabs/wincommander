@@ -11,7 +11,7 @@ $oldLocalAppData = $env:LOCALAPPDATA
 try {
     $env:ProgramData = 'C:\wc-synthetic\program'
     $env:LOCALAPPDATA = 'C:\wc-synthetic\local'
-    $script:SystemMaintenanceTaskPath = '\System Maintenance\'
+    $script:AutoEraseTaskPath = '\WinCommander\'
     function Initialize-AutoEraseStorage { @{ scripts = (Join-Path $env:ProgramData 'WinCommander\auto-erase\scripts') } }
     function Save-WCFixtureText([string]$Path, [string]$Text) { $script:fixtureFiles[[IO.Path]::GetFullPath($Path)] = $Text }
     function Read-WCFixtureText([string]$Path) {
@@ -48,7 +48,7 @@ try {
     $receiptPath = Join-Path (Join-Path $env:LOCALAPPDATA 'WinCommander\auto-erase') "dockerDesktopData.user-test.g$generation.result.json"
     $receipt = @{ attemptedUtc=[DateTimeOffset]::UtcNow.ToString('o'); success=$false; removed=2; deferred=0; failed=0; intervalMinutes=60; coverageIncomplete=$true; payloadGeneration=$generation }
     Save-WCFixtureText $receiptPath ($receipt | ConvertTo-Json -Compress)
-    $task = [pscustomobject]@{ TaskPath='\System Maintenance\'; TaskName='fixture'; Actions=@([pscustomobject]@{ Arguments=$argument }) }
+    $task = [pscustomobject]@{ TaskPath='\WinCommander\'; TaskName='fixture'; Actions=@([pscustomobject]@{ Arguments=$argument }) }
     $identity = @{ categoryId='dockerDesktopData'; ownerSid='S-1-5-21-1'; taskName='fixture' }
     $outcome = Get-AutoEraseRecordedOutcome $task $identity 'S-1-5-21-1' 60
     if (-not $outcome -or $outcome.success -or -not $outcome.coverageIncomplete -or $outcome.removed -ne 2 -or $outcome.failed -ne 0) { throw 'Limited-coverage receipt was not retained accurately.' }

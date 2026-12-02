@@ -201,11 +201,11 @@ task migration cannot recreate a retired launcher.
 
 | Scheduled task | Purpose | Scope |
 | --- | --- | --- |
-| `\System Maintenance\SM-AS` | Sign-in startup using the shared silent preference | One all-user logon trigger; highest available token in the signed-in session |
-| `\System Maintenance\SM-EL` | Installer-owned administrator task retained for compatibility | No automatic trigger; current interactive administrator session |
-| `SL-UW-<identity>-<SID>` | Scheduled personal cleanup | Exact owning Windows account |
-| `SL-SW-<identity>` | Scheduled machine cleanup | SYSTEM |
-| `WinCommanderShellPriorityLogon` | Apply configured desktop-shell priority | Machine logon helper |
+| `\WinCommander\WinCommander Sign-in Startup` | Sign-in startup using the shared silent preference | One all-user logon trigger; highest available token in the signed-in session |
+| `\WinCommander\WinCommander Administrator Launcher` | Installer-owned administrator task retained for compatibility | No automatic trigger; current interactive administrator session |
+| `\WinCommander\WinCommander Cleanup <nn> <category> <owner hash>` | Scheduled personal cleanup | Exact owning Windows account |
+| `\WinCommander\WinCommander Cleanup <nn> <category>` | Scheduled machine cleanup | SYSTEM |
+| `\WinCommander\WinCommander Shell Priority` | Apply configured desktop-shell priority | Machine logon helper |
 
 Task migration checks the executable/action identity before changing or removing
 an existing task. Similar names alone do not prove that a task belongs to this

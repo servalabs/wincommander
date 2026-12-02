@@ -58,6 +58,7 @@
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
       "timestampUrl": "",
+      "allowDowngrades": false,
       "nsis": {
         "installMode": "perMachine",
         "startMenuFolder": "ServaLabs\\WinCommander",

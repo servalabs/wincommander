@@ -83,7 +83,13 @@ describe("Free machine-wide release packaging", () => {
     expect(packageJson.scripts["build:free:release-installer"]).toContain("bun run tools/build-tauri-release.ts");
 
     const hooks = readFileSync("src-tauri/commander-free/nsis/hooks.nsh", "utf8");
-    expect(hooks).toContain("sc.exe create ${WC_SERVICE_NAME}");
+    expect(hooks).toContain('"${WC_SC_EXE}" create ${WC_SERVICE_NAME}');
+    expect(hooks).toContain('!define WC_SC_EXE "$SYSDIR\\sc.exe"');
+    expect(hooks).toContain('DisplayName= "${WC_SERVICE_DISPLAY_NAME}"');
+    expect(hooks).toContain('!define WC_SERVICE_DISPLAY_NAME "WinCommander Service"');
+    expect(hooks).toContain('"${WC_SC_EXE}" description ${WC_SERVICE_NAME} "${WC_SERVICE_DESCRIPTION}"');
+    // Elevated setup never resolves a system tool or PowerShell through PATH.
+    expect(hooks).not.toMatch(/ExecToStack(?: \/TIMEOUT=\d+)? '(?:sc|net|icacls|cmd|powershell)(?:\.exe)? /);
     expect(hooks).toContain("WC_STOP_OWNED_SERVICE_OR_ABORT");
     expect(hooks).toContain("WC_CLOSE_OWNED_DESKTOP_APP_OR_ABORT");
     expect(hooks).toContain("close-installed-app.ps1");
@@ -111,9 +117,11 @@ describe("Free machine-wide release packaging", () => {
     expect(hooks).toContain("WC_REMOVE_AUTOSTART_ROUTES_OR_ABORT");
     expect(hooks).toContain("-RemoveAutostartRoutes -RemoveManualLauncher -RemoveAutostartPreference");
     expect(hooks).toContain("could not configure its required automatic startup route");
-    expect(elevatedLaunchers).toContain("$manualTaskName = 'SM-EL'");
-    expect(elevatedLaunchers).toContain("$autostartTaskName = 'SM-AS'");
-    expect(elevatedLaunchers).toContain("$systemMaintenanceTaskPath = '\\System Maintenance\\'");
+    expect(elevatedLaunchers).toContain("$manualTaskName = 'WinCommander Administrator Launcher'");
+    expect(elevatedLaunchers).toContain("$autostartTaskName = 'WinCommander Sign-in Startup'");
+    expect(elevatedLaunchers).toContain("$taskFolderPath = '\\WinCommander\\'");
+    expect(elevatedLaunchers).not.toContain("-Argument '--elevated-relaunch $(Arg0)'");
+    expect(elevatedLaunchers).not.toContain("Description 'System Maintenance");
     expect(elevatedLaunchers).toContain("$obsoleteElevatedAutostartTaskName = 'WinCommander Elevated Autostart'");
     expect(elevatedLaunchers).toContain("Register-LogonRouterTask");
     expect(elevatedLaunchers).toContain("Remove-OwnedRunValues");
@@ -131,9 +139,9 @@ describe("Free machine-wide release packaging", () => {
     expect(hooks).toContain("SCM's STATE, CHECKPOINT and WAIT_HINT");
     expect(hooks).toContain('!insertmacro WC_STOP_OWNED_SERVICE_OR_ABORT "uninstall" "un"');
     expect(hooks).toContain('!insertmacro WC_DELETE_OWNED_SERVICE_OR_ABORT "uninstall"');
-    expect(hooks).toContain("sc.exe delete ${WC_SERVICE_NAME}");
+    expect(hooks).toContain('"${WC_SC_EXE}" delete ${WC_SERVICE_NAME}');
     expect(hooks).toContain("installer-lifecycle.log");
-    expect(hooks).toContain('nsExec::ExecToStack \'sc.exe query ${WC_SERVICE_NAME}\'');
+    expect(hooks).toContain('nsExec::ExecToStack \'"${WC_SC_EXE}" query ${WC_SERVICE_NAME}\'');
     expect(hooks).not.toContain("cmd.exe /c sc query ${WC_SERVICE_NAME} ^| findstr");
     expect(hooks).toContain("WC_LEGACY_LAUNCH_MIGRATION");
     expect(hooks).toContain("WC_REPAIR_SHARED_MACHINE_DATA_ACL_OR_ABORT");
@@ -163,12 +171,16 @@ describe("Free machine-wide release packaging", () => {
     expect(legacyLaunchMigration).toContain("RunOnce");
     expect(legacyLaunchMigration).toContain("Join-Path $profile.Path 'Desktop'");
     expect(legacyLaunchMigration).toContain("startupShortcutsRemoved");
-    expect(legacyLaunchMigration).toContain("$env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'");
+    expect(legacyLaunchMigration).toContain("[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonStartup)");
+    expect(legacyLaunchMigration).toContain("Test-NoReparsePoint");
+    expect(legacyLaunchMigration).not.toContain("Remove-Item -LiteralPath $payloadPath -Recurse");
+    expect(legacyLaunchMigration).not.toContain("-Filter '*.lnk' -File -Recurse");
     expect(legacyLaunchMigration).not.toContain("Remove-Item -LiteralPath $legacyRoot");
     expect(hooks).not.toContain("WC_PRO_PAYLOAD");
     expect(hooks).not.toContain("WC_PRO_EXE");
-    expect(hooks).toContain('net.exe localgroup "WinCommander Vault Policy Administrators" /add');
-    expect(hooks).toContain('cmd.exe /c net.exe localgroup "WinCommander Vault Policy Administrators" "%USERNAME%" /add');
+    expect(hooks).toContain('"${WC_NET_EXE}" localgroup "WinCommander Vault Policy Administrators" /add');
+    expect(hooks).toContain("wincommander-grant-vault-policy-group.ps1");
+    expect(hooks).not.toContain("%USERNAME%");
     expect(hooks).not.toContain('Abort "WinCommander could not create the Vault Policy Administrators group."');
     expect(hooks).not.toContain('Abort "WinCommander could not grant Vault policy administration to the installing account."');
     expect(hooks).not.toContain("sc.exe delete WinCommanderEncVol");
@@ -241,7 +253,7 @@ describe("Free machine-wide release packaging", () => {
       hooks.indexOf('wc_remove_machine_data_next:'),
     );
     expect(hooks).toContain('license_cache.json');
-    expect(hooks).toContain('icacls.exe "$R5\\WinCommander" /inheritance:r');
+    expect(hooks).toContain('"${WC_ICACLS_EXE}" "$R5\\WinCommander" /inheritance:r');
     // Even if retaining the licence prevents removal of the parent directory,
     // an explicit uninstall clears permission policies but retains cleanup authority.
     const preserveFailure = uninstallHook.slice(
@@ -276,6 +288,6 @@ describe("Free machine-wide release packaging", () => {
     const hooks = readFileSync("src-tauri/commander-free/nsis/hooks.nsh", "utf8");
     expect(hooks).toContain('!define WC_REPAIR_VAULT_DRIVER_ACCESS "${__FILEDIR__}\\..\\..\\..\\tools\\repair-vault-driver-access.ps1"');
     expect(hooks).toContain('IfFileExists "$R5\\WinCommander\\bin\\engine" 0 wc_no_driver_access_repair');
-    expect(hooks.indexOf('"vault-driver-access-repair"')).toBeLessThan(hooks.indexOf('sc.exe start ${WC_SERVICE_NAME}'));
+    expect(hooks.indexOf('"vault-driver-access-repair"')).toBeLessThan(hooks.indexOf('"${WC_SC_EXE}" start ${WC_SERVICE_NAME}'));
   });
 });

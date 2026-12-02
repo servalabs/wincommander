@@ -10,7 +10,7 @@ $mode='${mode}'; $DeferAutostartConflict=$${defer}; $RemoveAutostartRoutes=$${un
 $RemoveManualLauncher=$false; $RemoveAutostartPreference=$false; $PreserveAutostartPreference=$true
 $startupMutationStarted=$false
 $targetPath='C:\Program Files\WinCommander\wincommander-free.exe'
-$manualTaskName='SM-EL'; $autostartTaskName='SM-AS'; $systemMaintenanceTaskPath='\System Maintenance\'
+$manualTaskName='WinCommander Administrator Launcher'; $autostartTaskName='WinCommander Sign-in Startup'; $taskFolderPath='\WinCommander\'
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'src-tauri/commander-free/nsis/configure-elevated-launchers.ps1'),[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw 'Invalid launcher source' }
@@ -32,15 +32,15 @@ function Get-ScheduledTask {
   }
   if ($mode -eq 'query_denied') { throw [UnauthorizedAccessException]::new('denied') }
   if ($mode -eq 'query_unknown') { throw 'Unknown scheduler query failure' }
-  $arguments=if($TaskName -eq 'SM-EL'){'--elevated-relaunch $(Arg0)'}else{'--autostart'}
+  $arguments=if($TaskName -eq 'WinCommander Administrator Launcher'){'--elevated-relaunch'}else{'--autostart'}
   $execute=$targetPath
-  if ($TaskName -eq 'SM-AS' -and $mode -in @('foreign','lookalike','multiple','race')) {
+  if ($TaskName -eq 'WinCommander Sign-in Startup' -and $mode -in @('foreign','lookalike','multiple','race')) {
     if ($mode -ne 'race' -or $script:queries -gt 2) {
       $execute=if($mode -eq 'lookalike'){'D:\UntrustedCheckout\wincommander-free.exe'}else{'C:\Other\other.exe'}
     }
   }
   $actions=@([pscustomobject]@{Execute=$execute;Arguments=$arguments})
-  if($mode -eq 'multiple' -and $TaskName -eq 'SM-AS') { $actions+=$actions[0] }
+  if($mode -eq 'multiple' -and $TaskName -eq 'WinCommander Sign-in Startup') { $actions+=$actions[0] }
   return [pscustomobject]@{Actions=$actions}
 }
 function Get-AutostartEnabled { param($preserve,$paths); if($mode -eq 'off'){ return $false }; Write-Host 'MUTATION:preference'; return $true }
@@ -50,7 +50,7 @@ function Register-ElevatedLauncherTask {
   Write-Host 'MUTATION:manual'
 }
 function Register-LogonRouterTask {
-  Assert-TaskNameCanBeReconciled $autostartTaskName '--autostart' @($targetPath) $systemMaintenanceTaskPath
+  Assert-TaskNameCanBeReconciled $autostartTaskName '--autostart' @($targetPath) $taskFolderPath
   Write-Host 'MUTATION:router'
 }
 function Remove-OtherAutostartTasks { param($owned); Write-Host 'MUTATION:legacy'; return 0 }

@@ -44,27 +44,31 @@ What it does not do:
   we cannot say the service never makes an outbound request.
 
 **Scheduled tasks.** WinCommander creates Windows scheduled tasks for the jobs
-below. They all sit in the Task Scheduler folder `\System Maintenance\`, and
-their names are short codes that begin with `SM-`. The folder name and the task
-descriptions ("System Maintenance ...") do not say WinCommander, so use the
-codes in this table to recognize them. A task's action shows the program it
-runs.
+below. Their names start with `WinCommander` and they sit in the Task
+Scheduler folder `\WinCommander\` (the one-time Remote Desktop dismount task
+is created at the top level). Task descriptions say what the task does. A
+task's action shows the program it runs. The installer migrates tasks that
+older versions created under other names (including the `\System Maintenance\`
+folder and its short `SM-` names) and removes the old entries.
 
 | Task | Runs as | When it exists |
 | :-- | :-- | :-- |
-| `SM-AS` starts the app when you sign in | Members of the Users group | By default on a fresh install. Turn it off in Settings and every startup entry is removed. |
-| `SM-EL` elevated launcher for the app | Members of the Administrators group, highest privileges | Part of the startup entries above, on installs where the launcher is eligible. |
-| `SM-SG` unattended session guard (every minute, and on Remote Desktop logoff or disconnect) | SYSTEM | Only if you turn on "dismount local vaults when nobody is attending". |
-| `SM-S-...` and `SM-U-...` scheduled erase of one cleanup category | SYSTEM, or the user who set it up | Only after you set up an erase schedule in System Cleanup. The description reads "System Maintenance scheduled cleanup". |
-| `SM-UC` Windows AI control update cleanup (at sign-in and daily at 03:00) | SYSTEM | Only after you apply the Windows AI control tweak. |
-| `SM-SP` shell priority helper (at sign-in) | SYSTEM | Only after you turn on that Tweaks setting. |
-| `SM-RA` Remote Desktop animation helper (at sign-in and on session change) | Members of the Users group | Only after you turn on that setting on a Windows Server. |
-| `SM-TR-<drive>` one-time SSD retrim, at the next half hour | SYSTEM | Created by the deferred form of the free-space retrim step; it deletes itself after it runs. |
-| `SM-BS` one-time task that reads protected Bluetooth registry keys | SYSTEM | Created while the Bluetooth device list is built; removed straight after. |
-| `SM-RD-...` one-time task on the remote computer you are connected to over Remote Desktop, to close its VeraCrypt volumes | SYSTEM, on that remote computer | Only during Lockdown or the contingency sequence, and only when you are in a Remote Desktop session to another computer. It is deleted after it runs. |
+| `WinCommander Sign-in Startup` starts the app when you sign in | Members of the Users group | By default on a fresh install. Turn it off in Settings and every startup entry is removed. |
+| `WinCommander Administrator Launcher` elevated launcher for the app | Members of the Administrators group, highest privileges | Part of the startup entries above, on installs where the launcher is eligible. |
+| `WinCommander Session Guard` unattended session guard (every minute, and on Remote Desktop logoff or disconnect) | SYSTEM | Only if you turn on "dismount local vaults when nobody is attending". |
+| `WinCommander Cleanup <nn> <category> [<hash>]` scheduled erase of one cleanup category | SYSTEM, or the user who set it up (the trailing hash identifies that user) | Only after you set up an erase schedule in System Cleanup. The description reads "WinCommander scheduled cleanup". |
+| `WinCommander AI Update Cleanup` Windows AI control update cleanup (at sign-in and daily at 03:00) | SYSTEM | Only after you apply the Windows AI control tweak. |
+| `WinCommander Shell Priority` shell priority helper (at sign-in) | SYSTEM | Only after you turn on that Tweaks setting. |
+| `WinCommander RDP Animation Effects` Remote Desktop animation helper (at sign-in and on session change) | Members of the Users group | Only after you turn on that setting on a Windows Server. |
+| `WinCommander SSD Trim <drive>` one-time SSD retrim, at the next half hour | SYSTEM | Created by the deferred form of the free-space retrim step; it deletes itself after it runs. |
+| `WinCommander Bluetooth Scan` one-time task that reads protected Bluetooth registry keys | SYSTEM | Created while the Bluetooth device list is built; removed straight after. |
+| `WinCommander RDP Idle Dismount <guid>` one-time task on the remote computer you are connected to over Remote Desktop, to close its VeraCrypt volumes | SYSTEM, on that remote computer | Only during Lockdown or the contingency sequence, and only when you are in a Remote Desktop session to another computer. It is deleted after it runs. |
 
-The uninstaller removes the startup tasks. We have not checked that it removes
-every task above if the matching feature is still switched on.
+The uninstaller removes the startup tasks and, through the same migration
+script, the other WinCommander tasks in the table, then deletes the
+`\WinCommander\` folder if it is empty. Installer tests cover that path
+(`tools/installer-task-folder.test.ts`). We have not tested it on every
+Windows edition.
 
 **Things WinCommander does not do at setup.** It does not add an antivirus
 exclusion. If you install Pro from inside Free, the installer offers an

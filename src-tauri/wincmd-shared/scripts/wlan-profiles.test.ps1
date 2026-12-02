@@ -142,7 +142,7 @@ $result = Invoke-WCWlanClear
 Check ($result.ok -and $result.removed -eq 0 -and $result.failed -eq 0) 'Clearing Wi-Fi on a PC without Wi-Fi was reported as a failure.'
 
 function Assert-AutoEraseAdmin {}
-function Initialize-SystemMaintenanceTaskFolder {}
+function Initialize-AutoEraseTaskFolder {}
 function Get-ScheduledTask {
     [CmdletBinding()] param($TaskPath,$TaskName)
     if ($TaskName) { return [pscustomobject]@{ State='Disabled'; TaskName=$TaskName; TaskPath=$TaskPath } }
