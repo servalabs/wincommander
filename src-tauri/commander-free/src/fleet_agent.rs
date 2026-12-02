@@ -1559,7 +1559,6 @@ fn remote_command_settings_patch(update: &RemoteCommandStateUpdate) -> Option<Va
         "monitoring.driver_watch.start" => ("security.drivers.watchEnabled", Value::Bool(true)),
         "monitoring.driver_watch.stop" => ("security.drivers.watchEnabled", Value::Bool(false)),
         "defender.enable" => ("tweaks.security.defenderDisabled", Value::Bool(false)),
-        "defender.disable" => ("tweaks.security.defenderDisabled", Value::Bool(true)),
         "usb.writeprotect.enable" => ("tweaks.security.usbWriteProtect", Value::Bool(true)),
         "usb.writeprotect.disable" => ("tweaks.security.usbWriteProtect", Value::Bool(false)),
         "usb.storage.lockdown.enable" => ("tweaks.security.usbStorageLockdown", Value::Bool(true)),
@@ -7568,6 +7567,12 @@ mod tests {
             defender["current"]["tweaks"]["security"]["defenderDisabled"],
             false
         );
+        // Fleet cannot switch Defender off, so there is nothing to mirror.
+        assert!(super::remote_command_settings_patch(&remote_update(
+            "defender.disable",
+            json!({})
+        ))
+        .is_none());
     }
 
     #[test]
