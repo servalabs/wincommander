@@ -376,7 +376,7 @@ export default function ToggleSection({
               }
               managedByOrg={orgLocked}
               riskLevel={
-                toggle.irreversible || toggle.reducesSecurity || toggle.defenderFlagged
+                toggle.irreversible || toggle.reducesSecurity || toggle.proOnly
                   ? "high"
                   : "low"
               }
@@ -389,7 +389,7 @@ export default function ToggleSection({
                 needsAdmin: toggle.needsAdmin,
                 irreversible: toggle.irreversible,
                 reducesSecurity: toggle.reducesSecurity,
-                defenderFlagged: toggle.defenderFlagged,
+                proOnly: toggle.proOnly,
               }}
             />
             {needsElevation && <p role="alert" className="mt-1 text-xs text-[var(--warn)]">{MACHINE_SCOPE_ELEVATION_MESSAGE}</p>}

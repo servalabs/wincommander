@@ -871,7 +871,7 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                             </p>
                             <p className="text-[10px] text-[var(--color-text-muted)] flex items-center gap-1.5">
                                 <Icon icon="lock" size={10} style={{ color: 'var(--color-success)' }} />
-                                100% on-device - no camera frames or data sent to the cloud.
+                                Detection runs on this device. Video and screenshots leave it only if you turn on &quot;Send incident captures to Fleet&quot;.
                             </p>
                         </div>
                         {localFleetControl.settingsLocked && (

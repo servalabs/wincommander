@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// commander-free/src/lockdown_steps.rs
+// src-tauri/commander-free/src/lockdown_steps.rs
 // ═══════════════════════════════════════════════════════════════════════
 // Lockdown step registry — UI metadata only (P2: command strings moved to Pro)
 // ═══════════════════════════════════════════════════════════════════════

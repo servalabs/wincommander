@@ -118,17 +118,11 @@ function extractBackendNames(source: string): Set<string> {
   for (const match of executableSurface.matchAll(/"([A-Z][A-Za-z0-9_]*(?:-[A-Za-z0-9_$]+)+)"/g)) {
     names.add(match[1]);
   }
-  // Sensitive paid command names are intentionally split with `~` in Rust.
-  // The catalog reconstructs them logically, while canonical() JSON-escapes
-  // every command separator so no full Verb-Noun name lands contiguously in
-  // the shipped Free executable.
-  for (const match of source.matchAll(/parts:\s*&\[((?:\s*"[^"]+"\s*,?)+)\]/g)) {
-    const parts = [...match[1].matchAll(/"([^"]+)"/g)].map((part) => part[1].replaceAll("~", ""));
-    if (parts.length) names.add(parts.join(""));
-  }
-  for (const match of executableSurface.matchAll(/matches_parts\(command,\s*&\[((?:\s*"[^"]+"\s*,?)+)\]\)/g)) {
-    const parts = [...match[1].matchAll(/"([^"]+)"/g)].map((part) => part[1].replaceAll("~", ""));
-    if (parts.length) names.add(parts.join(""));
+  const sensitiveStart = source.indexOf("const SENSITIVE_COMMANDS: &[SensitiveCommand]");
+  if (sensitiveStart < 0) throw new Error("SENSITIVE_COMMANDS table not found in backend.rs");
+  const sensitiveTable = source.slice(sensitiveStart, source.indexOf("\n];", sensitiveStart));
+  for (const match of sensitiveTable.matchAll(/\bname:\s*"([^"]+)"/g)) {
+    names.add(match[1]);
   }
   return names;
 }
@@ -184,6 +178,9 @@ async function buildCatalog(): Promise<CommandCatalog> {
       backendNames.add(match[1]);
       addReference(backendRefs, match[1], file.path);
     }
+    // Lockdown step `command` fields are labels for steps Pro runs by step ID
+    // (run_destruct_step); the frontend never sends them to the dispatcher.
+    if (normalizePath(file.path) === "src/types/lockdownSteps.ts") continue;
     for (const match of file.source.matchAll(/\b(?:enableCmd|disableCmd|statusCmd|command):\s*["']([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_$]+)+)["']/g)) {
       backendNames.add(match[1]);
       addReference(backendRefs, match[1], file.path);
@@ -218,7 +215,7 @@ async function buildCatalog(): Promise<CommandCatalog> {
 }
 
 function canonical(catalog: CommandCatalog): string {
-  return `${JSON.stringify(catalog, null, 2).replaceAll("-", "\\u002d")}\n`;
+  return `${JSON.stringify(catalog, null, 2)}\n`;
 }
 
 const wanted = canonical(await buildCatalog());

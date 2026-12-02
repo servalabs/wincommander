@@ -41,9 +41,6 @@
 // same variables and returns human-readable output.  We look for the entry
 // whose description contains "USB" or whose device type is "removable disk".
 //
-// bcdedit is a SYSTEM32 binary; it does NOT appear in the AV-flagged strings
-// list and is unambiguous in intent.
-//
 // ────────────────────────────────────────────────────────────────────────────
 // TAURI COMMAND EXPOSURE
 // ────────────────────────────────────────────────────────────────────────────
@@ -55,9 +52,6 @@
 //
 // All four require a paid entitlement and needsAdmin (UEFI variable write
 // needs SE_SYSTEM_ENVIRONMENT_NAME which requires Administrator).
-//
-// BootNext-related command strings are tilde-split in SENSITIVE_COMMANDS
-// (see backend.rs) so they never appear contiguously in the Free binary.
 
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;

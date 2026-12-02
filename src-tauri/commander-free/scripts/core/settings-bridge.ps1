@@ -342,10 +342,9 @@ function Get-WCSystemProbe {
             onedriveRemoved = $false
         }
         productivity = @{
-            trackerEnabled                   = $false
-            productivityEngineStealthEnabled = $false
-            excludeAfk                       = $false
-            defaultRange                     = $null
+            trackerEnabled = $false
+            excludeAfk     = $false
+            defaultRange   = $null
         }
     }
 

@@ -87,8 +87,8 @@ const AI_RULES: &str = include_str!("../../resources/maintenance-rules/win32/ai-
 const GAMING_RULES: &str = include_str!("../../resources/maintenance-rules/win32/gaming.json");
 const GPU_RULES: &str = include_str!("../../resources/maintenance-rules/win32/gpu-cache.json");
 
-// Security and audit histories are excluded because the AV-clean invariant
-// forbids security-reducing execution logic. This allowlist is limited to
+// Security and audit histories are excluded because Free does not ship
+// security-reducing operations. This allowlist is limited to
 // regenerable cache and temporary data.
 const SAFE_SYSTEM_TARGETS: &[&str] = &[
     "User Temp Files",

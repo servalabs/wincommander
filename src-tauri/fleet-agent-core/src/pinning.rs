@@ -5,9 +5,7 @@
 //! # Why SPKI-hash, not a leaf-cert PEM
 //!
 //! A PEM-embedded leaf certificate carries the issuer/CN/SAN strings of the
-//! real fleet server in plaintext inside the binary — those read as hostname
-//! literals and can trip an AV-hygiene "no URL/hostname in the Free binary"
-//! strings scan. A SHA-256 hash of the DER-encoded SubjectPublicKeyInfo is 32
+//! real fleet server in plaintext inside the binary. A SHA-256 hash of the DER-encoded SubjectPublicKeyInfo is 32
 //! opaque bytes (rendered here as a hex string for config transport) with no
 //! recoverable hostname, issuer, or CN — it cannot trip that kind of scan.
 //! (In this workspace only the `types`-only `fleet-agent-core` slice, which

@@ -20,7 +20,7 @@ const TRACE_CLEANUP_COMMANDS = {
 } as const;
 
 test("lockdown progress labels match their native event labels", () => {
-  const native = readFileSync("src-tauri/commander-free/src/action_steps.rs", "utf8").replace(/\r\n/g, "\n");
+  const native = readFileSync("src-tauri/commander-free/src/lockdown_steps.rs", "utf8").replace(/\r\n/g, "\n");
   for (const step of DESTRUCT_STEPS) {
     if (step.id === "remove_schedules") continue; // This step is driven by the frontend.
     const escapedId = step.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

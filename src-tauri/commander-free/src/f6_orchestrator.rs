@@ -19,14 +19,14 @@
 // 3. NOT AN IPC COMMAND (SAFETY rule 3):
 //    `execute_reboot_to_usb_wipe` has NO `#[tauri::command]` attribute.
 //    The frontend CANNOT invoke it directly.  Entry is only through the
-//    `reboot_usb` distress mode handler in `shortcut_actions.rs`.
+//    `reboot_usb` distress mode handler in `lockdown_phrases.rs`.
 //
 // 4. FULL GATE (SAFETY rule 4):
 //    The function gates on ALL of:
 //      a. `self_destruct.enabled == Some(true)`
 //      b. `reboot_to_usb_enabled == Some(true)` (`reboot_to_usb_armed`)
 //      c. Firing trigger is the configured `reboot_usb` distress mode
-//         (checked at call site in shortcut_actions.rs — the caller
+//         (checked at call site in lockdown_phrases.rs — the caller
 //         only reaches this fn when that mode fires)
 //      d. Investigator mode is NOT active
 //      e. Decoy mode is NOT active
@@ -161,7 +161,7 @@ pub enum F6Outcome {
 ///
 /// This is an **internal function**, not a `#[tauri::command]`.  The frontend
 /// cannot invoke it directly.  Entry is through the `reboot_usb` distress mode
-/// handler in `shortcut_actions.rs`, which is itself not a freely-callable IPC.
+/// handler in `lockdown_phrases.rs`, which is itself not a freely-callable IPC.
 ///
 /// # Gate
 ///
@@ -313,7 +313,7 @@ pub(crate) fn execute_reboot_to_usb_wipe(
 /// # Note on async
 ///
 /// The Pro sidecar dispatch is async, but the orchestrator runs synchronously
-/// (the caller is already in a spawned task context in `shortcut_actions.rs`).
+/// (the caller is already in a spawned task context in `lockdown_phrases.rs`).
 /// We use `tokio::runtime::Handle::current().block_on(...)` to bridge async
 /// dispatch into the sync `Fn()` API.  This is acceptable here because the
 /// orchestrator is called from a `tauri::async_runtime::spawn` task where a
@@ -516,9 +516,6 @@ pub fn build_production_deps() -> Result<F6Deps, String> {
             // Issue a forceful system restart.  The -Force flag bypasses any
             // "unsaved work" prompts; this fires on a distress signal so there
             // is no interactive user to save work.
-            // KT: No AV-flagging string here — "Restart-Computer" is not in
-            // the forbidden list (it's a standard management command, not an
-            // anti-forensic keyword).
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;

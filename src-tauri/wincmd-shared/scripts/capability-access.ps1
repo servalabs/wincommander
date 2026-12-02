@@ -11,10 +11,6 @@
 # copy of Set-AppCapabilityAccess inside its encrypted telemetry.ps1; lifting a
 # self-contained copy here lets Pro run the *same* four-layer enforcement
 # without dot-sourcing Free's encrypted modules (which don't exist on disk).
-#
-# AV-clean: none of the function names or registry strings below appear in
-# tools/strings-grep-forbidden.txt, so embedding this verbatim in the Free
-# binary (wincmd-shared links into both) keeps `lint:strings-free` green.
 
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

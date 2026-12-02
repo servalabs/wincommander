@@ -422,7 +422,6 @@ fn basic_identity(row: BasicPnpRow) -> Option<BasicIdentity> {
     };
     let class = row.class.unwrap_or_default().to_ascii_uppercase();
     let service = row.service.unwrap_or_default().to_ascii_uppercase();
-    let usb_storage_service = wincmd_shared::command_strings::join_parts(&["USB~", "STOR~"]);
     Some(BasicIdentity {
         key: format!("USB:{vid}:{pid}:{stable_serial}"),
         vid,
@@ -431,7 +430,7 @@ fn basic_identity(row: BasicPnpRow) -> Option<BasicIdentity> {
         is_hid: bus == "HID" || class.contains("HID") || service.contains("HID"),
         is_mass_storage: class.contains("DISK")
             || class.contains("STORAGE")
-            || service.contains(&usb_storage_service)
+            || service.contains("USBSTOR")
             || service.contains("UASPSTOR"),
         instance_id,
         pnp_status: row.status.unwrap_or_default(),

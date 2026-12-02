@@ -494,7 +494,7 @@ pub struct AppPreferences {
     /// Optional so existing settings.json files load cleanly with no
     /// switch configured. See `dead_mans_switch.rs` for semantics.
     #[serde(default)]
-    pub dead_mans_switch: Option<crate::inactivity_timer::DeadMansSwitchConfig>,
+    pub dead_mans_switch: Option<crate::dead_mans_switch::DeadMansSwitchConfig>,
     /// Sidebar keyword that reveals sidebar-lock panels (default: "unlock").
     #[serde(default)]
     pub unlock_keyword: Option<String>,
@@ -717,10 +717,8 @@ impl Default for FileSearchSettings {
 /// spawn time to seed the IPC args for the runtime-configurable agent.
 /// Mirrors FleetSettings in src/types/settings.ts (camelCase via serde rename).
 ///
-/// AV hygiene: this struct lives in the Free binary. It MUST NOT contain
-/// fleet server URLs or anything that looks like C2 traffic — the actual HTTP
-/// is done entirely in Pro (fleet_push.rs). Free only stores the URL in
-/// settings and passes it to Pro via IPC args.
+/// The Fleet network client is in Pro (fleet_push.rs). Free only stores the
+/// server URL the user entered and passes it to Pro via IPC args.
 /// The last signed device-scoped Privacy Shield instruction that Pro verified
 /// during check-in. This is intentionally state, not a connection setting:
 /// Free needs it to drive the local camera supervisor and send the correlated
@@ -2413,7 +2411,6 @@ pub struct AppInventorySummary {
 #[serde(rename_all = "camelCase")]
 pub struct ProductivitySettings {
     pub tracker_enabled: Option<bool>,
-    pub productivity_engine_stealth_enabled: Option<bool>,
     pub exclude_afk: Option<bool>,
     pub default_range: Option<String>,
 }
@@ -4408,9 +4405,8 @@ pub fn get_convergence_command(path: &str, desired: bool) -> Option<&'static str
         ("privacy.privacyProtectionEnabled", false) => Some("Disable-PrivacyProtection"),
 
         // ── Tweaks: Security ─────────────────────────────────────────
-        // KT: Free may report this drift, but does not materialize the
-        // Pro-only command ID here; the interactive toggle path dispatches
-        // it via the backend's fragmented command table.
+        // Free reports this drift but never turns Defender off on its own;
+        // only the interactive toggle can request it (forwarded to Pro).
         ("tweaks.security.defenderDisabled", true) => None,
         ("tweaks.security.defenderDisabled", false) => Some("Enable-WindowsDefender"),
         ("tweaks.security.windowsUpdateDisabled", true) => Some("Disable-WindowsUpdate"),
@@ -5207,6 +5203,26 @@ mod tests {
         )
         .unwrap();
         assert!(!fresh.app.auto_fix_all);
+    }
+
+    #[test]
+    fn old_settings_with_the_removed_productivity_stealth_flag_still_load() {
+        let mut stored = serde_json::to_value(create_default_settings()).unwrap();
+        for side in ["ideal", "current"] {
+            stored[side]["productivity"]["productivityEngineStealthEnabled"] =
+                serde_json::Value::Bool(true);
+        }
+
+        // The stored JSON still splits into partitions, and the removed key is
+        // ignored (then dropped) when it is read back as AppSettings.
+        split_settings_value(stored.clone()).unwrap();
+        let loaded = parse_and_migrate_json_val(stored).unwrap();
+        let reserialized = serde_json::to_value(loaded).unwrap();
+        for side in ["ideal", "current"] {
+            assert!(reserialized
+                .pointer(&format!("/{side}/productivity/productivityEngineStealthEnabled"))
+                .is_none());
+        }
     }
 
     #[test]

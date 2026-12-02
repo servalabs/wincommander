@@ -28,12 +28,13 @@ and [OPEN_CORE.md](OPEN_CORE.md).
   that overrides project-local rules where it is stricter. Read it
   before making structural changes.
 - Every new toggle or backend command must declare `tier`, `needsAdmin`,
-  `irreversible`, `reducesSecurity`, `defenderFlagged`. The tier-invariant
+  `irreversible`, `reducesSecurity`, `proOnly`. The tier-invariant
   linter (`bun run lint:tiers`) blocks PRs that violate the matrix.
-- Defender-flagged *execution logic* MUST live in the private Pro repository only —
-  the Free binary ships no security-reducing operations. The strings-clean
-  goal is checked by `bun run lint:strings-free` (run it locally; the CI
-  `strings-grep-free` job runs the same scan as a **blocking** gate).
+- Destructive or security-reducing *execution logic* lives in the private Pro
+  repository only — the Free binary ships no such operations. The product
+  boundary is checked by `bun run lint:strings-free` against
+  `tools/pro-only-operations.txt` (run it locally; the CI `strings-grep-free`
+  job runs the same scan as a **blocking** gate).
 - Re-run `bun run encrypt-backend` after any edit to
   `src-tauri/commander-free/scripts/**/*.ps1` so the `.enc` siblings
   rotate with the per-build salt.
@@ -121,8 +122,9 @@ cd src-tauri && cargo test --workspace
 ```
 
 CI runs these checks. `bun run lint:strings-free` is the local form of the
-AV-clean gate; CI enforces it as a hard requirement via the `strings-grep-free`
-job (`-HardGate`), which fails the merge on any forbidden token.
+Free/Pro boundary check; CI enforces it as a hard requirement via the
+`strings-grep-free` job (`-HardGate`), which fails the merge if a Pro-only
+operation from `tools/pro-only-operations.txt` is found in the Free binary.
 
 For UI changes, smoke-test the actual feature in a Tauri dev window -
 type-check + invariants verify code shape, not user-visible behaviour.

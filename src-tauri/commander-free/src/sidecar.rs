@@ -134,16 +134,16 @@ const BROWSER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 fn is_vault_mount_mutation(feature_id: &str) -> bool {
     [
-        &["Mount-~", "Encryption~", "Volume~"][..],
-        &["Mount-~", "Encrypted~", "Volume~"][..],
-        &["Dismount-~", "Encryption~", "Volume~"][..],
-        &["Dismount-~", "Encrypted~", "Volume~"][..],
-        &["Dismount-~", "AllEncryption~", "Volumes~"][..],
-        &["Dismount-~", "AllEncrypted~", "Volumes~"][..],
-        &["Set-~", "EncryptionVolume~", "Password~"][..],
+        "Mount-EncryptionVolume",
+        "Mount-EncryptedVolume",
+        "Dismount-EncryptionVolume",
+        "Dismount-EncryptedVolume",
+        "Dismount-AllEncryptionVolumes",
+        "Dismount-AllEncryptedVolumes",
+        "Set-EncryptionVolumePassword",
     ]
     .iter()
-    .any(|parts| crate::command_strings::matches_parts(feature_id, parts))
+    .any(|name| *name == feature_id)
 }
 
 fn request_timeout_for(feature_id: &str, args: &serde_json::Value) -> Option<Duration> {
@@ -151,7 +151,7 @@ fn request_timeout_for(feature_id: &str, args: &serde_json::Value) -> Option<Dur
 
     // The password probe sweeps both headers, as long as a wrong password in a change; replaying it is harmless.
     if is_vault_mount_mutation(feature_id)
-        || crate::command_strings::matches_parts(feature_id, &["Test-~", "EncryptionVolume~", "Password~"])
+        || feature_id == "Test-EncryptionVolumePassword"
     {
         return Some(VAULT_MUTATION_TIMEOUT);
     }

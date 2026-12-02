@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// src-tauri/commander-free/src/network_defense.rs
+// src-tauri/commander-free/src/network_guard.rs
 //
 // ═══════════════════════════════════════════════════════════════════════
 // NETWORK DEFENSE — Free-side dispatch wrappers (A-4 module 5)

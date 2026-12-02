@@ -1,6 +1,6 @@
 # cargo-deny configuration — WI-4 of the SSOT Foundation spec.
 #
-# Purpose: prove the AV-clean Free binary (and the shared crate it links) never
+# Purpose: prove the Free binary (and the shared crate it links) never
 # pull in a copyleft or commercial-licensed *dependency*. Run by the `license-gate`
 # CI job: `cargo deny --manifest-path commander-free/Cargo.toml check licenses`.
 #
