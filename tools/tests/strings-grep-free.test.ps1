@@ -25,6 +25,7 @@ try {
         'wevtutil cl Security',
         'wevtutil.exe CL System',
         'wevtutil clear-log Application',
+        '[System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog($name)',
         'fsutil usn deletejournal /d C:',
         'cipher /w:C:\',
         'Set-MpPreference -DisableRealtimeMonitoring $true',

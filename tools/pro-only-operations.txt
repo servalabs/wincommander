@@ -23,6 +23,7 @@ wmic shadowcopy delete
 Clear-EventLog
 wevtutil cl
 wevtutil clear-log
+GlobalSession.ClearLog
 fsutil usn deletejournal
 
 # Free-space overwrite

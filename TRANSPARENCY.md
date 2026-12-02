@@ -311,18 +311,21 @@ cannot be guaranteed.
   (for example shadow-copy deletion, free-space overwrite, turning off
   Defender), the encrypted-volume engine, monitoring collectors, and the Fleet
   network client. Free starts it on demand and talks to it over a local pipe.
-- One exception to know about: the scheduled-erase script
-  (`src-tauri/wincmd-shared/scripts/auto-erase.ps1`) is shared. Free and Pro
-  both carry it. It can clear event logs, delete shadow copies and reset NTFS
-  change journals on a schedule you set up. Setting up such a schedule is a
-  paid feature, but the script's source is part of this repository.
+- The scheduled-erase script (`src-tauri/wincmd-shared/scripts/auto-erase.ps1`)
+  is shared. Free and Pro both carry it. It does not contain event log
+  clearing, shadow copy deletion or NTFS change journal reset: those three
+  scheduled erases were removed from this repository. If an older schedule
+  names one of them, the script skips it with a log line instead of failing,
+  and the update disables a task an earlier version created for it. Setting up
+  the other erase schedules is a paid feature, but the script's source is part
+  of this repository.
 - Free names some Pro commands in plain text so it can show the feature and
   pass the request on. A name in Free does not mean the code is in Free.
 - `tools/pro-only-operations.txt` lists the Windows commands that only Pro
   operations run. CI fails if one is found in the Free release binary. It is a
   text match on command lines. It does not see operations done through other
-  Windows interfaces, such as the shared scheduled-erase script above, and the
-  PowerShell modules are encrypted in release builds.
+  Windows interfaces, and the PowerShell modules are encrypted in release
+  builds.
 - The PowerShell modules ship encrypted in release builds, but the plaintext
   source is in this repository. The key ships in the same binary, so the
   encryption is not a secret. [ARCHITECTURE.md](ARCHITECTURE.md) explains what

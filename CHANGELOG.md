@@ -10,6 +10,13 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Scheduled erase no longer includes event log clearing, shadow copy deletion
+  or NTFS change journal reset (category ids `eventLogs`, `shadowCopies`,
+  `ntfsJournals`). A saved schedule that names one is skipped with a log line
+  and an existing task is disabled; nothing fails.
+- Scheduled tasks now live in the `\WinCommander\` Task Scheduler folder with
+  names that start with `WinCommander` (for example `WinCommander Sign-in
+  Startup`). Setup migrates the old `SM-*` tasks and removes the old entries.
 - Free no longer includes the tweaks that turned off Windows security audit
   logging (`Disable-AuditLogging`) or PowerShell script-block and module
   logging (`Disable-ScriptBlockLogging`). The restore commands

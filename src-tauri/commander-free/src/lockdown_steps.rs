@@ -54,7 +54,7 @@ pub enum DestructGroup {
     PrivacyTraces,
     /// Deep trace analysis clearers (Amcache, NTUSER, Recall, etc.). All paid.
     DeepDfir,
-    /// Irreversible deep erasers (cipher /w, SSD TRIM, virtual memory).
+    /// Irreversible deep erasers (free-space overwrite, SSD TRIM, virtual memory).
     /// Slow and irreversible; default off.
     PrivacyClean,
     /// App removal (uninstaller + APPDATA erase + registry cleanup).

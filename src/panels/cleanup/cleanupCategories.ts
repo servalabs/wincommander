@@ -119,7 +119,7 @@ export interface CleanupCategory {
   /**
    * Run the scheduled task as NT AUTHORITY\SYSTEM (vs the current user
    * via S4U). Required when the clearer touches TrustedInstaller-ACL'd
-   * paths or needs the SYSTEM-only ClearLog right. See
+   * paths or needs another SYSTEM-only right. See
    * commander-anticleanup-protected-keys memory for the list of paths
    * that demand SYSTEM context.
    */
@@ -1611,7 +1611,11 @@ const SCHEDULE_UNAVAILABLE_REASONS: Record<string, string> = {
   inactiveUserProtectionMetadata: "Removing another user's encryption protection requires an interactive manual decision.",
   cellularHistory: 'Mobile-profile scheduling needs a verified reader for this Windows language.',
   gitActivity: 'Git credentials and repository history require an interactive manual clear.',
-  ntfsJournals: 'Scheduling requires the native fixed-volume journal reset and verification of the new journal identity.',
+  // Scheduled clearing of these three is not part of WinCommander Free; the
+  // shared scheduler skips them (see $script:AutoEraseRetiredCategories).
+  eventLogs: 'Scheduled clearing of event logs is not part of WinCommander Free.',
+  ntfsJournals: 'Scheduled clearing of drive change journals is not part of WinCommander Free.',
+  shadowCopies: 'Scheduled clearing of recovery snapshots is not part of WinCommander Free.',
 };
 
 export const SUPPORTED_AUTOERASE_IDS = new Set<string>([
@@ -1629,7 +1633,6 @@ export function getCleanupScheduleUnavailableReason(category: CleanupCategory): 
 }
 
 // SYSTEM_CONTEXT_IDS lists clearers that must run as NT AUTHORITY\SYSTEM:
-//   - eventLogs: Security log ClearLog right is SYSTEM-only
 //   - searchIndex: Windows.db files are TrustedInstaller-protected
 //   - amcache: Amcache.hve is locked by the kernel; SYSTEM unlocks it
 //   - recallDb: Recall snapshot DBs live in protected app-package dirs
@@ -1645,8 +1648,8 @@ export function getCleanupScheduleUnavailableReason(category: CleanupCategory): 
 // aren't in SUPPORTED_AUTOERASE_IDS yet because their inline erase scripts
 // are non-trivial — but if they are added later, flag them here.
 const SYSTEM_CONTEXT_IDS = new Set<string>([
-  'wlanProfiles', 'firewallLog', 'eventLogs', 'searchIndex', 'amcache', 'branchCache',
-  'connectivityHistory', 'shadowCopies', 'srumData', 'neighborCache', 'netbiosCache', 'bitsQueue',
+  'wlanProfiles', 'firewallLog', 'searchIndex', 'amcache', 'branchCache',
+  'connectivityHistory', 'srumData', 'neighborCache', 'netbiosCache', 'bitsQueue',
   'eventTranscript', 'servicingLogs', 'deviceInstallLogs', 'usageTraceLogs',
   'appLaunchHistory', 'p2pUpdateCache', 'reliabilityHistory', 'defenderHistory',
   'fontCache', 'geolocationCache',

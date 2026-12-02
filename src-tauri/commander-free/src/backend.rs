@@ -9661,7 +9661,7 @@ async fn full_lockdown_with_plan(
     //                       never overlap two paid invocations on the
     //                       same pipe; that's correct, this just lets
     //                       free + paid run alongside each other.
-    //   Phase 2 (serial): Privacy Clean deep erasers (cipher /w, SSD
+    //   Phase 2 (serial): Privacy Clean deep erasers (free-space overwrite, SSD
     //                     TRIM, virtual-memory purge). They contend for
     //                     the same disk-free-space surface and saturate
     //                     I/O; running them in parallel would just

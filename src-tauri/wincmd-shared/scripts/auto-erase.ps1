@@ -25,9 +25,9 @@
 #
 # Naming
 # ------
-# `SL-SW-<code>` for SYSTEM; `SL-UW-<code>-<SID>` for a user. Legacy
-# WinCommander_AutoErase/System_AutoErase names are migrated after ownership
-# validation. The task action and description remain inspectable and attributed.
+# `\WinCommander\WinCommander Cleanup <code> <category>` for SYSTEM, with a
+# trailing owner hash for a user. Earlier names (SM-*, SL-*, WinCommander_AutoErase)
+# are migrated after ownership validation. The task action and description remain inspectable and attributed.
 
 # Self-contained single-pass durable secure-erase functions prepended to every
 # scheduled task script (NIST SP 800-88: one RNG pass clears magnetic media;
@@ -1301,19 +1301,6 @@ Erase-OneFile (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Default.
 if (`$LASTEXITCODE -ne 0) { throw 'RDP credential read-back is unavailable.' }
 if (@(`$credentials | Where-Object { `$_ -match '(?i)target=TERMSRV/' }).Count) { throw 'RDP history was cleared, but saved credentials were preserved. Cleanup is partial.' }
 "@
-    'eventLogs'         = @"
-try { `$logs = @(Get-WinEvent -ListLog * -Force -ErrorAction Stop) }
-catch { `$script:AutoEraseFailed++; `$logs = @() }
-`$logs | Where-Object { `$_.RecordCount -gt 0 } | ForEach-Object {
-    try { [System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog(`$_.LogName); `$script:AutoEraseRemoved++ }
-    catch {
-        # Some channels (e.g. LiveId) are read-only to every account, SYSTEM
-        # included: a coverage limit, not a failed clear.
-        `$denied = `$_.Exception -is [System.UnauthorizedAccessException] -or `$_.Exception.InnerException -is [System.UnauthorizedAccessException]
-        if (`$denied) { if (`$Error.Count -gt 0) { `$Error.RemoveAt(0) }; `$script:AutoEraseCoverageIncomplete = `$true } else { `$script:AutoEraseFailed++ }
-    }
-}
-"@
     'recentFiles'       = @"
 Get-AutoEraseFiles -Path "`$env:APPDATA\Microsoft\Windows\Recent" -Recurse | ForEach-Object { Erase-OneFile `$_.FullName }
 Get-AutoEraseDirectories -Path "`$env:APPDATA\Microsoft\Windows\Recent" | Where-Object { `$_.Name -notin 'AutomaticDestinations','CustomDestinations' } | ForEach-Object { Erase-Dir `$_.FullName }
@@ -1541,7 +1528,6 @@ foreach ($drive in $drives) {
     $script:AutoEraseRemoved++
 }
 '@
-    'ntfsJournals'      = "`$fsTool = 'fs' + 'util'; Get-Volume -ErrorAction Stop | Where-Object { `$_.DriveLetter -and `$_.FileSystem -eq 'NTFS' } | ForEach-Object { & `$fsTool usn deletejournal /d (`$_.DriveLetter + ':') 2>`$null | Out-Null; if (`$LASTEXITCODE -ne 0) { `$script:AutoEraseFailed++ } }"
     'recycleBin'        = @"
 `$drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { `$_.DriveType -in 'Fixed','Removable' -and `$_.IsReady }
 foreach (`$drv in `$drives) {
@@ -1917,14 +1903,6 @@ foreach ($root in @(
     }
 }
 '@
-    'shadowCopies' = @'
-$shadows = @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop)
-foreach ($shadow in $shadows) {
-    Remove-CimInstance -InputObject $shadow -ErrorAction Stop
-    if (@(Get-CimInstance Win32_ShadowCopy -Filter ("ID='" + $shadow.ID.Replace("'", "''") + "'") -ErrorAction Stop).Count) { throw 'Shadow copy deletion could not be verified.' }
-    $script:AutoEraseRemoved++
-}
-'@
     'amcache' = @'
 Erase-FileSet @(Get-AutoEraseFiles -Path (Join-Path $env:SystemRoot 'AppCompat\Programs') -Filter 'Amcache.hve*')
 '@
@@ -2151,7 +2129,7 @@ $script:AutoEraseProtectedCategories = @(
 # never create these tasks, even when a client bypasses the UI. Keep this list
 # in sync with MANUAL_ONLY_SCHEDULE_IDS in cleanupManualPolicy.ts.
 $script:AutoEraseManualOnlyCategories = @(
-    'connectivityHistory', 'shadowCopies', 'amcache', 'searchIndex', 'srumData', 'recallDb',
+    'connectivityHistory', 'amcache', 'searchIndex', 'srumData', 'recallDb',
     'dockerDesktopData', 'virtualMachineArtifacts', 'developerCaches', 'networkWizardHistory', 'werHistory', 'stickyNotes', 'oneDriveMetadata',
     'spotlightCache', 'fontCache', 'legacyIconCache', 'gameCaptures', 'photosCache', 'xboxCache',
     'communicationCaches', 'editorHistory', 'sshState', 'remoteAccessLogs', 'passwordManagerCaches',
@@ -2163,21 +2141,36 @@ $script:AutoEraseUnsupportedCategories = [ordered]@{
     inactiveUserProtectionMetadata = 'Requires identity-bound recovery-key authorization.'
     cellularHistory = 'Requires locale-independent mobile-profile APIs.'
     gitActivity = 'Requires typed credential deletion and Git configuration verification.'
-    ntfsJournals = 'Requires the native fixed-volume journal reset, sizing preservation, and identity read-back.'
+}
+# Scheduled clearing of these categories is not part of WinCommander Free. Their
+# category codes stay in $script:AutoEraseCategoryCodes so a task or saved
+# schedule that an earlier version created is still recognized: setting one is
+# skipped (never an error), and the migration disables an existing task.
+$script:AutoEraseRetiredCategories = [ordered]@{
+    eventLogs = 'Scheduled clearing of this category is not part of WinCommander Free.'
+    ntfsJournals = 'Scheduled clearing of this category is not part of WinCommander Free.'
+    shadowCopies = 'Scheduled clearing of this category is not part of WinCommander Free.'
+}
+function New-AutoEraseRetiredResult {
+    param([string]$CategoryId)
+    # One line for the caller's log; the result carries no error.
+    $message = "Skipped '$CategoryId': $($script:AutoEraseRetiredCategories[$CategoryId])"
+    Write-Verbose $message
+    @{ status = 'skipped'; skipped = $true; categoryId = $CategoryId; message = $message }
 }
 function Get-AutoEraseSupportedCategories {
     $all = @($script:AutoEraseScripts.Keys | Where-Object { $_ -notin @('maintenanceTrim','diskCleanup') -and -not $script:AutoEraseUnsupportedCategories.Contains($_) } | ForEach-Object { if ($_ -eq 'clipboard') { 'clipboardHistory' } else { $_ } } | Sort-Object)
     @{
         categories = @($all | Where-Object { $_ -notin $script:AutoEraseProtectedCategories -and $_ -notin $script:AutoEraseManualOnlyCategories })
         schedulableCategories = $all
-        unsupportedCategories = @($script:AutoEraseUnsupportedCategories.Keys | ForEach-Object { @{ categoryId=$_; reason=$script:AutoEraseUnsupportedCategories[$_] } })
+        unsupportedCategories = @(@($script:AutoEraseUnsupportedCategories.Keys | ForEach-Object { @{ categoryId=$_; reason=$script:AutoEraseUnsupportedCategories[$_] } }) + @($script:AutoEraseRetiredCategories.Keys | ForEach-Object { @{ categoryId=$_; reason=$script:AutoEraseRetiredCategories[$_] } }))
     }
 }
 
 $script:AutoEraseSystemCategories = @(
-    'wlanProfiles', 'firewallLog', 'eventLogs', 'eventTranscript', 'servicingLogs', 'deviceInstallLogs',
+    'wlanProfiles', 'firewallLog', 'eventTranscript', 'servicingLogs', 'deviceInstallLogs',
     'usageTraceLogs', 'appLaunchHistory', 'reliabilityHistory', 'defenderHistory', 'maintenanceTrim',
-    'connectivityHistory', 'shadowCopies', 'amcache', 'searchIndex', 'srumData', 'branchCache',
+    'connectivityHistory', 'amcache', 'searchIndex', 'srumData', 'branchCache',
     'neighborCache', 'netbiosCache', 'bitsQueue', 'p2pUpdateCache', 'fontCache', 'geolocationCache'
 )
 $script:AutoEraseHourlyCategories = @(
@@ -2479,7 +2472,7 @@ $script:LegacyAutoEraseTaskPath = '\System Maintenance\'
 $script:AutoEraseDescriptionPrefix = 'WinCommander scheduled cleanup'
 $script:LegacyAutoEraseDescriptionPrefix = 'System Maintenance scheduled cleanup'
 $script:AutoEraseCategoryCodes = [ordered]@{
-    maintenanceTrim = '01'; clipboard = '02'; rdpHistory = '03'; eventLogs = '04'
+    maintenanceTrim = '01'; clipboard = '02'; rdpHistory = '03'; eventLogs = '04'  # eventLogs, ntfsJournals, shadowCopies: retired, codes kept
     recentFiles = '05'; jumpLists = '06'; psHistory = '07'; dnsCache = '08'
     browserFootprints = '09'; prefetchFiles = '10'; shellBags = '11'; usbHistory = '12'
     execCache = '13'; wlanProfiles = '14'; netDrives = '15'; ntfsJournals = '16'
@@ -2560,7 +2553,7 @@ function Get-AutoEraseTaskIdentity {
     $category = $null
     $oldNames = @{ WinCommander_ClipboardErase = 'clipboard'; WinCommander_RDPErase = 'rdpHistory'; WinCommander_EventLogErase = 'eventLogs' }
     if ($oldNames.ContainsKey($name)) { $category = $oldNames[$name] }
-    foreach ($candidate in $script:AutoEraseScripts.Keys) {
+    foreach ($candidate in @($script:AutoEraseScripts.Keys) + @($script:AutoEraseRetiredCategories.Keys)) {
         $legacyHash = Get-AutoEraseOwnerCode $candidate
         if ($name -match ('^(?:WinCommander|System)_AutoErase_' + [regex]::Escape($candidate) + '(?:_.+)?$') -or
             $name -match ('^SL-(?:SW|UW)-' + $legacyHash + '(?:-S-1-\d+(?:-\d+)+)?$') -or
@@ -2583,7 +2576,7 @@ function Get-AutoEraseTaskIdentity {
         try {
             $payload = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
             $owned = $payload.Contains('function Erase-OneFile') -and
-                ($payload.Contains('WinCommander') -or $payload.Contains($script:AutoEraseScripts[$category]))
+                ($payload.Contains('WinCommander') -or ($script:AutoEraseScripts.ContainsKey($category) -and $payload.Contains($script:AutoEraseScripts[$category])))
         } catch { return $null }
     }
     if (-not $owned) { return $null }
@@ -2648,6 +2641,7 @@ function Set-AutoEraseScheduleCore {
     if ($CategoryId -in $script:AutoEraseProtectedCategories -and ($ManagedByAutoSet -or -not $AllowDefaultExcluded)) {
         return @{ error = $true; message = "Category '$CategoryId' requires explicit per-card authorization and cannot be auto-set" }
     }
+    if ($script:AutoEraseRetiredCategories.Contains($CategoryId)) { return New-AutoEraseRetiredResult $CategoryId }
     if ($script:AutoEraseUnsupportedCategories.Contains($CategoryId)) { return @{ error=$true; message=$script:AutoEraseUnsupportedCategories[$CategoryId] } }
     if (-not $script:AutoEraseScripts.ContainsKey($CategoryId)) {
         return @{ error = $true; message = "Category '$CategoryId' is not supported for auto-erase" }
@@ -2835,6 +2829,7 @@ function Set-ManagedAutoEraseSchedule {
     if ($CategoryId -in $script:AutoEraseProtectedCategories -or $CategoryId -in $script:AutoEraseManualOnlyCategories) {
         return @{ error = $true; message = "Category '$CategoryId' requires an individual schedule and cannot be auto-set" }
     }
+    if ($script:AutoEraseRetiredCategories.Contains($CategoryId)) { return New-AutoEraseRetiredResult $CategoryId }
     if ($script:AutoEraseUnsupportedCategories.Contains($CategoryId) -or -not $script:AutoEraseScripts.ContainsKey($CategoryId)) {
         return @{ error = $true; message = "Category '$CategoryId' is not supported for auto-erase" }
     }
@@ -2899,6 +2894,7 @@ function Set-MultiUserAutoEraseSchedule {
     if ($CategoryId -in $script:AutoEraseProtectedCategories -and ($ManagedByAutoSet -or -not $AllowDefaultExcluded)) {
         return @{ error = $true; message = "Category '$CategoryId' requires explicit per-card authorization and cannot be auto-set" }
     }
+    if ($script:AutoEraseRetiredCategories.Contains($CategoryId)) { return New-AutoEraseRetiredResult $CategoryId }
     if ($script:AutoEraseUnsupportedCategories.Contains($CategoryId)) { return @{ error=$true; message=$script:AutoEraseUnsupportedCategories[$CategoryId] } }
     if (-not $script:AutoEraseScripts.ContainsKey($CategoryId)) { return @{ error=$true; message="Category '$CategoryId' is not supported for auto-erase" } }
     if ($CategoryId -in $script:AutoEraseSystemCategories) { $RunAsSystem = $true }
@@ -3454,7 +3450,7 @@ function Invoke-AutoEraseMigrationCore {
             if ($identity.ownerUnknown) { continue }
             if (-not $identity -or ($CategoryId -and $identity.categoryId -ne $CategoryId) -or ($OwnerSid -and $identity.ownerSid -ne $OwnerSid)) { continue }
             $manualOptIn = $task.Description -match '^(?:System Maintenance|WinCommander) scheduled cleanup v(?:[6789]|10|11|12|13|14|15|16|17|18|19|20|21|22) \(manual opt-in\)$'
-            if ($script:AutoEraseUnsupportedCategories.Contains($identity.categoryId) -or ($identity.categoryId -in $script:AutoEraseProtectedCategories -and -not $manualOptIn)) {
+            if ($script:AutoEraseRetiredCategories.Contains($identity.categoryId) -or $script:AutoEraseUnsupportedCategories.Contains($identity.categoryId) -or ($identity.categoryId -in $script:AutoEraseProtectedCategories -and -not $manualOptIn)) {
                 Disable-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop | Out-Null
                 $protectedReadback = Get-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop
                 if ([string]$protectedReadback.State -ne 'Disabled') { throw 'A protected cleanup schedule could not be disabled.' }

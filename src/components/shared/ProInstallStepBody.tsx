@@ -278,7 +278,7 @@ export function renderProInstallStep({
                 >
                     <strong style={{ color: "var(--color-warning)" }}>Optional Defender exclusion.</strong>{" "}
                     WinCommander Pro contains Privacy Clean features (shadow-copy clearer,
-                    cipher /W overwrite, secure deletion) that look like malware to Windows
+                    free-space overwrite, secure deletion) that look like malware to Windows
                     Defender / SmartScreen / most AVs. You may add{" "}
                     <code style={{ margin: "0 2px" }}>%ProgramData%\WinCommander\bin\</code>{" "}
                     to Defender's exclusion list if your approved security policy permits it;

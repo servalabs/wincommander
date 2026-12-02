@@ -11,7 +11,7 @@ export const DEFAULT_BULK_CLEAR_EXCLUDES = [
 // included in the bulk Auto-set shortcut. Keep the matching PowerShell list
 // in auto-erase.ps1 in sync.
 export const MANUAL_ONLY_SCHEDULE_IDS = [
-  'connectivityHistory', 'shadowCopies', 'amcache', 'searchIndex', 'srumData', 'recallDb',
+  'connectivityHistory', 'amcache', 'searchIndex', 'srumData', 'recallDb',
   'dockerDesktopData', 'virtualMachineArtifacts', 'developerCaches', 'networkWizardHistory', 'werHistory', 'stickyNotes', 'oneDriveMetadata',
   'spotlightCache', 'fontCache', 'legacyIconCache', 'gameCaptures', 'photosCache', 'xboxCache',
   'communicationCaches', 'editorHistory', 'sshState', 'remoteAccessLogs', 'passwordManagerCaches',
@@ -70,7 +70,7 @@ export function isCleanupCommandSuccessful(response: { success?: boolean; data?:
 }
 
 export function getCleanupAutoScheduleConfirmation(categories: readonly CleanupCategory[]) {
-  const savedData = categories.filter(category => category.usabilityTier === 'data-accounts-recovery' || category.id === 'shadowCopies');
+  const savedData = categories.filter(category => category.usabilityTier === 'data-accounts-recovery');
   const affected = savedData.length ? ` Cards that can remove saved data or recovery material: ${savedData.map(category => category.label).join(', ')}.` : '';
   return {
     title: 'Enable recurring cleanup?',
