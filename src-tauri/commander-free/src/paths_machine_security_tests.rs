@@ -83,12 +83,12 @@ fn repair_deletes_planted_links_and_foreign_files_but_never_follows_a_link() {
     // First pass gives `bin` the administrator-only ACL. A test token's default
     // owner can be the user rather than Administrators, so what an
     // administrator would have installed is adopted explicitly.
-    windows_impl::repair_for_test(&bin, true).unwrap();
+    windows_repair::repair_for_test(&bin, true).unwrap();
     assert_eq!(inspect(&bin).unwrap(), FolderTrust::AdminOnly);
     std::fs::write(bin.join("kept.exe"), b"installed by an administrator").unwrap();
     adopt_admin_file(&bin.join("kept.exe"), true).unwrap();
     std::fs::create_dir(bin.join("engine")).unwrap();
-    windows_impl::repair_for_test(&bin.join("engine"), true).unwrap();
+    windows_repair::repair_for_test(&bin.join("engine"), true).unwrap();
     std::fs::write(bin.join("engine").join("driver.sys"), b"driver").unwrap();
     adopt_admin_file(&bin.join("engine").join("driver.sys"), true).unwrap();
     // Plants: a junction in the folder, one nested a level down, and a
@@ -104,7 +104,7 @@ fn repair_deletes_planted_links_and_foreign_files_but_never_follows_a_link() {
         .unwrap();
     assert!(granted.status.success());
 
-    windows_impl::repair_for_test(&bin, true).unwrap();
+    windows_repair::repair_for_test(&bin, true).unwrap();
 
     assert!(!bin.join("link").exists() && std::fs::symlink_metadata(bin.join("link")).is_err());
     assert!(std::fs::symlink_metadata(bin.join("engine").join("nested-link")).is_err());
@@ -130,7 +130,7 @@ fn repair_replaces_a_link_squatting_on_the_folder_name() {
     let bin = scratch.path().join("Scanner");
     make_junction(&bin, &victim);
 
-    windows_impl::repair_for_test(&bin, false).unwrap();
+    windows_repair::repair_for_test(&bin, false).unwrap();
 
     assert_eq!(inspect(&bin).unwrap(), FolderTrust::AdminOnly);
     assert!(std::fs::read_dir(&bin).unwrap().next().is_none(), "the fresh folder is empty");
