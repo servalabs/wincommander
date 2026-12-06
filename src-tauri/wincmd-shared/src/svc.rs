@@ -195,6 +195,7 @@ pub fn is_known_verb(feature_id: &str) -> bool {
             | "svc.vault.drive_letters"
             | "svc.vault.capabilities"
             | "svc.search.fence_capabilities"
+            | "svc.file_index.search"
             | "svc.vault.reconcile_access_groups"
             | "svc.vault.get_access_directory"
             | "svc.vault.save_access_directory"
@@ -450,6 +451,13 @@ pub fn classify_verb(feature_id: &str) -> CapabilityClass {
         | "svc.vault.display_names"
         | "svc.vault.capabilities"
         | "svc.search.fence_capabilities" => CapabilityClass::ReadOnly,
+
+        // Returns file names from every indexed volume. `ReadOnly` would let
+        // any process that can open the pipe (a service account, a remote
+        // shell) read them, so the caller must be in the interactive session.
+        // The handler still removes other users' profile folders for callers
+        // who are not administrators.
+        "svc.file_index.search" => CapabilityClass::InteractiveSession,
 
         // The principal directory contains local account/SID information.
         // It is therefore a local-administrator management read, rather
@@ -917,6 +925,7 @@ mod tests {
         "svc.vault.get_status", "svc.vault.personal_status", "svc.vault.display_names",
         "svc.vault.capabilities", "svc.vault.list_principals",
         "svc.vault.get_access_directory", "svc.search.fence_capabilities",
+        "svc.file_index.search",
     ];
 
     // Verbs that change state (or may, depending on the handler's branch).

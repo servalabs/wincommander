@@ -22,6 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 pub mod encvol_driver_activation;
+pub mod file_index;
 pub mod file_package;
 pub mod managed_deployment;
 pub mod vault_cloud_backup;
