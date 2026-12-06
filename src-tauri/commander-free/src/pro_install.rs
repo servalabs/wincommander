@@ -841,6 +841,13 @@ pub struct DefenderStatus {
 
 #[cfg(windows)]
 fn defender_pref_field(field: &str) -> Option<String> {
+    // Wrap in parentheses so unknown fields error out cleanly rather
+    // than printing nothing -- we still treat "no output" as Unknown.
+    defender_pref_script(&format!("(Get-MpPreference).{}", field))
+}
+
+#[cfg(windows)]
+fn defender_pref_script(script: &str) -> Option<String> {
     let mut cmd = std::process::Command::new("powershell");
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.args([
@@ -849,9 +856,7 @@ fn defender_pref_field(field: &str) -> Option<String> {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        // Wrap in parentheses so unknown fields error out cleanly rather
-        // than printing nothing -- we still treat "no output" as Unknown.
-        &format!("(Get-MpPreference).{}", field),
+        script,
     ]);
     let out = cmd.output().ok()?;
     if !out.status.success() {
@@ -881,21 +886,66 @@ fn defender_exclusion_already_set() -> bool {
         .and_then(|path| path.parent().map(|parent| parent.display().to_string()))
         .unwrap_or_default();
     defender_pref_field("ExclusionPath -join '|'")
-        .map(|joined| {
-            joined
-                .split('|')
-                .any(|path| path.eq_ignore_ascii_case(&pro_bin))
-        })
+        .map(|joined| exclusion_list_contains(&joined, &pro_bin))
         .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn exclusion_list_has_pro_directory(joined: &str) -> bool {
+    let pro_bin = pro_install_path()
+        .ok()
+        .and_then(|path| path.parent().map(|parent| parent.display().to_string()))
+        .unwrap_or_default();
+    exclusion_list_contains(joined, &pro_bin)
+}
+
+#[cfg(windows)]
+fn exclusion_list_contains(joined: &str, directory: &str) -> bool {
+    joined
+        .split('|')
+        .any(|path| path.eq_ignore_ascii_case(directory))
+}
+
+/// The three preference fields the install dialog shows, read by one
+/// PowerShell process: each `Get-MpPreference` call loads the Defender module,
+/// so three separate processes took three times as long.
+#[cfg(windows)]
+fn defender_preference_fields() -> [Option<String>; 3] {
+    // Each line carries its own label, so an empty field cannot shift the rest.
+    let report = defender_pref_script(concat!(
+        "$p = Get-MpPreference; ",
+        "[Console]::Out.Write((@(('tamper=' + $p.IsTamperProtected), ",
+        "('realtime=' + $p.DisableRealtimeMonitoring), ",
+        "('exclusions=' + ($p.ExclusionPath -join '|'))) -join [char]10))"
+    ))
+    .unwrap_or_default();
+    ["tamper=", "realtime=", "exclusions="].map(|label| labelled_field(&report, label))
+}
+
+#[cfg(windows)]
+fn labelled_field(report: &str, label: &str) -> Option<String> {
+    report
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(label))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 #[tauri::command]
 pub async fn get_defender_status() -> Result<DefenderStatus, String> {
+    tokio::task::spawn_blocking(read_defender_status)
+        .await
+        .map_err(|error| format!("Defender status worker failed: {error}"))?
+}
+
+fn read_defender_status() -> Result<DefenderStatus, String> {
     #[cfg(windows)]
     {
+        let [tamper_field, real_time_field, exclusions] = defender_preference_fields();
         // IsTamperProtected -- bool. Available on Win10 1903+ with
         // Defender; older builds return nothing -> "unknown".
-        let tamper = match defender_pref_field("IsTamperProtected")
+        let tamper = match tamper_field
             .as_deref()
             .and_then(parse_bool_lossy)
         {
@@ -904,7 +954,7 @@ pub async fn get_defender_status() -> Result<DefenderStatus, String> {
             None => "unknown".to_string(),
         };
         // DisableRealtimeMonitoring -- inverse: when true, real-time is OFF.
-        let real_time = match defender_pref_field("DisableRealtimeMonitoring")
+        let real_time = match real_time_field
             .as_deref()
             .and_then(parse_bool_lossy)
         {
@@ -914,7 +964,9 @@ pub async fn get_defender_status() -> Result<DefenderStatus, String> {
         };
         // ExclusionPath -- a string array. Probe by checking whether the
         // Pro install dir is in the joined output.
-        let exclusion_already_set = defender_exclusion_already_set();
+        let exclusion_already_set = exclusions
+            .as_deref()
+            .is_some_and(exclusion_list_has_pro_directory);
         Ok(DefenderStatus {
             tamper_protection: tamper,
             real_time_monitoring: real_time,
@@ -1921,5 +1973,35 @@ mod machine_update_tests {
         assert!(result
             .unwrap_err()
             .contains("reinstalling the older Pro will not fix Vault mounting"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod defender_report_tests {
+    use super::{exclusion_list_contains, labelled_field};
+
+    #[test]
+    fn an_empty_field_does_not_shift_the_fields_after_it() {
+        let report = "tamper=\nrealtime=True\nexclusions=C:\\ProgramData\\WinCommander\\bin";
+        assert_eq!(labelled_field(report, "tamper="), None);
+        assert_eq!(labelled_field(report, "realtime=").as_deref(), Some("True"));
+        assert_eq!(
+            labelled_field(report, "exclusions=").as_deref(),
+            Some("C:\\ProgramData\\WinCommander\\bin")
+        );
+    }
+
+    #[test]
+    fn a_failed_probe_reports_every_field_as_unknown() {
+        for label in ["tamper=", "realtime=", "exclusions="] {
+            assert_eq!(labelled_field("", label), None);
+        }
+    }
+
+    #[test]
+    fn the_pro_directory_is_matched_as_a_whole_entry_ignoring_case() {
+        let joined = "C:\\Tools|c:\\programdata\\wincommander\\BIN";
+        assert!(exclusion_list_contains(joined, "C:\\ProgramData\\WinCommander\\bin"));
+        assert!(!exclusion_list_contains(joined, "C:\\ProgramData\\WinCommander"));
     }
 }
