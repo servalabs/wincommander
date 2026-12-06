@@ -54,6 +54,9 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   launch for paid users; the background update flow never requests the
   Defender probe, and the install dialog reads its three Defender fields with
   one process.
+- The radar's danger pulse fades a second glow layer in and out with
+  `opacity`. It used to animate `box-shadow`, which restyled and repainted on
+  the main thread every frame while the dashboard was open.
 - The splash stays for 840 ms after the window is visible (600 ms for the
   brand to resolve, then a 240 ms hold), whatever the brand length, and 150 ms
   with reduced motion. It used to hold 240 ms per brand letter plus 400 ms.
@@ -234,6 +237,7 @@ baseline and no installed-application launch was timed.
 | Three Defender preference probes for the install dialog | 2.3 s (three processes) | one process |
 | Argon2id derivation, release profile, best of 7 | 247 ms | 190 ms, then reused |
 | JavaScript loaded before the dashboard | 1,602,579 bytes | 1,551,675 bytes |
+| Main-thread work, dashboard open and idle for 30 s (development build, mocked backend, headless Chrome, two runs) | 9.0–10.9 s | 1.7–1.9 s |
 
 The command comparison ran each real module bundle through both hosts and
 compared the JSON; results were identical apart from line numbers inside error
