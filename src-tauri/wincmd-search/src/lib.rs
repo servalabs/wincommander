@@ -47,6 +47,8 @@ mod drain;
 mod housekeeping;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod word_query_tests;
 mod indexing;
 pub mod query;
 mod read_only;
