@@ -239,7 +239,13 @@ fn parse_sc_qc(text: &str) -> (String, Option<String>) {
 }
 
 #[tauri::command]
-pub fn enumerate_services() -> Result<Vec<ServiceInfo>, String> {
+pub async fn enumerate_services() -> Result<Vec<ServiceInfo>, String> {
+    tokio::task::spawn_blocking(enumerate_services_blocking)
+        .await
+        .map_err(|_| "runtime visibility worker failed".to_string())?
+}
+
+fn enumerate_services_blocking() -> Result<Vec<ServiceInfo>, String> {
     let all = run_console_cmd("sc.exe", &["query", "type=", "service", "state=", "all"])?;
     let triples = parse_sc_query(&all);
 
@@ -367,7 +373,13 @@ fn looks_like_user_task(task: &ScheduledTaskInfo) -> bool {
 }
 
 #[tauri::command]
-pub fn enumerate_scheduled_tasks() -> Result<Vec<ScheduledTaskInfo>, String> {
+pub async fn enumerate_scheduled_tasks() -> Result<Vec<ScheduledTaskInfo>, String> {
+    tokio::task::spawn_blocking(enumerate_scheduled_tasks_blocking)
+        .await
+        .map_err(|_| "runtime visibility worker failed".to_string())?
+}
+
+pub(super) fn enumerate_scheduled_tasks_blocking() -> Result<Vec<ScheduledTaskInfo>, String> {
     let text = run_console_cmd("schtasks.exe", &["/query", "/fo", "CSV", "/v"])?;
     let all = parse_schtasks_csv(&text);
     Ok(all.into_iter().filter(looks_like_user_task).collect())
