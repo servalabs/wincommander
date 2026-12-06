@@ -6430,6 +6430,12 @@ async fn run_backend_script_inner(
         }
     }
 
+    // Polled by the dashboard: read in-process, after the same gates as the
+    // script it replaces, instead of starting a PowerShell host each time.
+    if let Some(status) = crate::dashboard_status::read(&command) {
+        return Ok(status);
+    }
+
     // Determine which module(s) to load
     let module_name = match get_module_for_command(&command) {
         Some(m) => m,
