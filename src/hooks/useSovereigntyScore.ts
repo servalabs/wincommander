@@ -18,7 +18,7 @@
 //   3 categories: traces, memory, behavior
 //   Only persistent toggle states. Never one-shot cleaners.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useAppState } from "../context/AppContext";
 import { getByPath } from "../types/toggles";
 import { ALL_TOGGLES } from "../registry";
@@ -93,7 +93,36 @@ export function useSovereigntyScore(): SovereigntyScore {
     const isInitialLoad = useRef(true);
 
     const isLoading = loading?.hardening || loading?.privacy || loading?.network || loading?.dashboard;
+    // Mounted in the sidebar, title bar and dashboard: recompute only when the
+    // settings change, and hand the same result object to memoized children.
+    const score = useMemo(() => computeSovereigntyScore(appSettings), [appSettings]);
+    const { total } = score;
 
+    // Threshold sound — fires once per upward crossing, silent on cold load
+    useEffect(() => {
+        if (isLoading) return;
+        if (isInitialLoad.current) {
+            const crossed = THRESHOLDS.filter(t => total >= t);
+            lastThresholdRef.current = crossed.length > 0 ? crossed[crossed.length - 1] : -1;
+            isInitialLoad.current = false;
+            return;
+        }
+        const crossed = THRESHOLDS.filter(t => total >= t);
+        const highest = crossed.length > 0 ? crossed[crossed.length - 1] : -1;
+        if (highest > lastThresholdRef.current) {
+            lastThresholdRef.current = highest;
+            playSound("threshold");
+        } else if (highest < lastThresholdRef.current) {
+            lastThresholdRef.current = highest;
+        }
+    }, [total, isLoading]);
+
+    return score;
+}
+
+type ScoreSettings = { app?: { privacyCleanEnabled?: boolean | null } | null } | null | undefined;
+
+export function computeSovereigntyScore(appSettings: ScoreSettings): SovereigntyScore {
     // ── Registry-driven Privacy Score ───────────────────────────────────
     // One loop: for each toggle with privacyScore, check its currentPath
     // in appSettings. If active → add points. Capabilities use checkedWhen
@@ -131,25 +160,6 @@ export function useSovereigntyScore(): SovereigntyScore {
     const cleanupTotal = Math.min(100, Math.max(0,
         cleanupByCategory.traces + cleanupByCategory.memory + cleanupByCategory.behavior
     ));
-
-    // Threshold sound — fires once per upward crossing, silent on cold load
-    useEffect(() => {
-        if (isLoading) return;
-        if (isInitialLoad.current) {
-            const crossed = THRESHOLDS.filter(t => total >= t);
-            lastThresholdRef.current = crossed.length > 0 ? crossed[crossed.length - 1] : -1;
-            isInitialLoad.current = false;
-            return;
-        }
-        const crossed = THRESHOLDS.filter(t => total >= t);
-        const highest = crossed.length > 0 ? crossed[crossed.length - 1] : -1;
-        if (highest > lastThresholdRef.current) {
-            lastThresholdRef.current = highest;
-            playSound("threshold");
-        } else if (highest < lastThresholdRef.current) {
-            lastThresholdRef.current = highest;
-        }
-    }, [total, isLoading]);
 
     return {
         total,

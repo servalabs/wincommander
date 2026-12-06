@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAppState } from "../../context/AppContext";
 import { useCameraPresence } from "../../hooks/useCameraPresence";
 import { reportSettingsWriteFailure } from "../../lib/settingsWriteRecovery";
-import { useLiveMetrics } from "../../context/LiveMetricsContext";
 import useVisibility from "../../hooks/useVisibility";
 import { executeBackendCommand, useBackend } from "../../hooks/useBackend";
 import { useServiceChanges } from "../../hooks/useServiceChanges";
@@ -15,8 +14,7 @@ import type { ScanFinding } from "@/lib/scanFindings";
 import { useDashboardRadar } from "../../hooks/useDashboardRadar";
 import { AnimatePresence, motion } from "framer-motion";
 import PrivacyTogglesCard from "../../components/dashboard/PrivacyTogglesCard";
-import HardwareSpecsCard from "../../components/dashboard/HardwareSpecsCard";
-import StorageOverviewCard from "../../components/dashboard/StorageOverviewCard";
+import LiveSystemCards from "./LiveSystemCards";
 import RecentDownloadsCard from "../../components/dashboard/RecentDownloadsCard";
 import NetworkTrafficCard from "../../components/dashboard/NetworkTrafficCard";
 import TierGate from "../../components/shared/TierGate";
@@ -107,25 +105,6 @@ export default function DashboardPanel() {
     patchAppSettings,
     dependencyStatus,
   } = useAppState();
-  const { metrics: liveMetrics, status: liveMetricsStatus } = useLiveMetrics();
-  const dashboardSystemInfo = useMemo(() => {
-    if (!liveMetrics) return systemInfo;
-    const staticInfo = systemInfo ?? {
-      osName: '', osVersion: '', buildNumber: '', hostname: '',
-      isAdmin: false, cpu: '', cpuUsage: 0, cpuTemp: 0, ram: `${liveMetrics.ramTotalGb} GB`,
-      ramUsage: 0, gpu: '', disks: [], uptime: { days: 0, hours: 0, minutes: 0 },
-    };
-    const healthByDisk = new Map(staticInfo.disks.map((disk) => [disk.id, disk.healthPercent]));
-    return {
-      ...staticInfo,
-      ...liveMetrics,
-      cpuTemp: liveMetrics.cpuTemp ?? 0,
-      disks: liveMetrics.disks.map((disk) => ({
-        ...disk,
-        healthPercent: healthByDisk.get(disk.id) ?? null,
-      })),
-    };
-  }, [systemInfo, liveMetrics]);
   const needsElevation = isPrivilegedWriteBlocked(true, systemInfo?.isAdmin);
 
   const {
@@ -1084,26 +1063,17 @@ export default function DashboardPanel() {
             Now a real flex-column sibling; collapses to w-0 on non-map views.
             On small screens, constrains to max-w-[22vw] to preserve center space. */}
         <div className={`dashboard-right-bar transition-all duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[320px] opacity-100"}`}>
-          <div data-tour="dashboard-hardware-specs">
-            <HardwareSpecsCard
-              isLoading={isLoading}
-              systemInfo={dashboardSystemInfo}
-              metricsStatus={liveMetricsStatus}
-              expanded={isCardOpen("system")}
-              onToggle={() => toggleCard("system")}
-              alertOpen={openAlertDrawer === "system"}
-              onAlertOpenChange={(open) => setAlertDrawerOpen("system", open)}
-            />
-          </div>
-          {isExpert && (
-            <StorageOverviewCard
-              isLoading={isLoading}
-              readingsStatus={liveMetricsStatus === 'stale' ? 'stale' : liveMetrics?.disksStatus ?? 'loading'}
-              systemInfo={dashboardSystemInfo}
-              expanded={isCardOpen("storage")}
-              onToggle={() => toggleCard("storage")}
-            />
-          )}
+          <LiveSystemCards
+            isLoading={isLoading}
+            systemInfo={systemInfo}
+            showStorage={isExpert}
+            systemExpanded={isCardOpen("system")}
+            onToggleSystem={() => toggleCard("system")}
+            systemAlertOpen={openAlertDrawer === "system"}
+            onSystemAlertOpenChange={(open) => setAlertDrawerOpen("system", open)}
+            storageExpanded={isCardOpen("storage")}
+            onToggleStorage={() => toggleCard("storage")}
+          />
           <TierGate tier="paid" featureLabel="Network Traffic Monitor">
             <NetworkTrafficCard
               expanded={isCardOpen("network")}
