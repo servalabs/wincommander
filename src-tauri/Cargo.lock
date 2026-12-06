@@ -7810,6 +7810,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wincmd-fileindex"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rayon",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "wincmd-filetype"
 version = "0.1.0"
 dependencies = [
