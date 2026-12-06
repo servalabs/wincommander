@@ -298,6 +298,11 @@ A Fleet-enrolled device also reports how it is joined (Active Directory
 domain, Entra ID, both or neither), its domain, its distinguished name and
 site, and the signed-in account name with its type and whether it is a local
 administrator. Console administrators of the organization can see these.
+It also reports device health details hourly: hardware model and serial
+number, disk and battery health, counts of hardware errors and crashes,
+Windows build, antivirus and firewall state, the names and SIDs of local
+administrators and local accounts, and a count of failed sign-ins.
+[TRANSPARENCY.md](TRANSPARENCY.md) section 3.4 lists every item.
 
 Privacy Shield can save a screenshot of all screens and a webcam clip when it
 detects a phone or several faces, if capture is switched on. Those files are

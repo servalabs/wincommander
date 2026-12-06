@@ -160,6 +160,11 @@ With dispatch on, the list includes:
 - Block USB storage or make it read-only. Allow or deny webcam, microphone,
   location and about a dozen other capabilities for apps. Block or unblock
   network protocols in the firewall. Turn Microsoft Defender off.
+- Block phone USB tethering, phones and cameras as file storage, CD/DVD
+  drives and Windows Mobile Hotspot, and limit Wi-Fi to a list of network
+  names. These set Windows machine policy and need the program to be running
+  with administrator rights. A Wi-Fi list can leave a laptop unable to reach
+  Fleet until it is back on a listed network.
 - Start or stop WinCommander monitors, arm or disarm decoy and tamper
   tripwires, and set or remove erase schedules.
 - Switch about 40 privacy and security settings.
@@ -219,6 +224,27 @@ A managed device checks in regularly and sends:
   **account name of the signed-in user** the agent runs as, whether that is a
   domain, local or Entra ID account, and whether it is a local administrator.
   These are read from the PC itself; the agent does not query the domain.
+- **Device health details, hourly.** Collected in the background and sent
+  once each time they are collected:
+  - the computer: maker, model, **serial number**, BIOS date, memory size,
+    whether Secure Boot is on, and Windows' own Windows 11 readiness result;
+  - disks and volumes: disk names and serial numbers, health, wear, error
+    counts, temperature, power-on hours, and size and free space per drive
+    letter; battery design and full capacity and charge cycles;
+  - counts, over the last seven days, of hardware errors, crashes to a blue
+    screen, unexpected shutdowns, processor throttling, and program crashes
+    and hangs; the time of the last restart and recent start-up times. Counts
+    only: no event text and no program names;
+  - security details: Windows build and edition, whether a restart is
+    pending, the antivirus and firewall product names and state, whether the
+    disk recovery key was backed up to the directory (not the key itself),
+    **the members of the local Administrators group and the local accounts,
+    by name and SID**, the number of failed sign-ins in 24 hours, and the
+    date of the last File History or Windows Backup run;
+  - how much of the last 24 hours memory use was at 90% or more.
+  The server turns these into a list of problems for the organization's
+  administrators (for example a failing disk or a new local administrator)
+  and can notify them.
 - **Inventory, daily.** Installed programs with name, version, publisher and
   install folder, plus Chocolatey package names and versions.
 - **Capability status.** Including whether dispatch is on.
