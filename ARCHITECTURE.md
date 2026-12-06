@@ -325,7 +325,7 @@ A typical toggle from click to persisted state:
    - **Shield quota** — refuse `Start-PrivacyShield` if the free daily quota is exhausted.
    - **Tier gate** — if `get_command_tier == "paid"`: `license::require_paid` (defence-in-depth), then `sidecar::dispatch_paid_command` forwards it to Pro over the signed pipe and returns Pro's Response/Error verbatim.
    - **Module gate** — refuse if the command's owning frontend module is disabled (`get_required_frontend_module`).
-3. For free commands, `get_module_for_command` resolves the module, `load_module` decrypts the `.enc` blob in memory (cached), and the script is piped to `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -` (`build_powershell_command`).
+3. For free commands, `get_module_for_command` resolves the module, `load_module` decrypts the `.enc` blob in memory (cached), and the script is piped to `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command <bootstrap>` (`build_powershell_block_command`). The bootstrap reads stdin once as UTF-8 and runs it as one script block; its first, guarded invocation only compiles the block. A bundle that does not compile (a parse error, or a refusal by the antimalware scan) exits with a fixed code before any statement runs, and the dispatcher then runs the same script through the statement-by-statement host (`-Command -`, `build_powershell_command`) and keeps that host for the command for the session. `Get-DefenderStatus` and `Get-UpdateStatus` are answered in-process by `dashboard_status.rs` after the same gates.
 4. On success, `get_settings_sync_patch` writes the new state into `settings.current.*` so the UI reflects reality without a fresh probe.
 5. TanStack Query invalidation refreshes the affected panel; the dashboard sovereignty score recomputes from the registry-driven radar.
 
@@ -352,7 +352,7 @@ sequenceDiagram
     BE-->>UI: Error (module gate)
   else free command
     BE->>BE: get_module_for_command → load_module (decrypt .enc in memory, cached)
-    BE->>PS: build_powershell_command → powershell.exe -NoProfile -NonInteractive<br/>-ExecutionPolicy Bypass -Command -
+    BE->>PS: build_powershell_block_command → powershell.exe -NoProfile -NonInteractive<br/>-ExecutionPolicy Bypass -Command (read stdin, run as one block)
     PS-->>BE: stdout / exit code
     BE->>BE: get_settings_sync_patch → write settings.current.*
     BE-->>UI: Ok

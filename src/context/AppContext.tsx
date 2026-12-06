@@ -956,7 +956,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!silent) setLoading(prev => ({ ...prev, dashboard: true }));
         try {
             const res = await getProductivityStatus();
-            if (res.success && res.data) setProductivityStatus(unchangedOr(res.data as any));
+            if (res.success && res.data) {
+                const fresh = res.data;
+                setProductivityStatus(previous => keepUnchanged(previous, fresh as NonNullable<typeof previous>));
+            }
         } finally {
             if (!silent) setLoading(prev => ({ ...prev, dashboard: false }));
         }

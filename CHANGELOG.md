@@ -10,6 +10,20 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Faster throughout. Actions that run through Windows PowerShell start in
+  about a third of the time, the dashboard no longer starts PowerShell every
+  ten seconds for its Defender and Windows Update readings, and saving a
+  setting no longer repeats a quarter-second key derivation. Background checks
+  that find nothing new no longer redraw the interface. Measurements and their
+  limits are in [PERFORMANCE.md](PERFORMANCE.md).
+- The startup animation now lasts under a second (it used to hold for about
+  2.5 seconds, longer with a long custom company name).
+- A machine-wide fix now stops if the PowerShell process is not elevated when
+  it starts. The check existed but did not stop the script.
+- Fixed two Windows Settings functions (`Get-ActivityReductionStatus`,
+  `Remove-AppHistoryTraces`) that failed to load on Windows PowerShell.
+- The app no longer saves the last opened panel; it always opens on the
+  dashboard, as before.
 - Scheduled erase no longer includes event log clearing, shadow copy deletion
   or NTFS change journal reset (category ids `eventLogs`, `shadowCopies`,
   `ntfsJournals`). A saved schedule that names one is skipped with a log line

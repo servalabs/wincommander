@@ -20,6 +20,43 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   receipts normally remain visible for 30 seconds, with keyboard-scrollable
   removal kinds and early Dismiss. The notification host waits for a verified
   hide after presentation or its bounded 45-second delivery deadline.
+- Free commands run in Windows PowerShell as one script block read from
+  stdin. The earlier `-Command -` host treated stdin as typed input and parsed
+  each module bundle statement by statement. A bundle that cannot be compiled
+  as one block is reported before any statement runs and falls back to that
+  earlier host; see ARCHITECTURE.md. A test parses every backend module with
+  the Windows PowerShell parser, because one syntax error now stops a whole
+  bundle from starting as a block.
+- The dashboard's Defender and Windows Update readings come from the service
+  control manager and the registry in-process, not from a PowerShell start
+  every ten seconds. The CPU temperature probe asks again after 30 minutes,
+  not 30 seconds, once Windows has answered that the machine exposes no sensor.
+- A key derived from install material alone is kept for the life of the
+  process, keyed by the hash of that material, so settings reads and writes
+  stop repeating the Argon2id derivation. The material is still read,
+  unprotected and verified on each write, and a key derived from a passphrase
+  is never kept. Release builds compile the key derivation and cipher crates
+  for speed; the rest of the workspace stays size-optimised.
+- Settings reads and writes keep unchanged subtrees at their previous object
+  identity, probe results are stored only when they differ, and the dashboard
+  and network polls skip their settings write when the stored values already
+  match. A poll that found nothing new therefore re-renders nothing. Navigation
+  handlers are stable, so a state change no longer re-registers the native
+  event listeners or re-arms the startup one-shots (driver scan, RAM disk and
+  Privacy Shield autostart), which now run once per session.
+- The inactivity countdown, the two-second metrics sample and the managed
+  policy read each have one small subscriber. The app root, the panel route,
+  the sidebar, the title bar and the action rail no longer re-render when a
+  backend call starts or ends. Switching panels writes no setting.
+- The update, Pro install, shred and RDP idle dialogs load when first opened;
+  the guide host and command palette load beside the dashboard chunk. A closed
+  update dialog used to probe Pro status, the manifest and Defender on every
+  launch for paid users; the background update flow never requests the
+  Defender probe, and the install dialog reads its three Defender fields with
+  one process.
+- The splash stays for 840 ms after the window is visible (600 ms for the
+  brand to resolve, then a 240 ms hold), whatever the brand length, and 150 ms
+  with reduced motion. It used to hold 240 ms per brand letter plus 400 ms.
 - A small startup entry mounts the actual animated splash before loading the
   application modules. The application updates that same animation instance;
   there is no separate text loading screen. A bounded saved-theme read selects
@@ -180,6 +217,27 @@ or a performance budget pass; inspect `unmeasuredScenarios` and the counts.
 establish. `generatedAt` is report time; `metadata.capturedAt` is capture time.
 Synthetic test fixtures verify the helper, not startup speed or installed
 Windows behavior. Preserve original captures beside generated reports.
+
+## Measured on one machine (2026-12-07)
+
+These figures come from one development machine (12th-gen Core i5-1240P,
+Windows Server 2025, Windows PowerShell 5.1, Defender real-time protection
+off, so antimalware scan cost is not included). They are not a device-class
+baseline and no installed-application launch was timed.
+
+| Measurement | Before | After |
+| --- | --- | --- |
+| 15 read-only backend commands, run one after another | 50.0 s | 20.5 s |
+| `Get-DefenderStatus` bundle (166 KB), warm | 0.84–0.86 s | 0.29–0.33 s |
+| `Get-VirtualMemoryStatus` bundle (564 KB) | 1.96 s | 0.44 s |
+| Minimum splash, default brand | 2.56 s | 0.84 s |
+| Three Defender preference probes for the install dialog | 2.3 s (three processes) | one process |
+| Argon2id derivation, release profile, best of 7 | 247 ms | 190 ms, then reused |
+| JavaScript loaded before the dashboard | 1,602,579 bytes | 1,551,675 bytes |
+
+The command comparison ran each real module bundle through both hosts and
+compared the JSON; results were identical apart from line numbers inside error
+detail text.
 
 ## Public measurement status
 
