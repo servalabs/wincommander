@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createVisiblePoller } from "./visiblePolling";
+import { createVisiblePoller, isPollingSuspended, setPollingSuspended, subscribePollingSuspension } from "./visiblePolling";
 
 function harness(startVisible = true) {
   let visible = startVisible;
@@ -118,5 +118,53 @@ describe("visible poller", () => {
     finish(); await settle();
     expect(h.pendingTimers()).toBe(0);
     expect(runs).toBe(1);
+  });
+});
+
+describe("resume jitter", () => {
+  test("a return to view waits a random part of the jitter before reading", async () => {
+    const h = harness();
+    let runs = 0;
+    createVisiblePoller(() => { runs += 1; }, { intervalMs: 5000, resumeJitterMs: 1500, random: () => 0.5, ...h.options });
+    await settle();
+    h.setVisible(false);
+    h.setVisible(true);
+    await settle();
+    expect(runs).toBe(1);
+    expect(h.pendingTimers()).toBe(1);
+    await h.fire(); await settle();
+    expect(runs).toBe(2);
+  });
+
+  test("hiding again during the jitter cancels the pending read", async () => {
+    const h = harness();
+    let runs = 0;
+    createVisiblePoller(() => { runs += 1; }, { intervalMs: 5000, resumeJitterMs: 1500, random: () => 0.5, ...h.options });
+    await settle();
+    h.setVisible(false);
+    h.setVisible(true);
+    h.setVisible(false);
+    expect(h.pendingTimers()).toBe(0);
+    expect(runs).toBe(1);
+  });
+});
+
+describe("app-wide suspension", () => {
+  test("any reason suspends, and listeners hear only real changes", () => {
+    let notifications = 0;
+    const unsubscribe = subscribePollingSuspension(() => { notifications += 1; });
+    setPollingSuspended("idle", true);
+    setPollingSuspended("idle", true);
+    setPollingSuspended("low-performance", true);
+    expect(isPollingSuspended()).toBe(true);
+    setPollingSuspended("idle", false);
+    expect(isPollingSuspended()).toBe(true);
+    setPollingSuspended("low-performance", false);
+    expect(isPollingSuspended()).toBe(false);
+    expect(notifications).toBe(4);
+    unsubscribe();
+    setPollingSuspended("idle", true);
+    setPollingSuspended("idle", false);
+    expect(notifications).toBe(4);
   });
 });

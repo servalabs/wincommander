@@ -7,8 +7,39 @@ export interface VisiblePollerOptions {
   isVisible: () => boolean;
   /** Subscribes to visibility changes; returns the unsubscribe function. */
   onVisibilityChange: (listener: () => void) => () => void;
+  /**
+   * Upper bound of a random delay before the read that follows a return to
+   * view. Many pollers resume in the same instant when a window is restored;
+   * spreading them keeps that moment from starting every backend read at once.
+   */
+  resumeJitterMs?: number;
+  random?: () => number;
   setTimer?: (run: () => void, ms: number) => TimerHandle;
   clearTimer?: (handle: TimerHandle) => void;
+}
+
+// ── App-wide suspension ─────────────────────────────────────────────────────
+// Reasons other than a hidden page for which on-screen readings should stop:
+// the person has been idle, or chose low-performance mode. The app root sets a
+// reason; every `useVisiblePolling` caller follows it without knowing why.
+const suspensionReasons = new Set<string>();
+const suspensionListeners = new Set<() => void>();
+
+export function setPollingSuspended(reason: string, suspended: boolean): void {
+  const changed = suspended ? !suspensionReasons.has(reason) : suspensionReasons.has(reason);
+  if (!changed) return;
+  if (suspended) suspensionReasons.add(reason);
+  else suspensionReasons.delete(reason);
+  suspensionListeners.forEach((listener) => listener());
+}
+
+export function isPollingSuspended(): boolean {
+  return suspensionReasons.size > 0;
+}
+
+export function subscribePollingSuspension(listener: () => void): () => void {
+  suspensionListeners.add(listener);
+  return () => { suspensionListeners.delete(listener); };
 }
 
 /**
@@ -59,12 +90,17 @@ export function createVisiblePoller(
 
   const unsubscribe = options.onVisibilityChange(() => {
     if (stopped) return;
-    if (options.isVisible()) {
-      cancelTimer();
+    cancelTimer();
+    if (!options.isVisible()) return;
+    const jitter = Math.floor((options.random ?? Math.random)() * (options.resumeJitterMs ?? 0));
+    if (jitter <= 0) {
       void tick();
-    } else {
-      cancelTimer();
+      return;
     }
+    timer = setTimer(() => {
+      timer = null;
+      void tick();
+    }, jitter);
   });
 
   if (options.immediate ?? true) void tick();
