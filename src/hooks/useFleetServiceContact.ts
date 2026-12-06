@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import useVisiblePolling from "./useVisiblePolling";
 
 type Contact = { deviceId: string; ms: number | null; serviceState: string; serviceMs: number | null };
 function localTime(value: unknown): number | null {
@@ -7,6 +8,7 @@ function localTime(value: unknown): number | null {
 }
 export function useFleetServiceContact(deviceId: string) {
   const [contact, setContact] = useState<Contact | null>(null);
+  const refreshRef = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
     let active = true;
     let pending = false;
@@ -26,9 +28,10 @@ export function useFleetServiceContact(deviceId: string) {
         if (active) setContact(null);
       } finally { pending = false; }
     }
+    refreshRef.current = refresh;
     void refresh();
-    const timer = setInterval(() => { void refresh(); }, 30_000);
-    return () => { active = false; clearInterval(timer); };
+    return () => { active = false; refreshRef.current = null; };
   }, [deviceId]);
+  useVisiblePolling(() => refreshRef.current?.(), 30_000, { immediate: false });
   return contact?.deviceId === deviceId ? contact : null;
 }
