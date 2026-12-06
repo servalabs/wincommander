@@ -8,6 +8,7 @@ import SectionCard from '../../components/shared/SectionCard';
 import PrivacyEventTable from './PrivacyEventTable';
 import TierGate from '../../components/shared/TierGate';
 import useEntitlements from '../../hooks/useEntitlements';
+import useVisiblePolling from '../../hooks/useVisiblePolling';
 import { useAppConfirm } from '../../components/shared/AppConfirmDialog';
 import { useAppState } from '../../context/AppContext';
 import { reportSettingsWriteFailure } from '../../lib/settingsWriteRecovery';
@@ -548,11 +549,7 @@ export default function UsbDevicesSection() {
     return pending;
   }, [refreshSnapshot]);
 
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 5000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+  useVisiblePolling(refresh, 5000);
 
   useEffect(() => {
     invoke<{ installed?: boolean }>('get_pro_install_status')
