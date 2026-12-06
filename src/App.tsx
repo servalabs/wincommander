@@ -39,9 +39,7 @@ import { shortcutWarningsAfterReconciliation, summarizeStartupShortcutWarnings, 
 import { getCalculatorGateGeneration } from "./hooks/startupWindow";
 import { FlowSettingsRecovery } from "./components/startup/FlowSettingsRecovery";
 import { AuthModeProvider, useAuthMode, type AuthMode } from "./context/AuthModeContext";
-import ShredConfirmationDialog from "./components/ShredConfirmationDialog";
 import UsbHidApprovalDialog from "./components/shared/UsbHidApprovalDialog";
-import RdpIdleWarningDialog from "./components/RdpIdleWarningDialog";
 import useRdpIdleDisconnect from "./hooks/useRdpIdleDisconnect";
 import useRdpIncomingDismount from "./hooks/useRdpIncomingDismount";
 import useRdpIncomingIdleSignout from "./hooks/useRdpIncomingIdleSignout";
@@ -84,7 +82,6 @@ import useEntitlements from "./hooks/useEntitlements";
 import { useInvalidateLicense, useLicenseQuery } from "./hooks/queries/useLicenseQuery";
 import LicenseGate from "./components/LicenseGate";
 import LicenseCelebrationListener from "./components/shared/LicenseCelebrationListener";
-import InstallProDialog from "./components/InstallProDialog";
 import useProInstall, { isProVersionCompatible, getCachedFreeVersion } from "./hooks/useProInstall";
 import { AppProvider, useAppState } from "./context/AppContext";
 import { LiveMetricsProvider } from "./context/LiveMetricsContext";
@@ -99,8 +96,7 @@ import FleetSkeleton from "./components/shared/FleetSkeleton";
 import PanelErrorBoundary from "./components/PanelErrorBoundary";
 import AppToaster from "./components/AppToaster";
 import FlowActivityLogger from "./components/FlowActivityLogger";
-import GuideHost from "./components/guide/GuideHost";
-import UpdateFlowDialog from "./components/UpdateFlowDialog";
+import useOpenLatch from "./hooks/useOpenLatch";
 import { startUpdaterListener, useUpdater } from "./hooks/updaterStore";
 import useAutomaticUpdate from "./hooks/useAutomaticUpdate";
 import useAutomaticAppUpdates from "./hooks/useAutomaticAppUpdates";
@@ -143,6 +139,15 @@ function compareVersionStrings(a: string | null | undefined, b: string | null | 
   }
   return 0;
 }
+
+// Overlays that show nothing until opened are kept out of the chunk the
+// dashboard waits for. Each needs its own Suspense boundary: a shared one would
+// hide an already open overlay while another loads.
+const ShredConfirmationDialog = lazy(importPanelWithRetry(() => import("./components/ShredConfirmationDialog")));
+const RdpIdleWarningDialog = lazy(importPanelWithRetry(() => import("./components/RdpIdleWarningDialog")));
+const InstallProDialog = lazy(importPanelWithRetry(() => import("./components/InstallProDialog")));
+const UpdateFlowDialog = lazy(importPanelWithRetry(() => import("./components/UpdateFlowDialog")));
+const GuideHost = lazy(importPanelWithRetry(() => import("./components/guide/GuideHost")));
 
 // ═══════════════════════════════════════════════════════════════════════
 // MANIFEST-DRIVEN PANEL LOADING
@@ -493,7 +498,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     }
     // Wait for the shared store's install-status probe to land before
     // deciding anything (it fetches on mount from useProInstall() itself,
-    // possibly already in flight via the always-mounted UpdateFlowDialog).
+    // possibly already in flight for the dashboard's update finding).
     const s = proInstall.status;
     if (!s) return;
     const manifest = proInstall.manifest;
@@ -1404,6 +1409,11 @@ function AppContent({ splashDone, onSplashComplete }: {
     setSoundEnabled(appSettings?.app?.sounds?.enabled ?? true);
   }, [appSettings?.app?.sounds?.enabled]);
 
+  const rdpIdleDialogMounted = useOpenLatch(rdpIdle.warningActive);
+  const shredDialogMounted = useOpenLatch(isShredDialogOpen);
+  const proInstallMounted = useOpenLatch(proInstallOpen);
+  const updateFlowMounted = useOpenLatch(updateFlowOpen);
+
   return (
     <MotionConfig reducedMotion={motionPref === "reduced" ? "always" : "user"}>
     <SearchProvider>
@@ -1480,20 +1490,24 @@ function AppContent({ splashDone, onSplashComplete }: {
       <DeviceStateBridge />
       <UsbHidApprovalDialog />
 
-      <RdpIdleWarningDialog
-        isOpen={rdpIdle.warningActive}
-        secondsLeft={rdpIdle.warningSecondsLeft}
-        idleSeconds={rdpIdle.secondsSinceActivity}
-        timeoutSeconds={rdpIdleTimeout}
-        warningWindowSeconds={rdpIdleWarningSeconds}
-        onDismiss={rdpIdle.snooze}
-      />
+      <Suspense fallback={null}>
+        {rdpIdleDialogMounted && <RdpIdleWarningDialog
+          isOpen={rdpIdle.warningActive}
+          secondsLeft={rdpIdle.warningSecondsLeft}
+          idleSeconds={rdpIdle.secondsSinceActivity}
+          timeoutSeconds={rdpIdleTimeout}
+          warningWindowSeconds={rdpIdleWarningSeconds}
+          onDismiss={rdpIdle.snooze}
+        />}
+      </Suspense>
 
-      <ShredConfirmationDialog
-        isOpen={isShredDialogOpen}
-        paths={shredPaths}
-        onClose={() => setIsShredDialogOpen(false)}
-      />
+      <Suspense fallback={null}>
+        {shredDialogMounted && <ShredConfirmationDialog
+          isOpen={isShredDialogOpen}
+          paths={shredPaths}
+          onClose={() => setIsShredDialogOpen(false)}
+        />}
+      </Suspense>
 
       {/* License Gate — self-contained: verification, activation, gating */}
       <LicenseGate />
@@ -1508,16 +1522,18 @@ function AppContent({ splashDone, onSplashComplete }: {
           LicenseQuickPanel sidebar button).
           onNotNow: only fires from the startup-nag path; persists the
           dismissed flag so the nag won't repeat on subsequent launches. */}
-      <InstallProDialog
-        isOpen={proInstallOpen}
-        onClose={() => setProInstallOpen(false)}
-        onNotNow={proInstallIsStartupNagRef.current
-          ? () => {
-              setProInstallOpen(false);
-              patchAppSettings({ app: { proInstallPromptDismissed: true } }).catch(reportSettingsWriteFailure);
-            }
-          : undefined}
-      />
+      <Suspense fallback={null}>
+        {proInstallMounted && <InstallProDialog
+          isOpen={proInstallOpen}
+          onClose={() => setProInstallOpen(false)}
+          onNotNow={proInstallIsStartupNagRef.current
+            ? () => {
+                setProInstallOpen(false);
+                patchAppSettings({ app: { proInstallPromptDismissed: true } }).catch(reportSettingsWriteFailure);
+              }
+            : undefined}
+        />}
+      </Suspense>
 
       {/* Task status moved into NotificationsMenu (title-bar bell) — the
           floating bottom-right card is gone; in-flight operations now live
@@ -1527,7 +1543,9 @@ function AppContent({ splashDone, onSplashComplete }: {
       {/* Flow/automation activity → DevTools console (detectors + engine decisions). */}
       <FlowActivityLogger />
       {/* In-app guide: first-launch setup + spotlight tour (sole help/onboarding surface). */}
-      <GuideHost />
+      <Suspense fallback={null}>
+        <GuideHost />
+      </Suspense>
       {/* Universal Operation Overlay — multi-step task list (self-destruct, volume create, shred, etc.) */}
       <OperationOverlay />
       {/* Combined update flow — Free check/install, then (if paid) Pro
@@ -1535,7 +1553,8 @@ function AppContent({ splashDone, onSplashComplete }: {
           Auto-opens per the effect above; onNotNow only applies to the
           Pro-not-installed startup nag so "Not now" there persists the
           dismissed flag exactly like the old standalone nag did. */}
-      <UpdateFlowDialog
+      <Suspense fallback={null}>
+      {updateFlowMounted && <UpdateFlowDialog
         isOpen={updateFlowOpen}
         onClose={() => setUpdateFlowOpen(false)}
         hasPaid={hasPaid}
@@ -1550,7 +1569,8 @@ function AppContent({ splashDone, onSplashComplete }: {
               patchAppSettings({ app: { proInstallPromptDismissed: true } }).catch(reportSettingsWriteFailure);
             }
           : undefined}
-      />
+      />}
+      </Suspense>
     </>
     </SearchProvider>
     </MotionConfig>

@@ -21,7 +21,8 @@ import RecentDownloadsCard from "../../components/dashboard/RecentDownloadsCard"
 import NetworkTrafficCard from "../../components/dashboard/NetworkTrafficCard";
 import TierGate from "../../components/shared/TierGate";
 import UpdaterStatus from "../../components/UpdaterStatus";
-import UpdateFlowDialog from "../../components/UpdateFlowDialog";
+import useOpenLatch from "../../hooks/useOpenLatch";
+import { importPanelWithRetry } from "../../lib/panelLoading";
 import { useUpdater } from "../../hooks/updaterStore";
 import AppsUpdateButton from "../../components/AppsUpdateButton";
 import { useSovereigntyScore } from "../../hooks/useSovereigntyScore";
@@ -58,6 +59,7 @@ import { DEFAULT_BORROWED_EXTRAS } from "../../lib/visibilityDefaults";
 import { DURATION_S, EASE } from "../../components/shared/motion";
 import './index.css';
 
+const UpdateFlowDialog = lazy(importPanelWithRetry(() => import("../../components/UpdateFlowDialog")));
 const SovereigntyRiskMatrix = lazy(() => import("../../components/SovereigntyRiskMatrix"));
 const MoreProductsView = lazy(() => import("../../components/dashboard/MoreProductsView"));
 
@@ -150,6 +152,9 @@ export default function DashboardPanel() {
   });
   const updater = useUpdater();
   const [updateFlowOpen, setUpdateFlowOpen] = useState(false);
+  // A mounted update dialog probes Pro and Defender state; keep that for the
+  // moment the user opens it, not every dashboard visit.
+  const updateFlowMounted = useOpenLatch(updateFlowOpen);
   const score = useSovereigntyScore();
   const radar = useDashboardRadar({
     scheduledWipesEnabled: hasPaid && pro.isInstalled && !isInvestigator,
@@ -1117,13 +1122,15 @@ export default function DashboardPanel() {
           here since this dialog only opens when combinedUpdateFinding already
           exists (Free phase available/staged/ready or a Pro upgrade). */}
       {serviceChangeDialog}
-      <UpdateFlowDialog
-        isOpen={updateFlowOpen}
-        onClose={() => setUpdateFlowOpen(false)}
-        hasPaid={hasPaid}
-        canUpdatePro={canUpdatePro}
-        updateAvailable
-      />
+      <Suspense fallback={null}>
+        {updateFlowMounted && <UpdateFlowDialog
+          isOpen={updateFlowOpen}
+          onClose={() => setUpdateFlowOpen(false)}
+          hasPaid={hasPaid}
+          canUpdatePro={canUpdatePro}
+          updateAvailable
+        />}
+      </Suspense>
     </div>
   );
 }
