@@ -48,7 +48,7 @@ pub struct ContentIndex {
     pub index: Index,
     /// Shared, long-lived reader. Rebuilding a reader per query cost ~11 ms;
     /// this one is kept current by `commit()` calling `reload()`.
-    reader: IndexReader,
+    pub(crate) reader: IndexReader,
     pub f_doc_id: tantivy::schema::Field,
     pub f_path: tantivy::schema::Field,
     pub f_name: tantivy::schema::Field,
@@ -63,6 +63,11 @@ pub struct ContentIndex {
     pub f_tags: tantivy::schema::Field,
     pub f_doc_title: tantivy::schema::Field,
     pub(crate) f_revision_ns: tantivy::schema::Field,
+    pub(crate) dir: PathBuf,
+    /// Set only for an ordinary writable index; encrypted layouts are never swept.
+    pub(crate) sweep_dir: Option<PathBuf>,
+    pub(crate) swept: std::sync::atomic::AtomicBool,
+    pub(crate) gc_pending: std::sync::atomic::AtomicBool,
 }
 
 impl ContentIndex {
@@ -216,7 +221,7 @@ impl ContentIndex {
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
 
-        Ok(Self {
+        let this = Self {
             index,
             reader,
             f_doc_id,
@@ -233,12 +238,20 @@ impl ContentIndex {
             f_tags,
             f_doc_title,
             f_revision_ns,
-        })
+            dir: dir.to_path_buf(),
+            sweep_dir: (protected.is_none() && !read_only).then(|| dir.to_path_buf()),
+            swept: Default::default(),
+            gc_pending: Default::default(),
+        };
+        this.sweep_at_open();
+        Ok(this)
     }
 
     /// Acquire an `IndexWriter` with a 50 MB heap.
     pub fn writer(&self) -> Result<IndexWriter> {
-        Ok(self.index.writer(50_000_000)?)
+        let writer = self.index.writer(50_000_000)?;
+        self.prepare_writer(&writer);
+        Ok(writer)
     }
 
     /// Index (or re-index) a single file.
@@ -309,12 +322,23 @@ impl ContentIndex {
         writer.delete_term(term);
     }
 
+    /// Remove the document stored for `path`. Unlike `delete`, this does not
+    /// depend on hashing a path that may no longer exist on disk.
+    pub fn delete_path(&self, writer: &mut IndexWriter, path: &Path) {
+        writer.delete_term(Term::from_field_text(self.f_path, &path.to_string_lossy()));
+        // Documents written by older versions of the watcher are keyed by raw-path hash.
+        self.delete(writer, crate::crawler::doc_id_for(path));
+    }
+
     /// Flush buffered writes to the index.
     pub fn commit(&self, writer: &mut IndexWriter) -> Result<()> {
         writer.commit()?;
         // Force the shared reader to the just-committed generation so searches
-        // and get_chunks see new/updated/deleted docs immediately.
+        // and get_chunks see new/updated/deleted docs immediately. Collection
+        // follows the reload: on Windows files still mapped by the old reader
+        // generation cannot be deleted.
         self.reader.reload()?;
+        let _ = self.reload_and_collect(writer);
         Ok(())
     }
 
@@ -346,17 +370,17 @@ impl ContentIndex {
         let (text_terms, filters) = filters::parse_filters(&query.terms);
         let text_is_empty = text_terms.trim().is_empty();
 
-        let qp = QueryParser::for_index(
-            &self.index,
-            vec![
-                self.f_title,
-                self.f_body,
-                self.f_name,
-                self.f_author,
-                self.f_tags,
-                self.f_doc_title,
-            ],
-        );
+        let parse_fields = vec![
+            self.f_title,
+            self.f_body,
+            self.f_name,
+            self.f_author,
+            self.f_tags,
+            self.f_doc_title,
+        ];
+        // Every typed word must match; explicit OR / quotes / field: syntax still work.
+        let mut qp = QueryParser::for_index(&self.index, parse_fields);
+        qp.set_conjunction_by_default();
         let fetch = scoped_fetch(query.limit + query.offset, &query.roots);
 
         // `text_query` is the TEXT-only sub-query — used both for scoring
@@ -432,6 +456,21 @@ impl ContentIndex {
                                 }
                             }
                         }
+                    }
+                }
+            }
+            // Last rungs, only for two or more words and decided on the whole
+            // ranking (not on this page's slice), so every page of one query
+            // runs in the same mode. All words first, then any word.
+            for occur in [Occur::Must, Occur::Should] {
+                if !top_docs.is_empty() {
+                    break;
+                }
+                if let Some(q) = words_query(&qp, &text_terms, occur) {
+                    let searched = self.filtered_query(q.box_clone(), &filters);
+                    top_docs = searcher.search(&searched, &TopDocs::with_limit(fetch).order_by_score())?;
+                    if !top_docs.is_empty() {
+                        text_query = Some(q);
                     }
                 }
             }
@@ -826,6 +865,17 @@ fn has_unquoted_hyphen(text: &str) -> bool {
         }
     }
     false
+}
+
+/// One clause per plain word of `text`; `None` for fewer than two words, where
+/// these fallbacks would only repeat the earlier rungs.
+fn words_query(qp: &QueryParser, text: &str, occur: Occur) -> Option<Box<dyn Query>> {
+    let clauses: Vec<(Occur, Box<dyn Query>)> = sanitize_query(text)
+        .split_whitespace()
+        .filter_map(|word| qp.parse_query(word).ok())
+        .map(|query| (occur, query))
+        .collect();
+    (clauses.len() >= 2).then(|| Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>)
 }
 
 /// Replace every character tantivy's query grammar treats specially with a
@@ -1498,9 +1548,10 @@ mod tests {
     fn hyphenated_query_merges_sanitized_hits_even_when_raw_parse_is_non_empty() {
         // "budget-report" parses as `budget AND NOT report`. With a SECOND doc
         // that contains "budget" but not "report", the raw parse returns a
-        // non-empty hit set (that doc alone) — so the old zero-hit-only retry
-        // never fires, and the doc containing BOTH words stays silently
-        // excluded. The merge must surface both docs.
+        // non-empty hit set — so the old zero-hit-only retry never fires, and
+        // the doc containing BOTH words stays silently excluded. The merge must
+        // surface it. Words are all-required, so the budget-only doc no longer
+        // matches (it only did while multi-word queries were OR).
         let dir = TempDir::new().unwrap();
         let ci = ContentIndex::open_or_create(dir.path()).unwrap();
         let mut w = ci.writer().unwrap();
@@ -1528,11 +1579,7 @@ mod tests {
             names.contains(&"finance.txt"),
             "doc containing BOTH words must not stay excluded by the NOT-interpretation: {names:?}"
         );
-        assert!(
-            names.contains(&"other.txt"),
-            "doc matching the raw NOT-interpretation must still be present: {names:?}"
-        );
-        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.len(), 1, "a document with only one of the words must not match: {names:?}");
     }
 
     #[test]

@@ -42,6 +42,11 @@ pub mod error;
 pub mod extract;
 pub mod filters;
 pub mod index;
+mod coalesce;
+mod drain;
+mod housekeeping;
+#[cfg(test)]
+mod lifecycle_tests;
 mod indexing;
 pub mod query;
 mod read_only;
@@ -66,7 +71,7 @@ use tantivy::IndexWriter;
 
 use backend::{ForensicBackend, SemanticBackend};
 use chunk::chunk_doc;
-use crawler::{build_globset, collect_files};
+use crawler::build_globset;
 use error::{Result, SearchError};
 use index::ContentIndex;
 use indexing::index_file;
@@ -171,6 +176,9 @@ pub struct SearchEngine {
     #[cfg(all(windows, feature = "experimental-encrypted-search"))]
     experimental_selection: Option<crate::encrypted_generation_prototype::PinnedSelectionStore>,
     config: IndexConfig,
+    exclusion_set: Option<globset::GlobSet>,
+    // Files handed to an extractor by reconciliation; lets tests prove restarts skip unchanged files.
+    extractions: Arc<AtomicU64>,
     ci: Arc<ContentIndex>,
     status: Arc<Mutex<IndexStatus>>,
     semantic: Option<Arc<dyn SemanticBackend>>,
@@ -1097,6 +1105,8 @@ impl SearchEngine {
             experimental_verified: AtomicBool::new(false),
             #[cfg(all(windows, feature = "experimental-encrypted-search"))]
             experimental_selection: None,
+            exclusion_set: build_globset(&config.exclusions).ok(),
+            extractions: Arc::new(AtomicU64::new(0)),
             config,
             ci,
             status,
@@ -1248,11 +1258,12 @@ impl SearchEngine {
         let invalid = Arc::clone(&self.watcher_invalid);
         let invalid_generation = Arc::clone(&self.watcher_generation);
         let recovery_config = self.config.clone();
+        let extractions = Arc::clone(&self.extractions);
         #[cfg(all(windows, feature = "experimental-encrypted-search"))]
         let recovery_index_id = self.experimental_id;
         let handle = thread::spawn(move || {
             let recovery = if reconcile_first {
-                match SearchEngine::from_index(recovery_config, Arc::clone(&ci), Arc::clone(&path_policy)) {
+                match SearchEngine::from_index(recovery_config.clone(), Arc::clone(&ci), Arc::clone(&path_policy)) {
                     #[allow(unused_mut)]
                     Ok(mut engine) => {
                         #[cfg(all(windows, feature = "experimental-encrypted-search"))]
@@ -1262,175 +1273,29 @@ impl SearchEngine {
                     Err(error) => { status.lock().unwrap().last_error = Some(error.to_string()); return; }
                 }
             } else { None };
-            // ── Step 2: crawl (moved off the caller thread) + full index ─
-            let files = collect_files(&roots, &exclusions, &skip, max_bytes);
+            // ── Step 2: bring the index up to date ───────────────────────
+            if reconcile_first {
+                drain::crawl_everything(&ci, &path_policy, &status, &stop, &roots, &exclusions, &skip, max_bytes);
+            } else {
+                match SearchEngine::from_index(recovery_config.clone(), Arc::clone(&ci), Arc::clone(&path_policy)) {
+                    Ok(mut engine) => {
+                        engine.extractions = extractions;
+                        engine.run_ordinary_reconcile(&stop, &status);
+                    }
+                    Err(error) => status.lock().unwrap().last_error = Some(error.to_string()),
+                }
+            }
             {
                 let mut s = status.lock().unwrap();
-                s.pending_docs = files.len() as u64;
+                s.is_indexing = false;
+                s.pending_docs = 0;
             }
-
-            let mut writer = match wait_for_index_writer(&ci, &status, &stop) {
-                Some(w) => w,
-                None => {
-                    let mut s = status.lock().unwrap();
-                    s.is_indexing = false;
-                    s.pending_docs = 0;
-                    return;
-                }
-            };
-            for meta in files {
-                // Bail promptly if stop was requested.
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                if !path_policy(&meta.path) {
-                    let mut s = status.lock().unwrap();
-                    s.pending_docs = s.pending_docs.saturating_sub(1);
-                    continue;
-                }
-                if let Err(e) = index_file(&ci, &mut writer, meta, &path_policy) {
-                    status.lock().unwrap().last_error = Some(e.to_string());
-                }
-                let mut s = status.lock().unwrap();
-                s.pending_docs = s.pending_docs.saturating_sub(1);
-                s.indexed_docs += 1;
-            }
-            if let Err(e) = ci.commit(&mut writer) {
-                status.lock().unwrap().last_error = Some(e.to_string());
-            }
-            drop(writer); // release the crawl writer before entering the drain loop
-            status.lock().unwrap().is_indexing = false;
 
             // ── Step 3: drain buffered + live watcher events ─────────────
-            // Events are coalesced under one writer and committed at most once per
-            // `COMMIT_DEBOUNCE` window instead of once per event, so a burst
-            // of saves/downloads shares a single commit. Release it after each
-            // batch so another app instance can update the same index.
-            //
-            // The loop exits naturally when tx is dropped (engine drops the
-            // watcher) OR when the stop flag is set.
-            const COMMIT_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(3);
-
-            // Applies one classified FS action against the shared writer,
-            // routing extract/upsert/delete errors into `status.last_error`
-            // rather than aborting the drain loop.
-            let apply_action = |w: &mut IndexWriter, action: FsEventAction| match action {
-                FsEventAction::Upsert(meta) => {
-                    if !path_policy(&meta.path) {
-                        return;
-                    }
-                    if let Err(e) = index_file(&ci, w, meta, &path_policy) {
-                        status.lock().unwrap().last_error = Some(e.to_string());
-                    }
-                }
-                FsEventAction::Delete(id) => {
-                    ci.delete(w, id);
-                }
-            };
-
-            let mut writer: Option<IndexWriter> = None;
-            let mut dirty = false;
-            let mut last_event_at = std::time::Instant::now();
-
-            loop {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-
-                match rx.recv_timeout(COMMIT_DEBOUNCE) {
-                    Ok(action) => {
-                        let w = match writer.as_mut() {
-                            Some(w) => w,
-                            None => match wait_for_index_writer(&ci, &status, &stop) {
-                                Some(w) => writer.insert(w),
-                                None => break,
-                            },
-                        };
-                        apply_action(w, action);
-                        dirty = true;
-                        last_event_at = std::time::Instant::now();
-
-                        // Drain any further already-queued events without
-                        // committing between them — a burst of N events
-                        // (e.g. an npm install) shares one writer + one commit.
-                        while last_event_at.elapsed() < COMMIT_DEBOUNCE {
-                            match rx.try_recv() {
-                                Ok(action) => {
-                                    apply_action(w, action);
-                                    last_event_at = std::time::Instant::now();
-                                }
-                                Err(
-                                    mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected,
-                                ) => break,
-                            }
-                            if stop.load(Ordering::Relaxed) {
-                                break;
-                            }
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        // No new events within the debounce window — fall
-                        // through to the commit-if-dirty check below.
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        // Watcher dropped (engine stopping) — commit any
-                        // pending writes, then exit.
-                        if dirty {
-                            if let Some(mut w) = writer.take() {
-                                if let Err(e) = ci.commit(&mut w) {
-                                    status.lock().unwrap().last_error = Some(e.to_string());
-                                }
-                            }
-                        }
-                        break;
-                    }
-                }
-
-                // Reconcile after uncertain events once pending writes have
-                // committed. The generation check prevents a concurrent event
-                // from being cleared by an older completed scan.
-                if invalid.load(Ordering::SeqCst) && !dirty {
-                    if let Some(engine) = &recovery {
-                        let observed = invalid_generation.load(Ordering::SeqCst);
-                        match engine.reconcile_sync(&stop, usize::MAX) {
-                            Ok(report) if report.complete => {
-                                if invalid_generation.load(Ordering::SeqCst) == observed {
-                                    invalid.store(false, Ordering::SeqCst);
-                                    if invalid_generation.load(Ordering::SeqCst) != observed {
-                                        invalid.store(true, Ordering::SeqCst);
-                                    } else {
-                                        let mut state = status.lock().unwrap();
-                                        if state.last_error.as_deref().is_some_and(|message|
-                                            message.starts_with("Search reconciliation failed; retrying:")
-                                                || message == "Search reconciliation incomplete; retrying") {
-                                            state.last_error = None;
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(_) => { status.lock().unwrap().last_error = Some("Search reconciliation incomplete; retrying".into()); }
-                            Err(error) => { status.lock().unwrap().last_error = Some(format!("Search reconciliation failed; retrying: {error}")); }
-                        }
-                    }
-                }
-                // Commit once the debounce window has elapsed since the last
-                // event, releasing the writer so other instances can proceed.
-                if dirty && last_event_at.elapsed() >= COMMIT_DEBOUNCE {
-                    if let Some(mut w) = writer.take() {
-                        if let Err(e) = ci.commit(&mut w) {
-                            status.lock().unwrap().last_error = Some(e.to_string());
-                        }
-                    }
-                    dirty = false;
-                }
-            }
-
-            // Final flush on shutdown so no buffered writes are lost.
-            if dirty {
-                if let Some(mut w) = writer.take() {
-                    let _ = ci.commit(&mut w);
-                }
-            }
+            drain::drain_events(
+                drain::DrainContext { ci, path_policy, status, stop, invalid, invalid_generation, recovery, debounce: drain::COMMIT_DEBOUNCE, max_uncommitted: drain::MAX_UNCOMMITTED },
+                rx,
+            );
         });
 
         *self.worker.lock().unwrap() = Some(handle);
@@ -1452,6 +1317,7 @@ impl SearchEngine {
     /// Snapshot of current indexer state.
     pub fn status(&self) -> IndexStatus {
         let mut status = self.status.lock().unwrap().clone();
+        status.index_size_bytes = self.ci.size_on_disk();
         if self.watcher_invalid.load(Ordering::Acquire) {
             status.last_error = Some("Search changes require reconciliation; reopen search".into());
         }
@@ -1579,6 +1445,7 @@ impl Drop for SearchEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crawler::collect_files;
     use std::fs;
     use tempfile::TempDir;
     use types::{ContentQuery, IndexConfig};

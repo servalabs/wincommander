@@ -19,10 +19,13 @@ pub(crate) fn index_file(
     if !policy(&meta.path) {
         return Ok(());
     }
+    // Stamp before reading: a write during extraction then leaves the stored
+    // stamp older than the file, so the next reconciliation re-reads it.
+    let stamp = crate::reconcile::revision_ns(&meta.path).unwrap_or(0);
     match extract_text(meta.clone()) {
         Ok(doc) => {
             if policy(&doc.meta.path) {
-                index.upsert(writer, &doc.meta, &doc.title, &doc.body, &doc.props)?;
+                index.upsert_at_revision(writer, &doc.meta, &doc.title, &doc.body, &doc.props, stamp)?;
             }
         }
         Err(error) => {

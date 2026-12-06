@@ -18,6 +18,10 @@ use crate::types::{DocId, FileMeta};
 pub enum FsEventAction {
     Upsert(FileMeta),
     Delete(DocId),
+    /// Removal by the stored `path` term. A removed file can no longer be
+    /// canonicalised, so a hash of its raw path would not match the id the
+    /// crawl computed from the canonical path.
+    DeletePath(PathBuf),
 }
 
 /// True if any component of `path` matches an exclusion glob — mirrors
@@ -43,7 +47,44 @@ pub fn apply_fs_event(
     max_file_bytes: u64,
 ) -> Option<FsEventAction> {
     let path = event.paths.first()?;
+    classify_path(&event.kind, path, skip_paths, exclusions, max_file_bytes)
+}
 
+/// Like `apply_fs_event` but looks at every path of the event, so the old half
+/// of a rename is removed and the new half indexed.
+pub fn apply_fs_event_all(
+    event: &Event,
+    skip_paths: &[PathBuf],
+    exclusions: &GlobSet,
+    max_file_bytes: u64,
+) -> Vec<FsEventAction> {
+    use notify::event::{ModifyKind, RenameMode};
+    let rename = match &event.kind {
+        EventKind::Modify(ModifyKind::Name(mode)) => Some(*mode),
+        _ => None,
+    };
+    event
+        .paths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            let kind = match (rename, index) {
+                (Some(RenameMode::From), _) | (Some(RenameMode::Both), 0) => EventKind::Remove(notify::event::RemoveKind::File),
+                (Some(RenameMode::To), _) | (Some(RenameMode::Both), _) => EventKind::Create(notify::event::CreateKind::File),
+                _ => event.kind,
+            };
+            classify_path(&kind, path, skip_paths, exclusions, max_file_bytes)
+        })
+        .collect()
+}
+
+fn classify_path(
+    kind: &EventKind,
+    path: &std::path::Path,
+    skip_paths: &[PathBuf],
+    exclusions: &GlobSet,
+    max_file_bytes: u64,
+) -> Option<FsEventAction> {
     if path_is_skipped(path, skip_paths) {
         return None;
     }
@@ -54,8 +95,12 @@ pub fn apply_fs_event(
         return None;
     }
 
-    match &event.kind {
-        EventKind::Remove(_) => Some(FsEventAction::Delete(doc_id_for(path))),
+    match kind {
+        EventKind::Remove(_) => Some(FsEventAction::DeletePath(path.to_path_buf())),
+        // A rename whose direction is unknown is resolved by what is on disk.
+        EventKind::Modify(notify::event::ModifyKind::Name(_)) if !path.exists() => {
+            Some(FsEventAction::DeletePath(path.to_path_buf()))
+        }
         EventKind::Create(_) | EventKind::Modify(_) => {
             let meta = std::fs::metadata(path).ok()?;
             if meta.len() > max_file_bytes {
@@ -151,7 +196,7 @@ fn watch_roots_impl(
             }
         }
         if let Ok(event) = res {
-            if let Some(action) = apply_fs_event(&event, &skip_paths, &exclusions, max_file_bytes) {
+            for action in apply_fs_event_all(&event, &skip_paths, &exclusions, max_file_bytes) {
                 enqueue(&tx, action, &invalid);
             }
         }
@@ -354,7 +399,7 @@ mod tests {
 
         let ev = make_event(EventKind::Remove(RemoveKind::File), &file);
         let action = apply_fs_event(&ev, &[], &no_exclusions(), u64::MAX);
-        assert!(matches!(action, Some(FsEventAction::Delete(_))));
+        assert!(matches!(action, Some(FsEventAction::DeletePath(_))));
     }
 
     // ── skip_paths → None ────────────────────────────────────────────

@@ -57,7 +57,48 @@ struct StoredFile {
     revision_ns: u64,
 }
 
+/// What a reconciliation pass is for. The mount-time (strict) pass indexes
+/// unsupported files by name and works in short slices; the ordinary pass
+/// matches the old crawl (unsupported or oversized files are not indexed), runs
+/// to completion and commits on a timer so a long first build keeps its progress.
+#[derive(Clone, Copy)]
+pub(crate) struct ReconcileMode {
+    ordinary: bool,
+}
+impl ReconcileMode {
+    pub(crate) const STRICT: Self = Self { ordinary: false };
+    pub(crate) const ORDINARY: Self = Self { ordinary: true };
+}
+const ORDINARY_COMMIT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl SearchEngine {
+    /// Ordinary-index start: skip unchanged files, extract the rest, sweep
+    /// deletions. Blocks until done or `stop`; waits while another instance owns the writer.
+    pub(crate) fn run_ordinary_reconcile(&self, stop: &AtomicBool, status: &std::sync::Mutex<crate::types::IndexStatus>) {
+        while !stop.load(Ordering::Relaxed) {
+            match self.reconcile_with(stop, usize::MAX, ReconcileMode::ORDINARY) {
+                Ok(report) => {
+                    let mut state = status.lock().unwrap();
+                    state.indexed_docs = report.indexed_docs;
+                    if state.last_error.as_deref() == Some(crate::WRITER_WAIT_MESSAGE) {
+                        state.last_error = None;
+                    }
+                    return;
+                }
+                Err(SearchError::Index(tantivy::TantivyError::LockFailure(
+                    tantivy::directory::error::LockError::LockBusy, _,
+                ))) => {
+                    status.lock().unwrap().last_error = Some(crate::WRITER_WAIT_MESSAGE.into());
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Err(error) => {
+                    status.lock().unwrap().last_error = Some(error.to_string());
+                    return;
+                }
+            }
+        }
+    }
+
     fn stored_files(&self) -> Result<Vec<StoredFile>> {
         let reader = self.ci.index_reader()?;
         let searcher = reader.searcher();
@@ -94,6 +135,11 @@ impl SearchEngine {
     /// unchanged entries and a single parser call may exceed that soft time budget.
     /// Deletions apply only after every root was fully scanned and remains accessible.
     pub fn reconcile_sync(&self, cancel: &AtomicBool, max_files: usize) -> Result<ReconcileReport> {
+        self.reconcile_with(cancel, max_files, ReconcileMode::STRICT)
+    }
+
+    pub(crate) fn reconcile_with(&self, cancel: &AtomicBool, max_files: usize, mode: ReconcileMode) -> Result<ReconcileReport> {
+        let ordinary = mode.ordinary;
         #[cfg(all(windows, feature = "experimental-encrypted-search"))]
         if self.experimental_fresh {
             return Err(crate::error::SearchError::Config("strict candidate rebuild required".into()));
@@ -118,7 +164,13 @@ impl SearchEngine {
         let mut directories = self.config.roots.clone();
         let mut writer = self.ci.writer()?;
         let mut complete = true;
+        // `aborted`: the scan stopped early. `vetoed`: the walk could not be trusted.
+        // Either forbids deletions; a single unreadable folder only protects its own files.
+        let mut aborted = false;
+        let mut vetoed = false;
+        let mut unscanned: Vec<PathBuf> = Vec::new();
         let started = std::time::Instant::now();
+        let mut last_commit = started;
         #[cfg(all(windows, feature = "experimental-encrypted-search"))]
         let unbounded_initial_scan = self.experimental_id.is_some() && max_files == usize::MAX;
         #[cfg(not(all(windows, feature = "experimental-encrypted-search")))]
@@ -126,6 +178,7 @@ impl SearchEngine {
         'scan: while let Some(directory) = directories.pop() {
             if cancel.load(Ordering::Relaxed) {
                 complete = false;
+                aborted = true;
                 break;
             }
             let entries = match std::fs::read_dir(&directory) {
@@ -133,21 +186,28 @@ impl SearchEngine {
                 Err(error) if self.config.roots.contains(&directory) => return Err(error.into()),
                 Err(_) => {
                     complete = false;
+                    unscanned.push(directory);
                     continue;
                 }
             };
             for entry in entries {
                 if cancel.load(Ordering::Relaxed)
-                    || (!unbounded_initial_scan && report.updated > 0
+                    || (!ordinary && !unbounded_initial_scan && report.updated > 0
                         && started.elapsed() >= std::time::Duration::from_millis(500))
                 {
                     complete = false;
+                    aborted = true;
                     break 'scan;
+                }
+                if ordinary && report.updated > 0 && last_commit.elapsed() >= ORDINARY_COMMIT_INTERVAL {
+                    self.ci.commit(&mut writer)?;
+                    last_commit = std::time::Instant::now();
                 }
                 let path = match entry {
                     Ok(entry) => entry.path(),
                     Err(_) => {
                         complete = false;
+                        vetoed = true;
                         continue;
                     }
                 };
@@ -156,8 +216,10 @@ impl SearchEngine {
                 }
                 let metadata = match std::fs::symlink_metadata(&path) {
                     Ok(metadata) => metadata,
-                    Err(_) => {
+                    Err(error) => {
                         complete = false;
+                        // Gone between listing and stat: a later pass sees the deletion.
+                        vetoed |= error.kind() != std::io::ErrorKind::NotFound;
                         continue;
                     }
                 };
@@ -188,6 +250,7 @@ impl SearchEngine {
                 }
                 if report.updated >= max_files as u64 {
                     complete = false;
+                    aborted = true;
                     break 'scan;
                 }
                 let meta = FileMeta {
@@ -215,10 +278,12 @@ impl SearchEngine {
                         "file exceeds extraction size limit".into(),
                     ))
                 } else {
+                    self.extractions.fetch_add(1, Ordering::Relaxed);
                     extract_text(meta.clone())
                 };
                 let (title, body, props) = match extracted {
                     Ok(doc) => (doc.title, doc.body, doc.props),
+                    Err(error) if error.is_per_file_skip() && ordinary => continue,
                     Err(error) if error.is_per_file_skip() => {
                         (String::new(), String::new(), DocProps::default())
                     }
@@ -240,16 +305,21 @@ impl SearchEngine {
         }
         if cancel.load(Ordering::Relaxed) {
             complete = false;
+            aborted = true;
         }
         for root in &self.config.roots {
             if !safe_path(root) || !root.is_dir() || !(self.path_policy)(root) {
                 return Err(SearchError::Config("index root became unavailable".into()));
             }
         }
-        if complete {
+        // With no configured roots nothing is in scope, which must not read as "everything was deleted".
+        if if ordinary { !aborted && !vetoed && !self.config.roots.is_empty() } else { complete } {
             #[cfg(all(windows, feature = "experimental-encrypted-search"))]
             let exclusions = crate::crawler::build_globset(&self.config.exclusions)?;
             for file in &existing {
+                if unscanned.iter().any(|dir| file.path.starts_with(dir)) {
+                    continue;
+                }
                 if !seen.contains(&file.id) || !self.permits_path(&file.path) {
                     // For encrypted-cache recovery, inability to observe or
                     // authorize an existing path is not proof of deletion.
@@ -265,7 +335,7 @@ impl SearchEngine {
             }
         }
         self.ci.commit(&mut writer)?;
-        writer.wait_merging_threads()?;
+        self.ci.finish_writer(writer)?;
         report.complete = complete;
         report.indexed_docs = self.indexed_document_count()?;
         Ok(report)
