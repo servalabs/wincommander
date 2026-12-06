@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/bp";
 import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
+import useVisiblePolling from "../../hooks/useVisiblePolling";
 import RemoteSupportSection from "./RemoteSupportSection";
 import { panelVariants, panelTransition, DURATION_S, EASE } from "../../components/shared/motion";
 import useBackend, { MeshVPNStatus, MeshVPNPeer, executeBackendCommand } from "../../hooks/useBackend";
@@ -328,12 +329,7 @@ function PrivateMeshPanel() {
     // Background polling
     // KT: Mesh status does not change often — 30s is sufficient and avoids
     // spawning a new powershell.exe every 5s which was a major CPU source.
-    useEffect(() => {
-        const timer = setInterval(() => {
-            refreshStatus(true);
-        }, 30000);
-        return () => clearInterval(timer);
-    }, [refreshStatus]);
+    useVisiblePolling(async () => { await refreshStatus(true); }, 30000, { immediate: false });
 
     // Browser-handoff sign-in polling. While we're sitting on the auth
     // screen (embedded webview or waiting screen), poll mesh status every
