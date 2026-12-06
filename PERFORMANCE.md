@@ -48,6 +48,27 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   policy read each have one small subscriber. The app root, the panel route,
   the sidebar, the title bar and the action rail no longer re-render when a
   backend call starts or ends. Switching panels writes no setting.
+- After three minutes without input, and with no operation running, the app
+  stops the active panel's refresh and every on-screen status poll. The panel
+  stays on screen with a small notice and the native CPU and memory gauges
+  keep updating; any input resumes with one refresh. The countdown follows
+  user input only: it used to restart on every backend call, so it never
+  engaged while a panel polled, and when it did it replaced the panel with a
+  message. Low-performance mode still pauses everything, gauges included.
+- Status readings that only feed what is on screen (Privacy monitor sections,
+  Wi-Fi and port guard status, mesh and VPN kill-switch status, Fleet vault
+  state, the dashboard's public IP and policy banner) run through one helper
+  that stops while the window is hidden or the app is idle, never overlaps a
+  slow read with itself, and spreads the first reads after a restore over up
+  to 1.5 seconds. Monitors that enforce or record something from the tray
+  (Privacy Shield status and quota, the guard monitors, lockdown countdowns,
+  Fleet enrolment) keep their own timers.
+- Toggle rows, the rows of the service, scheduled-task and local-user
+  managers, and the dashboard's radar, findings list and side cards are
+  memoized with stable props. A toggle click re-renders its own row, and a
+  filter keystroke in a manager no longer re-measures every row.
+- The RDP idle monitor ticks in its own leaf, and navigation and the panel
+  poller no longer both refresh a panel on entry.
 - The update, Pro install, shred and RDP idle dialogs load when first opened;
   the guide host and command palette load beside the dashboard chunk. A closed
   update dialog used to probe Pro status, the manifest and Defender on every

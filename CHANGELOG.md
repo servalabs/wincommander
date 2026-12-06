@@ -16,6 +16,10 @@ lists only a selection of those changes.
   setting no longer repeats a quarter-second key derivation. Background checks
   that find nothing new no longer redraw the interface. Measurements and their
   limits are in [PERFORMANCE.md](PERFORMANCE.md).
+- After three minutes without input the app pauses background refresh and
+  shows a small notice; the page you are on stays visible and resumes when
+  you move the mouse. Status readings also stop while the window is hidden in
+  the tray. Protection features that work in the background are unaffected.
 - The startup animation now lasts under a second (it used to hold for about
   2.5 seconds, longer with a long custom company name).
 - A machine-wide fix now stops if the PowerShell process is not elevated when
