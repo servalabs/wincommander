@@ -500,6 +500,9 @@ export default function SearchFilesPanel() {
             <div role="listbox" aria-label={`${activeResultTab === "names" ? "File-name" : "Indexed files"} search results`}>
               {activeResultTab === "names" && showNameSection && (
                 <div>
+                {search.isPreparing && (
+                  <p className="sfp-indexing-note" role="status">Preparing search…</p>
+                )}
                 {nameRowsCurrent && search.resultsIncomplete && !nameLoading && !currentFileError && (
                   <p className="sfp-indexing-note" role="status">
                     Filename search is incomplete. Choose a specific folder or narrow your search, then try again.

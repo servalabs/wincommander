@@ -848,6 +848,7 @@ export function uiAuditDirectResponse(command: string): unknown {
         { doc_id: "1785624000001", field: "Body", ordinal: 1, text: "The audit timeline records the initial alert, containment steps, and verification outcome." },
       ];
     case "search_everything":
+    case "search_files":
       return {
         results: [
           { name: "audit-index.csv", directory: "C:\\Audit\\Cases", full_path: "C:\\Audit\\Cases\\audit-index.csv", size: "524288", modified: "2026-08-01 22:40:00", icon_data: null },

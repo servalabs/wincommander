@@ -19,6 +19,8 @@ export interface SearchResponse {
   query: string;
   has_more?: boolean;
   incomplete?: boolean;
+  /** Which engine answered; set by fileIndexSearch. Index rows are already ranked. */
+  source?: "index" | "everything";
 }
 
 /** Null clears metadata after a reset or failed request. Older providers only
@@ -123,6 +125,15 @@ export function sfAppSortScore(result: SearchResult): number {
   }
   if (isDirectoryResult(result)) return 4; // folders last
   return 3;
+}
+
+/** Index rows arrive ranked by the engine; only the Everything fallback needs the client sort. */
+export function orderFileNameRows(rows: SearchResult[], source: SearchResponse["source"]): SearchResult[] {
+  if (source === "index") return rows;
+  return [...rows].sort((a, b) => {
+    const diff = sfAppSortScore(a) - sfAppSortScore(b);
+    return diff !== 0 ? diff : a.name.length - b.name.length;
+  });
 }
 
 // KT: this used to be two functions — buildSearchQuery (full tokens) and a
