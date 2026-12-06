@@ -1033,6 +1033,7 @@ dependencies = [
  "url",
  "uuid",
  "wincmd-clip-rules",
+ "wincmd-fileindex",
  "wincmd-pq-experiment",
  "wincmd-shared",
  "wincmd-volume",

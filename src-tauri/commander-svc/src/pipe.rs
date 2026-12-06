@@ -761,6 +761,11 @@ async fn dispatch_verb(
                 .map_err(|message| VerbError::new("bluetooth_unverified", message))
         }
         "svc.diagnostics.query" => handle_diagnostics_query(args, peer),
+        wincmd_shared::file_index::FILE_INDEX_SEARCH_VERB => {
+            crate::file_index_host::handle(args, peer, caller_privileged)
+                .await
+                .map_err(|error| VerbError::new(error.kind, error.message))
+        }
         "svc.personal_settings.read" | "svc.personal_settings.write" => {
             crate::personal_settings::handle(&feature_id, args, peer)
                 .await
