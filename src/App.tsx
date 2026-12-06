@@ -41,7 +41,6 @@ import { getCalculatorGateGeneration } from "./hooks/startupWindow";
 import { FlowSettingsRecovery } from "./components/startup/FlowSettingsRecovery";
 import { AuthModeProvider, useAuthMode, type AuthMode } from "./context/AuthModeContext";
 import UsbHidApprovalDialog from "./components/shared/UsbHidApprovalDialog";
-import useRdpIdleDisconnect from "./hooks/useRdpIdleDisconnect";
 import useRdpIncomingDismount from "./hooks/useRdpIncomingDismount";
 import useRdpIncomingIdleSignout from "./hooks/useRdpIncomingIdleSignout";
 import usePasteMonitor, {
@@ -92,6 +91,10 @@ import { useStartupSound } from "./hooks/useStartupSound";
 import { useActivePanelPoller } from "./hooks/useActivePanelPoller";
 import { useNetworkTrafficListener } from "./hooks/useNetworkTraffic";
 import IdlePauseMonitor from "./components/IdlePauseMonitor";
+import IdlePauseNotice from "./components/IdlePauseNotice";
+import RdpIdleMonitor from "./components/RdpIdleMonitor";
+import { setPollingSuspended } from "./lib/visiblePolling";
+import { markPanelPrioritized } from "./lib/panelEntryRefresh";
 import PanelSkeleton from "./components/shared/PanelSkeleton";
 import FleetSkeleton from "./components/shared/FleetSkeleton";
 import PanelErrorBoundary from "./components/PanelErrorBoundary";
@@ -145,7 +148,6 @@ function compareVersionStrings(a: string | null | undefined, b: string | null | 
 // dashboard waits for. Each needs its own Suspense boundary: a shared one would
 // hide an already open overlay while another loads.
 const ShredConfirmationDialog = lazy(importPanelWithRetry(() => import("./components/ShredConfirmationDialog")));
-const RdpIdleWarningDialog = lazy(importPanelWithRetry(() => import("./components/RdpIdleWarningDialog")));
 const InstallProDialog = lazy(importPanelWithRetry(() => import("./components/InstallProDialog")));
 const UpdateFlowDialog = lazy(importPanelWithRetry(() => import("./components/UpdateFlowDialog")));
 const GuideHost = lazy(importPanelWithRetry(() => import("./components/guide/GuideHost")));
@@ -611,36 +613,9 @@ function AppContent({ splashDone, onSplashComplete }: {
     processElevated,
   ]);
 
-  // RDP idle disconnect (Idle Session Monitor) -- runs globally so the
-  // warning dialog appears on any panel. Paid feature: gated by
-  // useEntitlements so a free user with the toggle persisted from a
-  // prior trial doesn't keep getting auto-disconnected.
-  const rdpIdleEnabledIdeal = appSettings?.ideal?.privacy?.tracking?.rdpIdleDisconnectEnabled ?? false;
-  const rdpIdleEnabled   = hasPaid && rdpIdleEnabledIdeal;
-  const rdpIdleTimeout   = appSettings?.ideal?.privacy?.tracking?.rdpIdleDisconnectTimeout ?? 120;
-  const rdpIdleWarningSeconds = Math.max(5, appSettings?.ideal?.privacy?.tracking?.rdpIdleWarningSeconds ?? 5);
-  const rdpClearCache    = appSettings?.ideal?.privacy?.tracking?.rdpClearCacheOnDisconnect ?? true;
-  const rdpRemoveCreds   = appSettings?.ideal?.privacy?.tracking?.rdpRemoveCredsOnDisconnect ?? false;
-  const rdpDismountVaultsCfg = appSettings?.ideal?.privacy?.tracking?.rdpDismountVaultsOnDisconnect ?? false;
+  // RDP idle disconnect (Idle Session Monitor) lives in <RdpIdleMonitor />.
   const rdpIncomingDismountCfg = appSettings?.ideal?.tweaks?.rdp?.incomingDismountOnEmpty ?? false;
   const rdpIncomingSignOffOnDisconnectCfg = appSettings?.ideal?.tweaks?.rdp?.incomingSignOffOnDisconnect ?? false;
-  const rdpIdleDisabledReason = !rdpIdleEnabledIdeal
-    ? "toggle off"
-    : entitlementLoading
-      ? "waiting for entitlement check"
-      : !hasPaid
-        ? "paid entitlement missing"
-        : "disabled";
-  const rdpIdle = useRdpIdleDisconnect(
-    rdpIdleEnabled,
-    rdpIdleTimeout,
-    rdpIdleWarningSeconds,
-    rdpClearCache,
-    rdpRemoveCreds,
-    false,
-    rdpDismountVaultsCfg,
-    rdpIdleDisabledReason,
-  );
   // RDP Incoming idle sign-out — app-side enforcement. Watches each incoming
   // session's idle time and signs it off at the configured threshold (the
   // Group Policy set on enable only enforces at ~1-min resolution).
@@ -653,17 +628,6 @@ function AppContent({ splashDone, onSplashComplete }: {
     rdpIncomingSignOffOnDisconnectCfg,
   );
   useRdpIncomingIdleSignout(hasPaid && rdpIncomingIdleEnabledCfg, rdpIncomingIdleSeconds, rdpIncomingDismountCfg);
-
-  useEffect(() => {
-    console.log("[RdpIdle] Gate", {
-      enabled: rdpIdleEnabled,
-      toggle: rdpIdleEnabledIdeal,
-      hasPaid,
-      entitlementLoading,
-      timeoutSeconds: rdpIdleTimeout,
-      reason: rdpIdleEnabled ? "started" : rdpIdleDisabledReason,
-    });
-  }, [rdpIdleEnabled, rdpIdleEnabledIdeal, hasPaid, entitlementLoading, rdpIdleTimeout, rdpIdleDisabledReason]);
 
   // This launch-only aggregate deliberately follows real privileged rearm
   // completions below. Settings hydration, listeners, and inactive controls
@@ -1066,7 +1030,19 @@ function AppContent({ splashDone, onSplashComplete }: {
   // idle — that PowerShell spawn is the dominant cost on a constrained or heavily
   // shared box, so switching off animations alone would not deliver what the user
   // asked for when they enabled it.
-  useActivePanelPoller({ activePanel, paused: isIdlePaused || lowPerformance.active });
+  //
+  // Idle stops only the panel refresh (panelPollsPaused): the Rust-native CPU/RAM
+  // gauges are cheap and keep moving for someone watching a second monitor.
+  useActivePanelPoller({ activePanel, paused: lowPerformance.active, panelPollsPaused: isIdlePaused });
+  // Every useVisiblePolling caller elsewhere follows the same two reasons.
+  useEffect(() => {
+    setPollingSuspended("idle", isIdlePaused);
+    setPollingSuspended("low-performance", lowPerformance.active);
+  }, [isIdlePaused, lowPerformance.active]);
+  useEffect(() => () => {
+    setPollingSuspended("idle", false);
+    setPollingSuspended("low-performance", false);
+  }, []);
   useNetworkTrafficListener();
 
 
@@ -1121,7 +1097,10 @@ function AppContent({ splashDone, onSplashComplete }: {
     panelPrefetchRef.current?.enqueueIntent(manifest.id, manifest.importFn);
     if (manifest.refreshKey) {
       const refreshFn = (navigationStateRef.current.appState as unknown as Record<string, unknown>)[manifest.refreshKey];
-      if (typeof refreshFn === "function") void (refreshFn as (force: boolean) => unknown)(true);
+      if (typeof refreshFn === "function") {
+        markPanelPrioritized(panel, Date.now());
+        void (refreshFn as (force: boolean) => unknown)(true);
+      }
     }
   }, []);
 
@@ -1357,7 +1336,6 @@ function AppContent({ splashDone, onSplashComplete }: {
     setSoundEnabled(appSettings?.app?.sounds?.enabled ?? true);
   }, [appSettings?.app?.sounds?.enabled]);
 
-  const rdpIdleDialogMounted = useOpenLatch(rdpIdle.warningActive);
   const shredDialogMounted = useOpenLatch(isShredDialogOpen);
   const proInstallMounted = useOpenLatch(proInstallOpen);
   const updateFlowMounted = useOpenLatch(updateFlowOpen);
@@ -1410,25 +1388,18 @@ function AppContent({ splashDone, onSplashComplete }: {
               animate="animate"
               transition={panelTransition}
             >
-              {isIdlePaused ? (
-                <div className="h-full w-full flex items-center justify-center px-6">
-                  <div className="font-mono text-[11px] tracking-[1px] uppercase text-[var(--color-text-muted)] border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-4 py-3">
-                    Resource pause mode active due to inactivity. Move mouse or press any key to resume.
-                  </div>
-                </div>
-              ) : (
-                <PanelRoute
-                  panelId={activePanel}
-                  recoveryGeneration={panelRecoveryGeneration}
-                />
-              )}
+              <PanelRoute
+                panelId={activePanel}
+                recoveryGeneration={panelRecoveryGeneration}
+              />
             </motion.div>
           </Suspense>
           </PanelErrorBoundary>
         </AppShell>
       </div>
 
-      <IdlePauseMonitor idleMs={IDLE_PAUSE_MS} isIdlePaused={isIdlePaused} onIdlePausedChange={setIsIdlePaused} />
+      <IdlePauseMonitor idleMs={IDLE_PAUSE_MS} onIdlePausedChange={setIsIdlePaused} />
+      {isIdlePaused && <IdlePauseNotice />}
 
       {/* Background pollers — no UI, purely side effects */}
       <BackgroundPollers
@@ -1440,16 +1411,7 @@ function AppContent({ splashDone, onSplashComplete }: {
       <DeviceStateBridge />
       <UsbHidApprovalDialog />
 
-      <Suspense fallback={null}>
-        {rdpIdleDialogMounted && <RdpIdleWarningDialog
-          isOpen={rdpIdle.warningActive}
-          secondsLeft={rdpIdle.warningSecondsLeft}
-          idleSeconds={rdpIdle.secondsSinceActivity}
-          timeoutSeconds={rdpIdleTimeout}
-          warningWindowSeconds={rdpIdleWarningSeconds}
-          onDismiss={rdpIdle.snooze}
-        />}
-      </Suspense>
+      <RdpIdleMonitor />
 
       <Suspense fallback={null}>
         {shredDialogMounted && <ShredConfirmationDialog
