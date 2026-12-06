@@ -20,6 +20,15 @@ pub enum Kind {
     Folders,
 }
 
+/// Which matches survive when there are more than the caller asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Order {
+    #[default]
+    Relevance,
+    ModifiedDesc,
+    SizeDesc,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Query {
     pub terms: Vec<Term>,
@@ -33,6 +42,10 @@ pub struct Query {
     pub modified_before: Option<u32>,
     /// Folder the results must be inside.
     pub scope: Option<String>,
+    pub order: Order,
+    /// Absolute folder paths whose contents (and the folders themselves) never match,
+    /// whatever `scope` says. Set by the caller, never parsed from text.
+    pub excluded_folders: Vec<String>,
 }
 
 impl Query {

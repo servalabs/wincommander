@@ -8,4 +8,7 @@ mod score;
 
 pub use dates::Clock;
 pub use exec::{search, Found, Hit};
-pub use parse::{parse, Kind, Query, Term, MAX_TERMS};
+pub use parse::{parse, Kind, Order, Query, Term, MAX_TERMS};
+
+#[cfg(test)]
+mod live_table_tests;

@@ -1,18 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The in-memory name table for one volume: one row per file name, columns side by side.
+use std::collections::HashMap;
 
 pub const FLAG_DIRECTORY: u8 = 1;
 pub const FLAG_HIDDEN: u8 = 2;
 pub const FLAG_SYSTEM: u8 = 4;
 pub const FLAG_REPARSE: u8 = 8;
+/// The name no longer exists. The row stays so that row numbers never move.
+pub const FLAG_DEAD: u8 = 16;
 /// Extension id for "no extension" and for extensions beyond the table's capacity.
 pub const NO_EXTENSION: u16 = 0;
 
-/// Rows are ordered folders first (each after its parent), then files grouped by folder.
-/// Row 0 is the volume root.
+pub(crate) const ATTRIBUTE_HIDDEN: u32 = 0x2;
+pub(crate) const ATTRIBUTE_SYSTEM: u32 = 0x4;
+pub(crate) const ATTRIBUTE_DIRECTORY: u32 = 0x10;
+pub(crate) const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+/// Longest parent chain followed before the table is treated as damaged.
+pub(crate) const MAX_PARENT_DEPTH: usize = 512;
+
+mod edit;
+mod tree;
+pub(crate) use edit::NewRow;
+
+/// One row per file name, root at row 0. The build writes folders first (each after its
+/// parent, breadth first) then files grouped by folder, so within each of those two blocks
+/// `parent` never decreases. Rows appended later may sit anywhere relative to their parent,
+/// so nothing outside the build may rely on "a parent row is lower than its child".
 #[derive(Debug, Default)]
 pub struct VolumeIndex {
+    /// Folders written by the build, root included.
     pub(crate) folder_count: u32,
+    /// Rows written by the build; everything after was appended.
+    pub(crate) base_len: u32,
+    pub(crate) dead_rows: u32,
     /// Lower-cased names back to back; the search scans this.
     pub(crate) lower: Vec<u8>,
     pub(crate) lower_end: Vec<u32>,
@@ -27,9 +47,15 @@ pub struct VolumeIndex {
     pub(crate) extension: Vec<u16>,
     pub(crate) prior: Vec<i8>,
     pub(crate) extensions: Vec<Box<str>>,
+    /// A renamed or moved folder's old row, to the row that replaced it.
+    forward: HashMap<u32, u32>,
+    /// Every old row that now leads to a folder, so its children can be listed.
+    forward_sources: HashMap<u32, Vec<u32>>,
+    appended_children: HashMap<u32, Vec<u32>>,
 }
 
 impl VolumeIndex {
+    /// Rows of every kind, dead ones included.
     pub fn len(&self) -> usize {
         self.parent.len()
     }
@@ -38,8 +64,17 @@ impl VolumeIndex {
         self.parent.is_empty()
     }
 
+    /// Folders the build wrote; later folders are not counted.
     pub fn folder_count(&self) -> usize {
         self.folder_count as usize
+    }
+
+    pub fn dead_count(&self) -> usize {
+        self.dead_rows as usize
+    }
+
+    pub fn is_dead(&self, row: usize) -> bool {
+        self.flags[row] & FLAG_DEAD != 0
     }
 
     pub(crate) fn lower_range(&self, row: usize) -> (usize, usize) {
@@ -78,42 +113,6 @@ impl VolumeIndex {
         self.modified[row]
     }
 
-    pub fn path(&self, row: usize) -> String {
-        let mut chain = vec![row];
-        let mut at = row;
-        while at != 0 {
-            at = self.parent[at] as usize;
-            chain.push(at);
-        }
-        let mut path = String::new();
-        for (index, row) in chain.iter().rev().enumerate() {
-            if index > 0 {
-                path.push('\\');
-            }
-            path.push_str(self.name(*row));
-        }
-        if row == 0 {
-            path.push('\\');
-        }
-        path
-    }
-
-    /// Row of the folder at `path` ("C:\Users\x"), compared without regard to case.
-    pub fn find_folder(&self, path: &str) -> Option<usize> {
-        let mut parts = path.split(['\\', '/']).filter(|part| !part.is_empty());
-        if !parts.next()?.eq_ignore_ascii_case(self.name(0)) {
-            return None;
-        }
-        let mut at = 0usize;
-        for part in parts {
-            let wanted = part.to_lowercase();
-            at = (1..self.folder_count as usize).find(|&row| {
-                self.parent[row] as usize == at && self.lower_name(row) == wanted.as_bytes()
-            })?;
-        }
-        Some(at)
-    }
-
     pub fn extension_id(&self, lower_extension: &str) -> Option<u16> {
         self.extensions
             .iter()
@@ -128,6 +127,35 @@ impl VolumeIndex {
             + self.display.len()
             + rows * (4 + 4 + 4 + 8 + 4 + 1 + 2 + 1)
             + self.extensions.iter().map(|e| e.len() + 16).sum::<usize>()
+            + (self.forward.len() + self.appended_children.len()) * 16
+    }
+}
+
+pub(crate) fn flags_for(attributes: u32, is_directory: bool) -> u8 {
+    let mut flags = 0;
+    for (attribute, flag) in [
+        (ATTRIBUTE_HIDDEN, FLAG_HIDDEN),
+        (ATTRIBUTE_SYSTEM, FLAG_SYSTEM),
+        (ATTRIBUTE_REPARSE_POINT, FLAG_REPARSE),
+    ] {
+        if attributes & attribute != 0 {
+            flags |= flag;
+        }
+    }
+    if is_directory {
+        flags |= FLAG_DIRECTORY;
+    }
+    flags
+}
+
+/// The one lower-casing rule for names, shared by the build, the live updates and queries.
+pub(crate) fn lowercase_into(name: &str, out: &mut String) {
+    out.clear();
+    if name.is_ascii() {
+        out.push_str(name);
+        out.make_ascii_lowercase();
+    } else {
+        out.extend(name.chars().flat_map(char::to_lowercase));
     }
 }
 

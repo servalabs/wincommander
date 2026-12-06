@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use crate::index::{
-    extension_of, filetime_to_unix, VolumeIndex, FLAG_DIRECTORY, FLAG_HIDDEN, FLAG_REPARSE,
-    FLAG_SYSTEM, NO_EXTENSION,
+    extension_of, filetime_to_unix, flags_for, lowercase_into, VolumeIndex, ATTRIBUTE_HIDDEN,
+    ATTRIBUTE_SYSTEM, NO_EXTENSION,
 };
 use crate::ntfs::Scan;
 use crate::prior::{FolderRank, HIDDEN_FILE_PENALTY};
@@ -13,9 +13,6 @@ use crate::prior::{FolderRank, HIDDEN_FILE_PENALTY};
 const ROOT_RECORD: usize = 5;
 const FIRST_ORDINARY_RECORD: usize = 24;
 const UNPLACED: u32 = u32::MAX;
-const ATTRIBUTE_HIDDEN: u32 = 0x2;
-const ATTRIBUTE_SYSTEM: u32 = 0x4;
-const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 #[derive(Clone, Copy, Default)]
 struct Meta {
@@ -35,8 +32,19 @@ struct NameRef {
     len: u32,
 }
 
+/// A finished table plus the map the live updates need to find a folder by its file record.
+pub struct Built {
+    pub index: VolumeIndex,
+    /// File record number of every folder, to its row.
+    pub folder_rows: HashMap<u32, u32>,
+}
+
 /// `label` is the volume's display root, e.g. `C:`.
 pub fn build(label: &str, scan: &Scan) -> VolumeIndex {
+    build_table(label, scan).index
+}
+
+pub fn build_table(label: &str, scan: &Scan) -> Built {
     let slots = (scan.record_slots as usize).min(UNPLACED as usize - 1);
     let metas = collect_metas(scan, slots);
     let (mut folders, files) = collect_names(scan, &metas);
@@ -107,7 +115,15 @@ pub fn build(label: &str, scan: &Scan) -> VolumeIndex {
         }
         writer.push(text, *parent_row, meta, prior);
     }
-    writer.finish(placed_folders.len() as u32 + 1)
+    let folder_rows = queue
+        .iter()
+        .enumerate()
+        .map(|(row, record)| (*record, row as u32))
+        .collect();
+    Built {
+        index: writer.finish(placed_folders.len() as u32 + 1),
+        folder_rows,
+    }
 }
 
 fn is_hidden(meta: Meta) -> bool {
@@ -193,14 +209,7 @@ impl Writer {
     }
 
     fn push(&mut self, name: &str, parent_row: u32, meta: Meta, prior: i8) {
-        self.lower_scratch.clear();
-        if name.is_ascii() {
-            self.lower_scratch.push_str(name);
-            self.lower_scratch.make_ascii_lowercase();
-        } else {
-            self.lower_scratch
-                .extend(name.chars().flat_map(char::to_lowercase));
-        }
+        lowercase_into(name, &mut self.lower_scratch);
         let extension = if meta.is_directory {
             None
         } else {
@@ -219,19 +228,7 @@ impl Writer {
                 None => NO_EXTENSION,
             },
         };
-        let mut flags = 0;
-        for (attribute, flag) in [
-            (ATTRIBUTE_HIDDEN, FLAG_HIDDEN),
-            (ATTRIBUTE_SYSTEM, FLAG_SYSTEM),
-            (ATTRIBUTE_REPARSE_POINT, FLAG_REPARSE),
-        ] {
-            if meta.attributes & attribute != 0 {
-                flags |= flag;
-            }
-        }
-        if meta.is_directory {
-            flags |= FLAG_DIRECTORY;
-        }
+        let flags = flags_for(meta.attributes, meta.is_directory);
         let index = &mut self.index;
         index.lower.extend_from_slice(self.lower_scratch.as_bytes());
         index.lower_end.push(index.lower.len() as u32);
@@ -251,6 +248,7 @@ impl Writer {
 
     fn finish(mut self, folder_count: u32) -> VolumeIndex {
         self.index.folder_count = folder_count;
+        self.index.base_len = self.index.len() as u32;
         self.index.lower.shrink_to_fit();
         self.index.display.shrink_to_fit();
         self.index

@@ -2,14 +2,21 @@
 //! File name search over whole volumes.
 //!
 //! A volume's file table is read once into a compact in-memory table
-//! ([`VolumeIndex`]); a query is a parallel scan of that table, ranked.
+//! ([`VolumeIndex`]); a query is a parallel scan of that table, ranked. The change
+//! journal then keeps the table current, and [`FileIndexHost`] runs all of it for a service.
 mod build;
+mod disk;
+mod host;
 mod index;
+mod live;
 pub mod ntfs;
 mod prior;
 pub mod query;
+#[cfg(test)]
+mod testing;
 
 pub use build::build;
+pub use host::{EligibleVolume, FileIndexHost, HostAnswer, HostKind, HostOrder, HostQuery};
 pub use index::VolumeIndex;
 
 /// One result, ready to show.
@@ -46,12 +53,8 @@ pub fn search_volumes(
         merged.extend(found.hits.into_iter().map(|hit| (volume, hit)));
     }
     merged.sort_by_key(|(volume, hit)| {
-        (
-            std::cmp::Reverse(hit.score),
-            std::cmp::Reverse(hit.tie),
-            *volume,
-            hit.row,
-        )
+        let (key, row) = hit.sort_key(query.order);
+        (key, *volume, row)
     });
     merged.truncate(limit);
     let hits = merged

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Run a parsed query over one volume's name table.
+use std::cmp::Reverse;
+
 use memchr::memmem::Finder;
 use rayon::prelude::*;
 
 use super::limits::Limits;
-use super::parse::{Query, Term};
+use super::parse::{Order, Query, Term};
 use super::score::{matches_pattern, pattern_anchor, recency, score, WordMatch, PRIOR_WEIGHT};
-use crate::index::VolumeIndex;
+use crate::index::{VolumeIndex, MAX_PARENT_DEPTH};
 
 /// Rows handed to one worker at a time.
 const CHUNK_ROWS: usize = 1 << 16;
@@ -17,15 +19,21 @@ pub struct Hit {
     pub score: i32,
     /// Breaks equal scores: shorter names first, or newer files for limit-only queries.
     pub tie: u32,
+    pub modified: u32,
+    pub size: u64,
 }
 
 impl Hit {
-    fn order(&self) -> (std::cmp::Reverse<i32>, std::cmp::Reverse<u32>, u32) {
-        (
-            std::cmp::Reverse(self.score),
-            std::cmp::Reverse(self.tie),
-            self.row,
-        )
+    /// Smaller sorts first. The row number settles every remaining tie, so the same
+    /// table always gives the same order and pages line up.
+    pub fn sort_key(&self, order: Order) -> (Reverse<[i64; 3]>, u32) {
+        let (score, tie) = (self.score as i64, self.tie as i64);
+        let key = match order {
+            Order::Relevance => [score, tie, 0],
+            Order::ModifiedDesc => [self.modified as i64, score, tie],
+            Order::SizeDesc => [self.size.min(i64::MAX as u64) as i64, score, tie],
+        };
+        (Reverse(key), self.row)
     }
 }
 
@@ -52,6 +60,7 @@ struct Plan<'a> {
     all_bits: u8,
     text_bits: u8,
     limit: usize,
+    order: Order,
     now: u32,
 }
 
@@ -60,14 +69,16 @@ struct Best {
     hits: Vec<Hit>,
     total: u64,
     limit: usize,
+    order: Order,
 }
 
 impl Best {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, order: Order) -> Self {
         Self {
             hits: Vec::new(),
             total: 0,
             limit,
+            order,
         }
     }
 
@@ -81,7 +92,9 @@ impl Best {
 
     fn trim(&mut self) {
         if self.hits.len() > self.limit {
-            self.hits.select_nth_unstable_by_key(self.limit, Hit::order);
+            let order = self.order;
+            self.hits
+                .select_nth_unstable_by_key(self.limit, |hit| hit.sort_key(order));
             self.hits.truncate(self.limit);
         }
     }
@@ -106,6 +119,7 @@ pub fn search(index: &VolumeIndex, query: &Query, limit: usize, now: u32) -> Fou
         all_bits: 0,
         text_bits: 0,
         limit: limit.max(1),
+        order: query.order,
         now,
     };
     for term in &query.terms {
@@ -141,7 +155,7 @@ pub fn search(index: &VolumeIndex, query: &Query, limit: usize, now: u32) -> Fou
         plan.matching_rows()
     };
     let mut hits = best.hits;
-    hits.sort_unstable_by_key(Hit::order);
+    hits.sort_unstable_by_key(|hit| hit.sort_key(query.order));
     hits.truncate(limit);
     Found {
         total: best.total,
@@ -156,7 +170,7 @@ impl Plan<'_> {
             .into_par_iter()
             .with_min_len(CHUNK_ROWS)
             .fold(
-                || Best::new(self.limit),
+                || Best::new(self.limit, self.order),
                 |mut best, row| {
                     let name = self.index.lower_name(row);
                     if row != 0
@@ -169,12 +183,14 @@ impl Plan<'_> {
                             score: self.index.prior[row] as i32 * PRIOR_WEIGHT
                                 + recency(modified, self.now),
                             tie: modified,
+                            modified,
+                            size: self.index.size[row],
                         });
                     }
                     best
                 },
             )
-            .reduce(|| Best::new(self.limit), Best::merge)
+            .reduce(|| Best::new(self.limit, self.order), Best::merge)
     }
 
     fn matching_rows(&self) -> Best {
@@ -191,7 +207,7 @@ impl Plan<'_> {
         seen.par_chunks(CHUNK_ROWS)
             .enumerate()
             .fold(
-                || Best::new(self.limit),
+                || Best::new(self.limit, self.order),
                 |mut best, (chunk, own)| {
                     for (offset, own) in own.iter().enumerate() {
                         if *own != 0 {
@@ -204,7 +220,7 @@ impl Plan<'_> {
                     best
                 },
             )
-            .reduce(|| Best::new(self.limit), Best::merge)
+            .reduce(|| Best::new(self.limit, self.order), Best::merge)
     }
 
     fn mark(&self, word: &Word<'_>, first_row: usize, seen: &mut [u8]) {
@@ -242,8 +258,12 @@ impl Plan<'_> {
         // so "invoices acme" finds acme.pdf inside Invoices.
         let mut missing = self.all_bits & !own;
         let mut at = row;
-        while missing != 0 && at != 0 {
-            at = index.parent[at] as usize;
+        for _ in 0..MAX_PARENT_DEPTH {
+            if missing == 0 || at == 0 {
+                break;
+            }
+            // A folder that was renamed counts under its new name, not the old row's.
+            at = index.live_parent(at)?;
             missing &= !(seen[at] & self.text_bits);
         }
         if missing != 0
@@ -264,6 +284,8 @@ impl Plan<'_> {
             row: row as u32,
             score: score(name, words, index.prior[row], index.modified[row], self.now),
             tie: u32::MAX - name.len() as u32,
+            modified: index.modified[row],
+            size: index.size[row],
         })
     }
 }

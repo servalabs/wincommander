@@ -24,6 +24,12 @@ pub struct Handle(HANDLE);
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
 
+impl Handle {
+    pub fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
