@@ -273,6 +273,26 @@ an older host index removes its active records but is not secure erasure of
 previous disk data. Content already returned to another process cannot be
 recalled. Unsupported driver identities fail closed.
 
+## File-name index in the service
+
+The WinCommander service holds, in memory only, the names, sizes and dates of
+files on fixed NTFS volumes that `wincmd-volume` reports as not private. A
+volume is re-checked on every search and is dropped when its identity changes,
+so a drive letter reused by a private volume is not indexed. The service reads
+the NTFS change journal and never creates one. The table is released after 30
+idle minutes; until then names of files deleted since the last search can
+remain in service memory.
+
+The search verb requires a caller in the active interactive session. The
+caller's identity comes from the authenticated pipe peer. A caller who is not
+an elevated administrator does not receive names inside another user's profile
+folder, and that exclusion is applied before results are paged, so neither a
+page nor its "more results" flag reveals an excluded name. This is weaker than
+a per-file access check: names in other folders that the caller cannot list
+are returned, as with the Everything service. The reply carries no match
+count. The desktop app additionally applies the private-volume row policy
+described above. Queries, paths and names are not logged.
+
 ## Privacy and managed monitoring
 
 For a plain-language list of what runs on the PC, what Fleet can and cannot do,

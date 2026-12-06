@@ -107,6 +107,25 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   frontend job milestones. It stores no paths, settings values, command
   arguments, licence material, or error text.
 
+## File search
+
+- Filename search asks a built-in index held by the WinCommander service. A
+  query is a parallel scan of an in-memory name table; nothing is started per
+  query. The typing delay before a search is 80 ms. When the index is being
+  prepared the panel retries on its own; when it is unavailable the Everything
+  path is used.
+- One development machine (16 threads, NVMe, 3.08 million names on two
+  volumes), engine only, without the service pipe or the row privacy filter:
+  first read and build 1.5 s and 2.2 s per volume, a typical query about 6 ms,
+  a single-letter query about 42 ms, about 225 MB of memory while loaded. The
+  previous path on the same machine cost 70–140 ms per helper-process call
+  plus a 300 ms typing delay. End-to-end time through the installed service
+  has not been measured.
+- Content search no longer re-reads every indexed file at start. On a copy of
+  one real index (1,040 MB, 252 files on disk) a single session left 111 MB in
+  12 files, and the next start took 1.2 s. That is one index on one machine,
+  not a general figure.
+
 ## File-icon reuse
 
 Native icon lookup keeps the existing eight-request concurrency limit and

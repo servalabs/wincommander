@@ -212,10 +212,21 @@ the backend and private component before execution.
 
 ### Search and automation surface
 
-- Fast local filename search through the supported Everything integration.
+- Local filename search from a built-in index of fixed NTFS volumes, held in
+  memory by the WinCommander service: words in any order, words supplied by a
+  parent folder, `*`/`?` patterns, kind, type, size and date limits, ranked
+  results. The index follows the NTFS change journal, writes nothing to disk and
+  is released after 30 idle minutes. A caller who is not an elevated
+  administrator never receives names inside another user's profile folder.
+  Tests cover the engine, including a create/rename/move/delete round trip on a
+  real volume; the path through the installed service is not verified here.
+- When the built-in index cannot answer (service absent, no eligible volume),
+  filename search uses the supported Everything integration.
 - Instant Search installation checks both Everything and its separate search CLI,
   repairs missing components, and verifies their presence before reporting success.
-- Local keyword search inside supported document and text formats.
+- Local keyword search inside supported document and text formats. All words are
+  required; any-word matching is used only when that finds nothing. At start only
+  new or changed files are re-read, and documents for removed files are deleted.
 - Selected VeraCrypt folders keep filename/content indexes inside their mounted
   volume. Existing indexes support read-only access; writable mounts reconcile
   changes. Private results disappear after locking. See the
