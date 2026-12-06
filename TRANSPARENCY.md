@@ -213,6 +213,12 @@ A managed device checks in regularly and sends:
 - **Health.** Disk encryption, Defender state, hotfix age, OS version. Also
   the BitLocker boot protector, and the hostname and agent version.
 - **Resources.** CPU, memory, disk (with disk names) and network use.
+- **Directory details.** Whether the PC is joined to an Active Directory
+  domain, to Entra ID, to both or to neither; the domain name; where the
+  computer sits in the directory (its distinguished name and site); and the
+  **account name of the signed-in user** the agent runs as, whether that is a
+  domain, local or Entra ID account, and whether it is a local administrator.
+  These are read from the PC itself; the agent does not query the domain.
 - **Inventory, daily.** Installed programs with name, version, publisher and
   install folder, plus Chocolatey package names and versions.
 - **Capability status.** Including whether dispatch is on.

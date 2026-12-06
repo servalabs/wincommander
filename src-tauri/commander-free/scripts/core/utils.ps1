@@ -83,8 +83,97 @@ function Set-RegistryValueSafe {
         [ValidateSet("DWord", "String", "QWord", "Binary", "MultiString", "ExpandString")]
         [string]$Type = "DWord"
     )
+    Assert-WCNotDomainPolicy -Path $Path -Name $Name
     if (!(Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
     Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type $Type -Force
+}
+
+# On a domain-joined PC a Group Policy Object can own a registry policy value.
+# Writing it flips back at the next policy refresh; deleting it drops the
+# organization's setting until then. Refuse instead, and refuse when ownership
+# cannot be read: an unreadable answer is never treated as "not managed".
+$script:WCDomainPolicyState = $null
+
+function Get-WCDomainPolicyState {
+    if ($null -ne $script:WCDomainPolicyState) { return $script:WCDomainPolicyState }
+    $state = @{ joined = $null; scopes = @{} }
+    try {
+        $computer = Get-CimInstance -ClassName Win32_ComputerSystem -OperationTimeoutSec 5 -ErrorAction Stop
+        if ($null -ne $computer.PartOfDomain) { $state.joined = [bool]$computer.PartOfDomain }
+    }
+    catch {}
+    $script:WCDomainPolicyState = $state
+    return $state
+}
+
+function Get-WCDomainPolicyScope {
+    param([Parameter(Mandatory = $true)][ValidateSet('HKLM', 'HKCU')][string]$Hive)
+    $state = Get-WCDomainPolicyState
+    if ($state.scopes.ContainsKey($Hive)) { return $state.scopes[$Hive] }
+    $scope = @{ readable = $false; owners = @{} }
+    $namespace = 'root\rsop\computer'
+    if ($Hive -eq 'HKCU') {
+        $namespace = 'root\rsop\user\' + ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -replace '-', '_')
+    }
+    try {
+        # Windows records applied policy only while this logging is on.
+        $logging = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name 'RSoPLogging' -ErrorAction SilentlyContinue
+        if ($logging -and $logging.RSoPLogging -eq 0) { throw 'Group Policy result logging is turned off.' }
+        $gpoNames = @{}
+        foreach ($gpo in @(Get-CimInstance -Namespace $namespace -ClassName RSOP_GPO -OperationTimeoutSec 5 -ErrorAction Stop)) {
+            $gpoNames[[string]$gpo.id] = [string]$gpo.name
+        }
+        foreach ($row in @(Get-CimInstance -Namespace $namespace -ClassName RSOP_RegistryPolicySetting -Filter 'precedence=1' -OperationTimeoutSec 5 -ErrorAction Stop)) {
+            $gpoId = [string]$row.GPOID
+            if ($gpoId -eq 'LocalGPO') { continue }
+            $owner = if ($gpoNames[$gpoId]) { $gpoNames[$gpoId] } else { $gpoId }
+            $scope.owners[(([string]$row.registryKey).Trim('\') + '|' + [string]$row.valueName).ToLowerInvariant()] = $owner
+        }
+        $scope.readable = $true
+    }
+    catch {
+        # A user that no Group Policy has been applied to has no result namespace.
+        if ($Hive -eq 'HKCU' -and [string]$_.Exception.NativeErrorCode -eq 'InvalidNamespace') { $scope.readable = $true }
+    }
+    $state.scopes[$Hive] = $scope
+    return $scope
+}
+
+function Assert-WCNotDomainPolicy {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Name,
+        [switch]$Subtree
+    )
+    if ($Path -notmatch '\\Policies(\\|$)') { return }
+    if ($Path -notmatch '^(?:Microsoft\.PowerShell\.Core\\)?(?:Registry::)?(HKLM|HKEY_LOCAL_MACHINE|HKCU|HKEY_CURRENT_USER):?\\(.+)$') { return }
+    $hive = if ($Matches[1] -in @('HKLM', 'HKEY_LOCAL_MACHINE')) { 'HKLM' } else { 'HKCU' }
+    $subKey = $Matches[2].Trim('\')
+    $key = $subKey.ToLowerInvariant()
+    if ((Get-WCDomainPolicyState).joined -eq $false) { return }
+    # Callers that pass -ErrorAction SilentlyContinue would otherwise swallow the
+    # refusal and carry on to the write.
+    $ErrorActionPreference = 'Stop'
+
+    $scope = Get-WCDomainPolicyScope -Hive $hive
+    if (-not $scope.readable) {
+        throw "Not changed: WinCommander could not read this PC's Group Policy results, so it cannot tell whether your organization controls this setting."
+    }
+    $owner = $null
+    if ($Subtree) {
+        foreach ($entry in $scope.owners.GetEnumerator()) {
+            $ownedKey = ([string]$entry.Key).Split('|')[0]
+            if ($ownedKey -eq $key -or $ownedKey.StartsWith($key + '\')) { $owner = $entry.Value; break }
+        }
+    }
+    else {
+        $owner = $scope.owners[$key + '|' + ([string]$Name).ToLowerInvariant()]
+        # A row without a value name means the policy manages the whole key.
+        if (-not $owner) { $owner = $scope.owners[$key + '|'] }
+    }
+    if ($owner) {
+        throw "Not changed: your organization's Group Policy '$owner' controls this setting ($hive\$subKey)."
+    }
 }
 
 function Get-ParentProcessPath {
@@ -897,6 +986,9 @@ function Invoke-7Erase {
         [ValidateRange(1, 7)]
         [int]$Passes = $script:WC_SHRED_PASSES
     )
+
+    if ($Type -eq 'RegistryProperty' -and $Name) { Assert-WCNotDomainPolicy -Path $Path -Name $Name }
+    elseif ($Type -eq 'Registry') { Assert-WCNotDomainPolicy -Path $Path -Subtree }
 
     # Track recursion depth so we issue TRIM exactly once per outermost erase
     # operation — not once per file in a directory walk.

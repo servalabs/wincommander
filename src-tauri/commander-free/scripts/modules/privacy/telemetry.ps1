@@ -1437,6 +1437,10 @@ function Enable-WMIAutologgers {
 function Disable-RSoPLogging {
     Assert-IsAdmin
     try {
+        # This stops background Group Policy refresh, which a domain PC relies on.
+        if ((Get-WCDomainPolicyState).joined -ne $false) {
+            throw "Not changed: this PC is on a domain, or that could not be checked. Turning this off would stop your organization's Group Policy from refreshing."
+        }
         Set-RegistryValueSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableBkGndGroupPolicy" -Value 1 -Type DWord
         Set-RegistryValueSafe -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Name "DisableLogonBackgroundImage" -Value 0 -Type DWord
         @{ status = "disabled" }

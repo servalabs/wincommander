@@ -10,6 +10,18 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- On a PC joined to an Active Directory domain, WinCommander no longer writes
+  or removes a policy value that a domain Group Policy Object controls. The
+  change is refused with the name of the Group Policy Object, and is also
+  refused when the PC's Group Policy results cannot be read. This covers the
+  shared registry helpers; [WEAKNESSES.md](WEAKNESSES.md) lists what is not
+  covered yet. PCs that are not on a domain behave as before.
+- The tweak that turns off background Group Policy refresh is refused on a
+  domain PC.
+- Device details: the domain field is now empty on a PC that is not joined to
+  a domain (it used to hold the workgroup name), and local accounts in the
+  Administrators group are now marked as administrators (the check compared
+  names that never matched).
 - Scheduled erase no longer includes event log clearing, shadow copy deletion
   or NTFS change journal reset (category ids `eventLogs`, `shadowCopies`,
   `ntfsJournals`). A saved schedule that names one is skipped with a log line

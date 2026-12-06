@@ -294,6 +294,11 @@ not controlled by a per-cycle in-app consent switch. Deploying organizations
 are responsible for a lawful basis, clear notice, appropriate roles, retention,
 export controls, and employee/user rights in their jurisdiction.
 
+A Fleet-enrolled device also reports how it is joined (Active Directory
+domain, Entra ID, both or neither), its domain, its distinguished name and
+site, and the signed-in account name with its type and whether it is a local
+administrator. Console administrators of the organization can see these.
+
 Privacy Shield can save a screenshot of all screens and a webcam clip when it
 detects a phone or several faces, if capture is switched on. Those files are
 uploaded to the Fleet server only if the device's own user switches on "Send

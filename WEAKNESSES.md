@@ -84,6 +84,27 @@ not been validated in the named environment. Acceptance work is tracked in
 - `gen:types:check` and Rust checks need a Rust toolchain; the repository's
   development flow targets Windows PowerShell.
 
+## Domain-joined PCs
+
+- The Group Policy guard covers policy values written with
+  `Set-RegistryValueSafe` and removed with `Remove-ItemSecure`,
+  `Remove-RegistryValueSafe` or `Invoke-7Erase` (about 160 call sites). About
+  130 policy writes and removals still call the registry cmdlets directly and
+  are not guarded, mostly in `tweaks/system.ps1`, `tweaks/ui.ps1`,
+  `tweaks/server.ps1`, `tweaks/prevention.ps1`, `tweaks/security.ps1` and
+  `privacy/cleanup.ps1`; so are the Rust writers for Remote Desktop
+  redirection. On a domain PC those can still overwrite or remove a value that
+  a Group Policy Object controls until the next policy refresh.
+- The guard only looks at keys under a `Policies` path. A Group Policy Object
+  that sets a value elsewhere in the registry is not detected.
+- A toggle whose value comes from a Group Policy Object still shows as turned
+  on, and is not marked as managed by the organization until someone tries to
+  change it.
+- Several tweaks run `gpupdate /force` after a change. On a domain PC that is
+  away from its domain controllers this can be slow.
+- The guard has been tested against modelled Group Policy results and against
+  a real PC that is not on a domain. It has not been run on a domain-joined PC.
+
 ## Code health
 
 - Twenty source files that arrived with the 2026-11-16 merge are over the
