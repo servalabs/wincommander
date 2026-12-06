@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useEffect,
   useState,
@@ -90,7 +91,7 @@ import { OperationOverlay } from "./context/OperationContext";
 import { useStartupSound } from "./hooks/useStartupSound";
 import { useActivePanelPoller } from "./hooks/useActivePanelPoller";
 import { useNetworkTrafficListener } from "./hooks/useNetworkTraffic";
-import { useHasActiveWork } from "./hooks/useHasActiveWork";
+import IdlePauseMonitor from "./components/IdlePauseMonitor";
 import PanelSkeleton from "./components/shared/PanelSkeleton";
 import FleetSkeleton from "./components/shared/FleetSkeleton";
 import PanelErrorBoundary from "./components/PanelErrorBoundary";
@@ -187,17 +188,34 @@ function getLazyPanel(
   return component;
 }
 
-function PanelRoute({
+function FlowsPanelRoute({ recoveryGeneration }: { recoveryGeneration: number }) {
+  const { personalSettingsStatus } = useAppState();
+  if (personalSettingsStatus && (personalSettingsStatus.recoveryRequired || !personalSettingsStatus.canSave)) {
+    return <FlowSettingsRecovery recoveryRequired={personalSettingsStatus.recoveryRequired} />;
+  }
+  return <LoadedPanelRoute panelId="flows" recoveryGeneration={recoveryGeneration} />;
+}
+
+// Memoized and free of context reads: the active panel re-renders for its own
+// subscriptions, not for every render of the app root.
+const PanelRoute = memo(function PanelRoute({
   panelId,
   recoveryGeneration,
 }: {
   panelId: PanelId;
   recoveryGeneration: number;
 }) {
-  const { personalSettingsStatus } = useAppState();
-  if (panelId === "flows" && personalSettingsStatus && (personalSettingsStatus.recoveryRequired || !personalSettingsStatus.canSave)) {
-    return <FlowSettingsRecovery recoveryRequired={personalSettingsStatus.recoveryRequired} />;
-  }
+  if (panelId === "flows") return <FlowsPanelRoute recoveryGeneration={recoveryGeneration} />;
+  return <LoadedPanelRoute panelId={panelId} recoveryGeneration={recoveryGeneration} />;
+});
+
+function LoadedPanelRoute({
+  panelId,
+  recoveryGeneration,
+}: {
+  panelId: PanelId;
+  recoveryGeneration: number;
+}) {
   const manifest = PANEL_MANIFESTS.find((candidate) => candidate.id === panelId)
     ?? PANEL_MANIFESTS.find((candidate) => candidate.id === "dashboard");
   // KT: Dashboard is the initial, always-visible surface. Keeping it out of the
@@ -261,6 +279,10 @@ function AppContent({ splashDone, onSplashComplete }: {
   // lockHiddenPanels) so the borrowed-panel redirect can read lockedPanelIds.
   const appState = useAppState();
   const { productivityStatus, appSettings, patchAppSettings, startupComplete, startupError, retryStartup, startupDataState, runStartupJob, systemInfo } = appState;
+  // Navigation handlers read the latest values through this ref. Depending on
+  // them directly gave the handlers a new identity on every context change,
+  // which re-registered every listener that takes one.
+  const navigationStateRef = useRef({ appState, activePanel, canUseDevTools, isIdlePaused: false });
   const panelPrefetchRef = useRef<PanelPrefetchQueue | null>(null);
   const automaticUpdatesEnabled = appSettings?.app?.autoUpdate ?? true;
   const [processElevated, setProcessElevated] = useState<boolean | null>(null);
@@ -380,7 +402,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     return () => window.removeEventListener("license-updated", handler);
   }, [invalidateLicense]);
   const [isIdlePaused, setIsIdlePaused] = useState(false);
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  navigationStateRef.current = { appState, activePanel, canUseDevTools, isIdlePaused };
 
   const { data: licenseStatus, isLoading: isLicenseLoading } = useLicenseQuery();
   const licenseChecked = !isLicenseLoading;
@@ -1047,63 +1069,6 @@ function AppContent({ splashDone, onSplashComplete }: {
   useActivePanelPoller({ activePanel, paused: isIdlePaused || lowPerformance.active });
   useNetworkTrafficListener();
 
-  // Pause must NOT engage while a task is running (app install, applying
-  // toggles, self-destruct, etc). hasActiveWork combines TaskStatusContext
-  // running operations with in-flight run_backend_script invokes; either
-  // signal blocks pause arming and immediately un-pauses if work starts
-  // while the app is already idle-paused.
-  const hasActiveWork = useHasActiveWork();
-
-  const armIdleTimer = useCallback(() => {
-    if (idleTimerRef.current) {
-      clearTimeout(idleTimerRef.current);
-    }
-    if (hasActiveWork) return; // never arm while busy
-    idleTimerRef.current = setTimeout(() => {
-      setIsIdlePaused(true);
-    }, IDLE_PAUSE_MS);
-  }, [hasActiveWork]);
-
-  // If work begins while we're already paused, resume immediately so the
-  // user-triggered task isn't running behind the "Resource pause" overlay.
-  useEffect(() => {
-    if (hasActiveWork && isIdlePaused) {
-      setIsIdlePaused(false);
-    }
-  }, [hasActiveWork, isIdlePaused]);
-
-  useEffect(() => {
-    const onActivity = () => {
-      if (isIdlePaused) {
-        setIsIdlePaused(false);
-      }
-      armIdleTimer();
-    };
-
-    const activityEvents: Array<keyof WindowEventMap> = [
-      "mousemove",
-      "mousedown",
-      "keydown",
-      "wheel",
-      "touchstart",
-      "pointerdown",
-    ];
-
-    activityEvents.forEach((eventName) => {
-      window.addEventListener(eventName, onActivity, { passive: true });
-    });
-
-    armIdleTimer();
-
-    return () => {
-      activityEvents.forEach((eventName) => {
-        window.removeEventListener(eventName, onActivity as EventListener);
-      });
-      if (idleTimerRef.current) {
-        clearTimeout(idleTimerRef.current);
-      }
-    };
-  }, [armIdleTimer, isIdlePaused]);
 
   // Removed 2026-05: the `flow-key-press` Tauri-event bridge was the
   // KeySequenceTrigger's only data source. It had two crippling bugs:
@@ -1138,22 +1103,6 @@ function AppContent({ splashDone, onSplashComplete }: {
     return () => window.cancelAnimationFrame(frame);
   }, [appSettings, isLoading]);
 
-  // Restore last active panel from settings.json — DISABLED
-  // The user wants the app to always start on 'System Info' (Dashboard).
-  /*
-  const hasSeededPanel = useRef(false);
-  useEffect(() => {
-    if (!hasSeededPanel.current && appSettings?.app?.lastPanel) {
-      const restored = appSettings.app.lastPanel as PanelId;
-      const moduleId = getModuleForPanel(restored);
-      if (!moduleId || isModuleEnabled(appSettings?.app?.modules, moduleId)) {
-        setActivePanel(restored);
-      }
-      hasSeededPanel.current = true;
-    }
-  }, [appSettings?.app?.lastPanel, appSettings?.app?.modules]);
-  */
-
   useEffect(() => {
     const moduleId = getModuleForPanel(activePanel);
     if (moduleId && !isModuleEnabled(appSettings?.app?.modules, moduleId) && !tourActive) {
@@ -1171,10 +1120,10 @@ function AppContent({ splashDone, onSplashComplete }: {
     panelPrefetchRef.current?.keepRelevant(panel);
     panelPrefetchRef.current?.enqueueIntent(manifest.id, manifest.importFn);
     if (manifest.refreshKey) {
-      const refreshFn = (appState as unknown as Record<string, unknown>)[manifest.refreshKey];
+      const refreshFn = (navigationStateRef.current.appState as unknown as Record<string, unknown>)[manifest.refreshKey];
       if (typeof refreshFn === "function") void (refreshFn as (force: boolean) => unknown)(true);
     }
-  }, [appState]);
+  }, []);
 
   const preloadDiskCleanup = useCallback((priority: "background" | "idle") => {
     void runStartupJob({
@@ -1256,10 +1205,12 @@ function AppContent({ splashDone, onSplashComplete }: {
   }, []);
 
   const handlePanelChange = useCallback((panel: PanelId) => {
+    const { appState: latest, activePanel, canUseDevTools } = navigationStateRef.current;
+    const modules = latest.appSettings?.app?.modules;
     // The rail and command palette both omit Fleet for a standard user. Keep
     // the route guard as the enforcement backstop for a stale dev URL or a
     // custom `navigate-panel` event. This must not gate Secure Storage.
-    if (panel === "fleet" && !canOpenFleetNavigation(systemInfo?.isAdmin)) {
+    if (panel === "fleet" && !canOpenFleetNavigation(latest.systemInfo?.isAdmin)) {
       if (activePanel !== "dashboard") setActivePanel("dashboard");
       return;
     }
@@ -1273,7 +1224,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     // All step's `navigate-panel` was dropped here and its anchor never
     // mounted, breaking the tour from that step on (2026-07-26 fix). Only
     // navigation is relaxed — the module stays off.
-    if (moduleId && !isModuleEnabled(appSettings?.app?.modules, moduleId) && !isTourActive()) {
+    if (moduleId && !isModuleEnabled(modules, moduleId) && !isTourActive()) {
       return;
     }
     // Sidebar Dashboard always returns to the dashboard overview rather than
@@ -1291,9 +1242,7 @@ function AppContent({ splashDone, onSplashComplete }: {
       preloadDiskCleanup("background");
     }
     setActivePanel(panel);
-    // KT: Persist to settings.json so next session resumes on the same panel
-    patchAppSettings({ app: { lastPanel: panel } }).catch(reportSettingsWriteFailure);
-  }, [activePanel, patchAppSettings, appSettings?.app?.modules, canUseDevTools, preloadDiskCleanup, prioritizePanel, systemInfo?.isAdmin]);
+  }, [preloadDiskCleanup, prioritizePanel]);
 
   useEffect(() => {
     if (activePanel === "flows" && !canUseDevTools) setActivePanel("dashboard");
@@ -1347,17 +1296,16 @@ function AppContent({ splashDone, onSplashComplete }: {
         return;
       }
       setActivePanel("dashboard");
-      patchAppSettings({ app: { lastPanel: "dashboard" } }).catch(reportSettingsWriteFailure);
     };
     window.addEventListener("navigate-dashboard-view", handleDashboardViewNavigation as EventListener);
     return () => window.removeEventListener("navigate-dashboard-view", handleDashboardViewNavigation as EventListener);
-  }, [activePanel, patchAppSettings]);
+  }, [activePanel]);
 
   // KT: Sidebar hover prefetch — silently pre-fetches data when user hovers a nav item.
   // 300ms debounce (handled in Sidebar) prevents spam on quick mouse passes.
   // Manifest-driven: reads refreshKey from each panel's manifest.
   const handlePanelHover = useCallback((panel: PanelId) => {
-    if (isIdlePaused) return;
+    if (navigationStateRef.current.isIdlePaused) return;
     const manifest = PANEL_MANIFESTS.find((m) => m.id === panel);
     if (!manifest) return;
     void runStartupJob({
@@ -1374,10 +1322,10 @@ function AppContent({ splashDone, onSplashComplete }: {
     }
     if (manifest.refreshKey) {
       // Look up the refresh function on the AppContext by its key.
-      const refreshFn = (appState as unknown as Record<string, unknown>)[manifest.refreshKey];
+      const refreshFn = (navigationStateRef.current.appState as unknown as Record<string, unknown>)[manifest.refreshKey];
       if (typeof refreshFn === "function") void (refreshFn as (force: boolean) => unknown)(true);
     }
-  }, [appState, isIdlePaused, preloadDiskCleanup, runStartupJob]);
+  }, [preloadDiskCleanup, runStartupJob]);
   const handleShredRequest = useCallback((payload: string | string[]) => {
     const incoming = Array.isArray(payload) ? payload : [payload];
     setShredPaths(prev => {
@@ -1479,6 +1427,8 @@ function AppContent({ splashDone, onSplashComplete }: {
           </PanelErrorBoundary>
         </AppShell>
       </div>
+
+      <IdlePauseMonitor idleMs={IDLE_PAUSE_MS} isIdlePaused={isIdlePaused} onIdlePausedChange={setIsIdlePaused} />
 
       {/* Background pollers — no UI, purely side effects */}
       <BackgroundPollers

@@ -19,8 +19,10 @@ function subscribe(fn: () => void) {
   };
 }
 
+// A boolean snapshot: subscribers re-render when work starts or stops, not for
+// every call that begins or ends while other work is still in flight.
 function getSnapshot() {
-  return pending;
+  return pending > 0;
 }
 
 // Wrap any backend promise so the in-flight count tracks it. Counter is
@@ -37,5 +39,5 @@ export async function trackBackendWork<T>(work: Promise<T>): Promise<T> {
 }
 
 export function useHasActiveBackendWork(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot) > 0;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
