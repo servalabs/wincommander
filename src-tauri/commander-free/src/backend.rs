@@ -669,7 +669,50 @@ mod powershell_host_tests;
 const POWERSHELL_UTF8_OUTPUT: &str =
     "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n";
 
+/// Exit code and stderr marker of a block host whose script could not be
+/// compiled. Nothing in the script has run when a host reports this pair.
+const POWERSHELL_BLOCK_NOT_STARTED_EXIT: i32 = 222;
+const POWERSHELL_BLOCK_NOT_STARTED_MARKER: &str = "WINCMD_SCRIPT_NOT_STARTED";
+
+// `-Command -` makes the host treat stdin as typed input: it parses and runs a
+// module bundle statement by statement, which costs 0.5 to 2.5 seconds a call.
+// This bootstrap reads stdin once, as UTF-8, and runs it as one script block.
+// The first, guarded invocation only compiles the block (its leading statement
+// returns at once), so a script that fails to parse or is refused by the
+// antimalware scan is reported before any of it has run.
+const POWERSHELL_BLOCK_BOOTSTRAP: &str = concat!(
+    "$wcSource = [IO.StreamReader]::new([Console]::OpenStandardInput(), ",
+    "[Text.UTF8Encoding]::new($false)).ReadToEnd(); ",
+    "$wcProbe = $true; ",
+    "try { $wcBlock = [scriptblock]::Create('if ($wcProbe) { return }; ' + $wcSource); . $wcBlock } ",
+    "catch { [Console]::Error.Write('WINCMD_SCRIPT_NOT_STARTED'); exit 222 }; ",
+    "$wcProbe = $false; . $wcBlock"
+);
+
+/// Commands whose bundle a block host refused; they keep the earlier host for
+/// the rest of the session instead of paying for a refused start each time.
+static POWERSHELL_BLOCK_REFUSED: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+fn powershell_block_not_started(output: &std::process::Output) -> bool {
+    output.status.code() == Some(POWERSHELL_BLOCK_NOT_STARTED_EXIT)
+        && output.stdout.is_empty()
+        && output
+            .stderr
+            .starts_with(POWERSHELL_BLOCK_NOT_STARTED_MARKER.as_bytes())
+}
+
+/// Host that reads the script from stdin statement by statement.
 fn build_powershell_command() -> (Command, String) {
+    powershell_host("-")
+}
+
+/// Host that runs the whole of stdin as one script block.
+fn build_powershell_block_command() -> (Command, String) {
+    powershell_host(POWERSHELL_BLOCK_BOOTSTRAP)
+}
+
+fn powershell_host(script_source: &str) -> (Command, String) {
     let exe = resolve_powershell_path();
     let mut cmd = Command::new(&exe);
     // Note: Do NOT pass -WindowStyle Hidden here. When combined with the
@@ -683,7 +726,7 @@ fn build_powershell_command() -> (Command, String) {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        "-",
+        script_source,
     ])
     // A PowerShell 7 parent can otherwise make Windows PowerShell load incompatible modules.
     .env_remove("PSModulePath")
@@ -6558,7 +6601,15 @@ async fn run_backend_script_inner(
     );
 
     // Execute PowerShell via stdin (memory-only, never writes to disk)
-    let (mut cmd, ps_exe) = build_powershell_command();
+    let block_host = !POWERSHELL_BLOCK_REFUSED
+        .lock()
+        .map(|refused| refused.contains(&command))
+        .unwrap_or(true);
+    let (mut cmd, ps_exe) = if block_host {
+        build_powershell_block_command()
+    } else {
+        build_powershell_command()
+    };
 
     cmd.env("WINCMD_COMMAND", &command);
     #[cfg(feature = "amcache-snapshot-experimental")]
@@ -6634,13 +6685,31 @@ async fn run_backend_script_inner(
         .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
 
     const BACKEND_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
-    let output = process::wait_for_script(
-        child,
-        full_script,
-        &command,
-        timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT),
-    )
-    .await?;
+    let deadline = timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT);
+    let mut output =
+        process::wait_for_script(child, full_script.clone(), &command, deadline).await?;
+    if block_host && powershell_block_not_started(&output) {
+        // The block was refused before any statement ran, so running the same
+        // script through the earlier host cannot apply anything twice.
+        crate::log_message(
+            "warn",
+            &format!("[Backend] Command '{command}' could not start as one script block; using the statement host."),
+        );
+        if let Ok(mut refused) = POWERSHELL_BLOCK_REFUSED.lock() {
+            refused.insert(command.clone());
+        }
+        let (mut statement_host, _) = build_powershell_command();
+        for (name, value) in cmd.get_envs() {
+            match value {
+                Some(value) => statement_host.env(name, value),
+                None => statement_host.env_remove(name),
+            };
+        }
+        let child = statement_host
+            .spawn()
+            .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
+        output = process::wait_for_script(child, full_script, &command, deadline).await?;
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

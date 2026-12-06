@@ -20,17 +20,17 @@ function Get-ActivityReductionStatus {
         bamDisabled = ((Get-ItemProperty $bamKey -Name SequenceNumber -ErrorAction SilentlyContinue) -eq $null) -or
                       ((Get-ItemProperty $bamKey -Name 'ServiceCurrentControlSet' -ErrorAction SilentlyContinue) -eq $null)
         shimCacheDisabled = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
-                                -Name DisableShimCache -ErrorAction SilentlyContinue)?.DisableShimCache -eq 1
+                                -Name DisableShimCache -ErrorAction SilentlyContinue).DisableShimCache -eq 1
         scriptBlockLoggingDisabled = (Get-ItemProperty $psLogKey -Name EnableScriptBlockLogging `
-                                          -ErrorAction SilentlyContinue)?.EnableScriptBlockLogging -eq 0
-        werDisabled = (Get-ItemProperty $werKey -Name Disabled -ErrorAction SilentlyContinue)?.Disabled -eq 1
+                                          -ErrorAction SilentlyContinue).EnableScriptBlockLogging -eq 0
+        werDisabled = (Get-ItemProperty $werKey -Name Disabled -ErrorAction SilentlyContinue).Disabled -eq 1
         telemetryRunnerDisabled = -not (Get-ScheduledTask -TaskName 'Microsoft Compatibility Appraiser' `
                                             -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })
-        reliabilityMonitorDisabled = (Get-ItemProperty $racKey -Name Start -ErrorAction SilentlyContinue)?.Start -eq 4
+        reliabilityMonitorDisabled = (Get-ItemProperty $racKey -Name Start -ErrorAction SilentlyContinue).Start -eq 4
         recentFilesDisabled = (Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' `
-                                   -Name Start_TrackDocs -ErrorAction SilentlyContinue)?.Start_TrackDocs -eq 0
+                                   -Name Start_TrackDocs -ErrorAction SilentlyContinue).Start_TrackDocs -eq 0
         ssidLoggingDisabled = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc' `
-                                   -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue)?.fBlockNetworkSsidUi -eq 1
+                                   -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue).fBlockNetworkSsidUi -eq 1
     }
 }
 
@@ -500,7 +500,7 @@ function Enable-TelemetryRunner {
 
 function Remove-AppHistoryTraces {
     try {
-        $histPath = (Get-PSReadLineOption -ErrorAction SilentlyContinue)?.HistorySavePath
+        $histPath = (Get-PSReadLineOption -ErrorAction SilentlyContinue).HistorySavePath
         if ($histPath -and (Test-Path $histPath)) {
             $lines = Get-Content $histPath -ErrorAction SilentlyContinue
             if ($lines) {
