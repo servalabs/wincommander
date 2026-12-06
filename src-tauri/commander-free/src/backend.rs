@@ -41,6 +41,9 @@ pub(crate) fn check_flow_command_receipt(result: serde_json::Value) -> Result<()
 #[path = "backend_process.rs"]
 mod process;
 
+#[path = "backend_icon_cache.rs"]
+mod icon_cache;
+
 #[path = "backend_fix_scope.rs"]
 mod fix_scope;
 
@@ -7566,7 +7569,7 @@ pub fn start_privacy_shield_if_enabled_on_launch(app: AppHandle) {
         // detector alive while its Tauri host is replaced. Reattach first:
         // without this the camera keeps detecting but no local alert reader
         // exists, which is indistinguishable to the user from a broken Shield.
-        if attach_privacy_shield_reader_to_active_detector(&app) {
+        if attach_privacy_shield_reader_to_active_detector(&app).await {
             return;
         }
 
@@ -7675,8 +7678,12 @@ mod shield_reattach_session_tests {
 
 /// Attach exactly one local event reader to the real detector process. The
 /// paid launcher PID is not reliable, so this always discovers Python itself.
-fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
-    let Some(pid) = find_running_privacy_shield_pid() else {
+async fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
+    let pid = tokio::task::spawn_blocking(find_running_privacy_shield_pid)
+        .await
+        .ok()
+        .flatten();
+    let Some(pid) = pid else {
         return false;
     };
     if SHIELD_READER_ACTIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -7700,7 +7707,7 @@ fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
 fn schedule_privacy_shield_reader_attach(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         for attempt in 0..30 {
-            if attach_privacy_shield_reader_to_active_detector(&app) {
+            if attach_privacy_shield_reader_to_active_detector(&app).await {
                 crate::flow_bridge::flow_trace(format!(
                     "shield-reader: attached to detector after {} ms",
                     attempt * 500
@@ -10319,6 +10326,10 @@ fn get_file_icon_data_sync(path: &str) -> Result<Option<String>, String> {
     if !policy.allows(std::path::Path::new(path), observe_search_volume) {
         return Ok(None);
     }
+    let cache_key = icon_cache::cache_key_for_file(std::path::Path::new(path));
+    if let Some(icon) = cache_key.as_deref().and_then(icon_cache::lookup) {
+        return Ok(Some(icon));
+    }
     let script = r#"
 $p = [Console]::In.ReadToEnd()
 $p = $p.Trim()
@@ -10372,7 +10383,11 @@ $icon.Dispose()
     {
         Ok(None)
     } else {
-        Ok(Some(format!("data:image/png;base64,{encoded}")))
+        let icon = format!("data:image/png;base64,{encoded}");
+        if let Some(key) = cache_key {
+            icon_cache::store(key, icon.clone());
+        }
+        Ok(Some(icon))
     }
 }
 
