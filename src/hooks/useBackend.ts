@@ -1,7 +1,6 @@
 import { readVaultLetterCleanup, type VaultLetterCleanup } from "@/lib/vaultLetterCleanup";
 import { invoke } from "@tauri-apps/api/core";
 import { useState, useCallback, useMemo } from "react";
-import { trackBackendWork } from "../lib/activityStore";
 import { createSearchMaintenanceClient } from "../lib/searchMaintenanceClient";
 import { createBackendRequestTracker } from "../lib/backendRequestTracker";
 import { requestDestructiveCapability } from "./destructiveAuthz";
@@ -1466,12 +1465,10 @@ async function runBackendScriptTracked<T>(
 ): Promise<T> {
   const serializedParams = serializeBackendParams(params);
   const requestKey = getBackendRequestKey(command, serializedParams);
-  return runTrackedRequest(command, requestKey, () => trackBackendWork(
-    invoke<T>("run_backend_script", {
-      command,
-      params: serializedParams,
-    })
-  ));
+  return runTrackedRequest(command, requestKey, () => invoke<T>("run_backend_script", {
+    command,
+    params: serializedParams,
+  }));
 }
 
 // Hook for executing backend commands
