@@ -16,6 +16,9 @@
 // runs it via powershell.exe; idempotent via `-Force`; safe to call on every
 // launch (it re-deploys the script + refreshes the configured threshold).
 
+#[path = "task_presence.rs"]
+mod task_presence;
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -207,6 +210,14 @@ Unregister-ScheduledTask -TaskPath '\' -TaskName $env:WC_TASK_NAME -Confirm:$fal
 #[cfg(windows)]
 #[tauri::command]
 pub fn remove_attend_watch_task() -> Result<(), String> {
+    // The three tasks REMOVE_CURRENT and REMOVE_LEGACY_ONLY unregister. When the
+    // scheduler's own registry shows none of them, starting PowerShell on every
+    // launch only to remove nothing is wasted work.
+    let current = format!(r"WinCommander\{TASK_NAME}");
+    let legacy = format!("{}{LEGACY_TASK_NAME}", LEGACY_TASK_PATH.trim_start_matches('\\'));
+    if !task_presence::tasks_may_exist(&[&current, &legacy, TASK_NAME]) {
+        return Ok(());
+    }
     let _ = run_task_script(&format!("{REMOVE_CURRENT}{REMOVE_LEGACY_ONLY}"), &[]);
     Ok(())
 }
