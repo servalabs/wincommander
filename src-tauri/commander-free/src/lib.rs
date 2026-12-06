@@ -3200,6 +3200,7 @@ pub fn run() {
             backend::list_search_known_folders,
             backend::search_everything,
             backend::search_everything_count,
+            backend::file_index_search::search_files,
             // Folder the user was last looking at in Explorer — powers the
             // quick-search overlay's "in this folder" scope suggestion.
             explorer_context::get_foreground_explorer_folder,

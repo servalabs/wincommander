@@ -413,6 +413,7 @@ pub fn register_file_search_commands() {
     };
     register_commands(vec![
         mk("search_content"),
+        mk("search_files"),
         mk("content_index_status"),
         mk("content_privacy_status"),
         mk("content_index_configure"),
@@ -10183,6 +10184,8 @@ mod everything_startup;
 mod everything_privacy;
 #[path = "backend/everything_results.rs"]
 mod everything_results;
+#[path = "backend/file_index_search.rs"]
+pub(crate) mod file_index_search;
 
 pub(crate) fn start_filename_search() {
     #[cfg(windows)]

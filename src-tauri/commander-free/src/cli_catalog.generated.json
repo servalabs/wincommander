@@ -11232,8 +11232,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/hooks/useChipSearch.ts",
-        "src/hooks/useFileSearch.ts"
+        "src/lib/fileIndexSearch.ts"
       ]
     },
     {
@@ -11244,6 +11243,16 @@
       "debugOnly": false,
       "frontendReferences": [
         "src/hooks/useChipSearch.ts"
+      ]
+    },
+    {
+      "id": "tauri:search_files",
+      "name": "search_files",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/lib/fileIndexSearch.ts"
       ]
     },
     {
