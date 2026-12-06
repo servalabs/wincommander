@@ -1,9 +1,10 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { Button, Tag, Spinner, InputGroup, Switch, Icon, type Intent } from "@/components/ui/bp";
+import { useEffect, useState, useCallback, useMemo, useRef, useDeferredValue } from "react";
+import { Button, Tag, Spinner, InputGroup } from "@/components/ui/bp";
 import SectionCard from "../../shared/SectionCard";
 import { executeBackendCommand } from "../../../hooks/useBackend";
 import { showSuccess, showError } from "../../../utils/toast";
-import { AnimatedList, AnimatedTableRow, staggerDelay } from "../../shared/AnimatedList";
+import { AnimatedList, staggerDelay } from "../../shared/AnimatedList";
+import { LocalUserRowItem, disabledReason } from "./LocalUserRowItem";
 import { filterAndOrderLocalUsers, type LocalLoginUser } from "./localUsersManagerUtils";
 import "./SystemManagers.css";
 
@@ -14,29 +15,13 @@ function normalizeLocalUsers(data: unknown): LocalLoginUser[] {
     return [];
 }
 
-function disabledReason(user: LocalLoginUser): string | null {
-    if (user.hiddenFromLogin) return null;
-    if (user.currentUser) return "The currently signed-in account cannot be hidden here.";
-    if (user.builtIn) return "Built-in Windows accounts cannot be hidden here.";
-    return null;
-}
-
-// Single row-status color, checked in this order so a hidden-but-enabled
-// user doesn't show two tags fighting for attention (a green "Enabled" next
-// to a blue "Hidden"): hidden beats current-user beats enabled beats offline.
-function userStatus(user: LocalLoginUser): { intent: Intent; label: string } {
-    if (user.hiddenFromLogin) return { intent: "danger", label: "Hidden" };
-    if (user.currentUser) return { intent: "success", label: "Current" };
-    if (user.enabled) return { intent: "success", label: "Active" };
-    return { intent: "none", label: "Disabled" };
-}
-
 export default function LocalUsersManager({ embedded = false, scanKey = 0 }: { embedded?: boolean; scanKey?: number }) {
     const [isOpen, setIsOpen] = useState(false);
     const [rows, setRows] = useState<LocalLoginUser[]>([]);
     const [loading, setLoading] = useState(false);
     const [pending, setPending] = useState<Set<string>>(new Set());
     const [filter, setFilter] = useState("");
+    const deferredFilter = useDeferredValue(filter);
     const embeddedScanKey = useRef<number | undefined>(undefined);
 
     const refresh = useCallback(async () => {
@@ -89,8 +74,8 @@ export default function LocalUsersManager({ embedded = false, scanKey = 0 }: { e
     }, [refresh]);
 
     const filtered = useMemo(
-        () => filterAndOrderLocalUsers(rows, filter),
-        [rows, filter],
+        () => filterAndOrderLocalUsers(rows, deferredFilter),
+        [rows, deferredFilter],
     );
 
     const hiddenCount = useMemo(
@@ -124,51 +109,15 @@ export default function LocalUsersManager({ embedded = false, scanKey = 0 }: { e
                 {!loading && filtered.length === 0 && (
                     <div className="system-manager-empty">No local users match.</div>
                 )}
-                {filtered.map((user, idx) => {
-                    const isPending = pending.has(user.name);
-                    const reason = disabledReason(user);
-                    const canToggle = !isPending && !reason;
-                    const status = userStatus(user);
-                    return (
-                        <AnimatedTableRow
-                            key={user.sid || user.name}
-                            layoutId={user.sid || user.name}
-                            entranceDelay={staggerDelay(idx)}
-                        >
-                            <div className={`system-manager-row system-manager-row--local-user${user.enabled ? "" : " is-disabled"}`}>
-                                <div className="system-manager-identity">
-                                    <div className="system-manager-identity__title">
-                                        <Icon icon={user.builtIn ? "shield" : "user"} size={13} />
-                                        <span className="system-manager-identity__name">{user.name}</span>
-                                        {user.fullName && <span className="system-manager-identity__muted">{user.fullName}</span>}
-                                    </div>
-                                    {(user.description || user.sid) && (
-                                        <div className="system-manager-identity__detail">
-                                            {user.description || user.sid}
-                                        </div>
-                                    )}
-                                </div>
-                                <Tag minimal intent={status.intent}>
-                                    {status.label}
-                                </Tag>
-                                <div className="system-manager-local-user__toggle" title={reason || undefined}>
-                                    {user.builtIn && (
-                                        <Tag minimal intent="none">
-                                            Built-in
-                                        </Tag>
-                                    )}
-                                    <Switch
-                                        checked={user.hiddenFromLogin}
-                                        disabled={!canToggle}
-                                        onChange={e => handleToggle(user, e.currentTarget.checked)}
-                                        label="Hide from login"
-                                        aria-label={`Hide ${user.name} from login`}
-                                    />
-                                </div>
-                            </div>
-                        </AnimatedTableRow>
-                    );
-                })}
+                {filtered.map((user, idx) => (
+                    <LocalUserRowItem
+                        key={user.sid || user.name}
+                        user={user}
+                        isPending={pending.has(user.name)}
+                        entranceDelay={staggerDelay(idx)}
+                        onToggle={handleToggle}
+                    />
+                ))}
             </AnimatedList>
         </>
     );

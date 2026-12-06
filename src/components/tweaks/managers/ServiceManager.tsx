@@ -1,28 +1,15 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { Button, Tag, Spinner, InputGroup, HTMLSelect } from "@/components/ui/bp";
+import { useEffect, useState, useCallback, useMemo, useRef, useDeferredValue } from "react";
+import { Button, Tag, Spinner, InputGroup } from "@/components/ui/bp";
 import SectionCard from "../../shared/SectionCard";
 import { executeBackendCommand } from "../../../hooks/useBackend";
 import { useServiceChanges } from "../../../hooks/useServiceChanges";
 import ServiceSnapshots from "./ServiceSnapshots";
 import { useAppState } from "../../../context/AppContext";
 import { showSuccess, showError } from "../../../utils/toast";
-import { enabledRowsFirst } from "./systemManagerSort";
+import { filterServices } from "./managerFilters";
+import { ServiceRowItem, type ServiceRow } from "./ServiceRowItem";
 import "./SystemManagers.css";
-import { AnimatedList, AnimatedTableRow, staggerDelay } from "../../shared/AnimatedList";
-
-interface ServiceRow {
-    Name: string;
-    DisplayName: string;
-    Description: string | null;
-    StartMode: string;             // "Auto" | "Manual" | "Disabled" | ...
-    State: string;                  // "Running" | "Stopped" | ...
-    Status: string;
-    CanPauseAndContinue: boolean;
-    CanStop: boolean;
-    Recommended: string | null;     // "Disabled" | "Manual" | ...
-}
-
-const START_MODES = ["Automatic", "AutomaticDelayedStart", "Manual", "Disabled"];
+import { AnimatedList, staggerDelay } from "../../shared/AnimatedList";
 
 export default function ServiceManager({ embedded = false, scanKey = 0 }: { embedded?: boolean; scanKey?: number }) {
     const { appSettings, patchAppSettings } = useAppState();
@@ -33,10 +20,14 @@ export default function ServiceManager({ embedded = false, scanKey = 0 }: { embe
     const [rows, setRows] = useState<ServiceRow[]>([]);
     const [loading, setLoading] = useState(false);
     const [filter, setFilter] = useState("");
+    const deferredFilter = useDeferredValue(filter);
     const [pending, setPending] = useState<Set<string>>(new Set());
     const [showOnlyRecommended, setShowOnlyRecommended] = useState(false);
     const [applyingRecommended, setApplyingRecommended] = useState(false);
     const embeddedScanKey = useRef<number | undefined>(undefined);
+    // Latest changeServices, so changeRow stays stable for memoized rows without going stale.
+    const changeServicesRef = useRef(changeServices);
+    useEffect(() => { changeServicesRef.current = changeServices; }, [changeServices]);
 
     const refresh = useCallback(async () => {
         setLoading(true);
@@ -78,7 +69,7 @@ export default function ServiceManager({ embedded = false, scanKey = 0 }: { embe
     const changeRow = useCallback(async (svc: ServiceRow, mode?: string) => {
         setPending(prev => new Set(prev).add(svc.Name));
         try {
-            const result = await changeServices({
+            const result = await changeServicesRef.current({
                 action: mode ? "SetStartMode" : svc.State === "Running" ? "Stop" : "Start",
                 name: svc.Name, startMode: mode,
             });
@@ -88,18 +79,12 @@ export default function ServiceManager({ embedded = false, scanKey = 0 }: { embe
             if (result.success) showSuccess(result.data?.message || "Service settings verified.");
             else showError(result.error || "Could not change this service.");
         } finally { setPending(prev => { const next = new Set(prev); next.delete(svc.Name); return next; }); }
-    }, [changeServices, refresh]);
-    const filtered = useMemo(() => {
-        const q = filter.trim().toLowerCase();
-        const matches = rows.filter(r => {
-            if (showOnlyRecommended && !r.Recommended) return false;
-            if (!q) return true;
-            return (r.DisplayName || "").toLowerCase().includes(q)
-                || r.Name.toLowerCase().includes(q)
-                || (r.Description || "").toLowerCase().includes(q);
-        });
-        return enabledRowsFirst(matches, svc => svc.StartMode !== "Disabled");
-    }, [rows, filter, showOnlyRecommended]);
+    }, [refresh]);
+    const handleRowChange = useCallback((svc: ServiceRow, mode?: string) => { void changeRow(svc, mode); }, [changeRow]);
+    const filtered = useMemo(
+        () => filterServices(rows, deferredFilter, showOnlyRecommended),
+        [rows, deferredFilter, showOnlyRecommended],
+    );
 
     const headerRight = (
         <>
@@ -131,51 +116,16 @@ export default function ServiceManager({ embedded = false, scanKey = 0 }: { embe
                 {!loading && filtered.length === 0 && (
                     <div style={{ color: "var(--color-text-muted)", padding: 12, fontSize: 12 }}>No services match.</div>
                 )}
-                {filtered.map((svc, idx) => {
-                    const isPending = pending.has(svc.Name);
-                    return (
-                        <AnimatedTableRow
-                            key={svc.Name}
-                            layoutId={svc.Name}
-                            entranceDelay={staggerDelay(idx)}
-                        >
-                            <div
-                                className="system-manager-row system-manager-row--service"
-                                style={{
-                                    // opacity dims disabled rows — compositor-only, no reflow
-                                    opacity: svc.StartMode === "Disabled" ? 0.55 : 1,
-                                    transition: "opacity var(--dur-normal) var(--ease)",
-                                }}
-                            >
-                                <div style={{ minWidth: 0 }}>
-                                    <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                                        <span style={{ fontWeight: 600, fontSize: 12, minWidth: 0, overflowWrap: "anywhere" }}>{svc.DisplayName || svc.Name}</span>
-                                        <span style={{ fontSize: 10, color: "var(--color-text-muted)", minWidth: 0, overflowWrap: "anywhere" }}>· {svc.Name}</span>
-                                    </div>
-                                    {svc.Description && (
-                                        <div style={{ fontSize: 10, color: "var(--color-text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                            {svc.Description}
-                                        </div>
-                                    )}
-                                </div>
-                                <Tag minimal intent={svc.State === "Running" ? "success" : "none"}>{svc.State}</Tag>
-                                <HTMLSelect
-                                    aria-label={`Startup mode for ${svc.DisplayName}`}
-                                    value={svc.StartMode === "Auto" ? "Automatic" : svc.StartMode}
-                                    onChange={e => void changeRow(svc, e.currentTarget.value)}
-                                    disabled={isPending || busy}
-                                    options={START_MODES.map(m => ({ label: svc.Recommended === m ? `${m} ★` : m, value: m }))}
-                                    fill
-                                />
-                                <Button small loading={isPending} disabled={busy || (!svc.CanStop && svc.State === "Running")}
-                                    aria-label={`${svc.State === "Running" ? "Stop" : "Start"} ${svc.DisplayName}`}
-                                    onClick={() => void changeRow(svc)}>
-                                    {svc.State === "Running" ? "Stop" : "Start"}
-                                </Button>
-                            </div>
-                        </AnimatedTableRow>
-                    );
-                })}
+                {filtered.map((svc, idx) => (
+                    <ServiceRowItem
+                        key={svc.Name}
+                        svc={svc}
+                        isPending={pending.has(svc.Name)}
+                        busy={busy}
+                        entranceDelay={staggerDelay(idx)}
+                        onChange={handleRowChange}
+                    />
+                ))}
             </AnimatedList>
             <ServiceSnapshots revision={snapshotRevision} disabled={busy} />
             {dialog}
