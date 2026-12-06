@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAppConfirm } from "../components/shared/AppConfirmDialog";
 import { canChangeBluetooth, describeBluetoothFailure, parseBluetoothControlStatus, type BluetoothControlStatus } from "../lib/bluetoothControl";
 import { MACHINE_SCOPE_ELEVATION_MESSAGE } from "../lib/machineScopeElevation";
+import { unchangedOr } from "../lib/stableState";
 import { showError } from "../utils/toast";
 import { requestDestructiveCapability } from "./destructiveAuthz";
 
@@ -21,7 +22,7 @@ export default function useBluetoothControl(isAdmin: boolean | null | undefined)
     try {
       const next = parseBluetoothControlStatus(await invoke<unknown>("bluetooth_control_status"));
       if (mounted.current && epoch.current === requestEpoch) {
-        setStatus(next);
+        setStatus(unchangedOr<BluetoothControlStatus | null>(next));
       }
     } catch {
       if (mounted.current && epoch.current === requestEpoch) {

@@ -18,8 +18,9 @@
 //   This banner is purely informational.  See gpo_policy.rs for the
 //   phase-2 plan.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import useVisiblePolling from "../../hooks/useVisiblePolling";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -53,12 +54,8 @@ export default function ManagedPolicyBanner() {
     }
   }
 
-  useEffect(() => {
-    fetchPolicy();
-    // Re-poll every 60 s so a live gpupdate is reflected promptly.
-    const id = setInterval(fetchPolicy, 60_000);
-    return () => clearInterval(id);
-  }, []);
+  // Re-poll every 60 s so a live gpupdate is reflected promptly.
+  useVisiblePolling(fetchPolicy, 60_000);
 
   if (!policy?.managed) return null;
 

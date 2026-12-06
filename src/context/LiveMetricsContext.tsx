@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import useBackend, { type LiveMetricsResult, type SystemInfo } from "../hooks/useBackend";
+import { unchangedOr } from "../lib/stableState";
 
 type LiveMetricDisk = SystemInfo["disks"][number];
 
@@ -76,7 +77,7 @@ export function LiveMetricsProvider({ children }: { children: ReactNode }) {
     const request = (async () => {
       try {
         const raw = await getLiveMetrics();
-        setMetrics(mapLiveMetrics(raw));
+        setMetrics(unchangedOr<LiveMetrics | null>(mapLiveMetrics(raw)));
         setStatus("live");
       } catch {
         // Preserve the last successful reading. The dashboard can continue to

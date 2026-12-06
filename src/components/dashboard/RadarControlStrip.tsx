@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Globe, Server } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppState } from "../../context/AppContext";
 import type { DNSStatus } from "../../hooks/useBackend";
+import useVisiblePolling from "../../hooks/useVisiblePolling";
 
 const IP_REFRESH_MS = 15_000;
 /** How long a cached public IP is considered fresh before we re-probe. */
@@ -56,13 +57,9 @@ export default function RadarControlStrip() {
     }
   }, []);
 
-  useEffect(() => {
-    refreshIp();
-    // Keep the 15s cadence, but refreshIp self-guards on the 5-min TTL so the
-    // probe only actually fires when the cached value has gone stale.
-    const id = setInterval(refreshIp, IP_REFRESH_MS);
-    return () => clearInterval(id);
-  }, [refreshIp]);
+  // Keep the 15s cadence, but refreshIp self-guards on the 5-min TTL so the
+  // probe only actually fires when the cached value has gone stale.
+  useVisiblePolling(refreshIp, IP_REFRESH_MS);
 
   return (
     <div className="radar-control-strip">

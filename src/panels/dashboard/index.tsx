@@ -435,7 +435,7 @@ export default function DashboardPanel() {
     },
     [radar.report?.findings, registryDriftFindings, missingEngineFindings, pendingUpdateFindings, combinedUpdateFinding, proFinding, fixAttempts]
   );
-  const activeFindings = allFindings.filter((f) => {
+  const activeFindings = useMemo(() => allFindings.filter((f) => {
     if (ignoredFindingIds.includes(f.id)) return false;
     // An app-update item must drop out of Needs Attention / Fix All the instant
     // it's claimed by an in-flight upgrade — whether that upgrade was queued
@@ -451,7 +451,11 @@ export default function DashboardPanel() {
       }
     }
     return true;
-  });
+  }), [allFindings, ignoredFindingIds, queuedAppUpdateIds, isAppUpdateTaskRunning, fixAllInProgress]);
+  const radarReport = useMemo(
+    () => (radar.report ? { ...radar.report, findings: activeFindings } : null),
+    [radar.report, activeFindings],
+  );
   const handleRestoreIgnoredFinding = useCallback((id: string) => {
     // Do not wait for the settings round-trip: the recommendation should
     // return to Fix All immediately. A later Ignore click wins by removing
@@ -510,6 +514,7 @@ export default function DashboardPanel() {
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   // Category filter set by clicking a radar node; null = show all.
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  const handleClearCategoryFilter = useCallback(() => setCategoryFilter(null), []);
 
   // Map a single finding → an executable op (registry-driven), mirroring the
   // Rust resolution. Returns null when the finding has no actionable command.
@@ -885,11 +890,11 @@ export default function DashboardPanel() {
 
   // Cleanup is intentionally absent here: its recursive scan is started only
   // after explicit Maintenance/Cleanup intent, never by the launch dashboard.
-  const fixFooterActions = pendingAppUpdateCount > 0 ? (
+  const fixFooterActions = useMemo(() => pendingAppUpdateCount > 0 ? (
     <div className="na-footer-actions">
       {pendingAppUpdateCount > 0 && <AppsUpdateButton compact />}
     </div>
-  ) : null;
+  ) : null, [pendingAppUpdateCount]);
 
   return (
     <div
@@ -917,7 +922,7 @@ export default function DashboardPanel() {
             one would overlap the next. Now a real flex-column in the scaler row.
             Collapses to w-0 on non-map views so the center takes full width.
             On small screens, constrains to max-w-[20vw] to preserve center space. */}
-        <div className={`dashboard-top-bar transition-all duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[260px] opacity-100"}`}>
+        <div className={`dashboard-top-bar transition-[width,opacity] duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[260px] opacity-100"}`}>
           <RecentDownloadsCard />
           <div data-tour="dashboard-privacy-toggles">
             <PrivacyTogglesCard
@@ -994,7 +999,7 @@ export default function DashboardPanel() {
                       core via <AnimatedNumber> (visible, layout-safe). */}
                   <SovereigntyRadar
                     phase={radar.phase}
-                    report={radar.report ? { ...radar.report, findings: activeFindings } : null}
+                    report={radarReport}
                     score={radar.phase === 'complete' ? finalScore : displayScore}
                     scoreColor={score.color}
                     pendingAppUpdates={updateFindingCount}
@@ -1041,7 +1046,7 @@ export default function DashboardPanel() {
                         knownFindings={allFindings}
                         onRestoreIgnored={handleRestoreIgnoredFinding}
                         categoryFilter={categoryFilter}
-                        onClearFilter={() => setCategoryFilter(null)}
+                        onClearFilter={handleClearCategoryFilter}
                         expanded={needsAttentionExpanded}
                         onExpandedChange={setNeedsAttentionExpanded}
                         expandedFooter={naExpandedWithFindings ? fixFooterActions : undefined}
@@ -1062,7 +1067,7 @@ export default function DashboardPanel() {
             KT: Was position:absolute (same problem as left sidebar above).
             Now a real flex-column sibling; collapses to w-0 on non-map views.
             On small screens, constrains to max-w-[22vw] to preserve center space. */}
-        <div className={`dashboard-right-bar transition-all duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[320px] opacity-100"}`}>
+        <div className={`dashboard-right-bar transition-[width,opacity] duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[320px] opacity-100"}`}>
           <LiveSystemCards
             isLoading={isLoading}
             systemInfo={systemInfo}

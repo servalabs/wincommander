@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { ChevronDown, Zap, X, Loader2 } from "lucide-react";
 import type { ScanFinding } from "@/lib/scanFindings";
 import IgnoredFindingsDialog from "./IgnoredFindingsDialog";
@@ -51,7 +51,7 @@ export interface NeedsAttentionProps {
   expandedFooter?: ReactNode;
 }
 
-export default function NeedsAttention({
+function NeedsAttention({
   findings,
   busyIds,
   onFixOne,
@@ -198,3 +198,5 @@ export default function NeedsAttention({
     </div>
   );
 }
+
+export default memo(NeedsAttention);
