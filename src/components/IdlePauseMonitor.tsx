@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef } from "react";
-import { useHasActiveWork } from "../hooks/useHasActiveWork";
+import { useEffect, useRef } from "react";
+import { useTaskStatus } from "../context/TaskStatusContext";
+import { createIdlePauseController, type IdlePauseController } from "../lib/idlePause";
 
 const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = [
   "mousemove",
@@ -12,47 +13,49 @@ const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = [
 
 interface IdlePauseMonitorProps {
   idleMs: number;
-  isIdlePaused: boolean;
   onIdlePausedChange: (paused: boolean) => void;
 }
 
 /**
- * Owns the inactivity countdown. It lives in a leaf because every backend
- * call flips the active-work signal: subscribed at the app root, each flip
- * re-rendered the whole tree.
+ * Owns the inactivity countdown. It lives in a leaf so a flip of the pause
+ * flag or of a running operation never re-renders the app root. Only user
+ * input restarts the countdown; background backend calls do not reach it.
  */
-export default function IdlePauseMonitor({ idleMs, isIdlePaused, onIdlePausedChange }: IdlePauseMonitorProps) {
+export default function IdlePauseMonitor({ idleMs, onIdlePausedChange }: IdlePauseMonitorProps) {
   // Pause must not engage while a task is running (app install, applying
-  // toggles, self-destruct): either signal blocks arming and un-pauses.
-  const hasActiveWork = useHasActiveWork();
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const armIdleTimer = useCallback(() => {
-    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-    if (hasActiveWork) return;
-    idleTimerRef.current = setTimeout(() => onIdlePausedChange(true), idleMs);
-  }, [hasActiveWork, idleMs, onIdlePausedChange]);
-
-  useEffect(() => {
-    if (hasActiveWork && isIdlePaused) onIdlePausedChange(false);
-  }, [hasActiveWork, isIdlePaused, onIdlePausedChange]);
+  // toggles, self-destruct), and a task that starts while paused un-pauses.
+  const { tasks } = useTaskStatus();
+  const operationsBusy = tasks.some((t) => t.status === "running");
+  const controllerRef = useRef<IdlePauseController | null>(null);
+  const onChangeRef = useRef(onIdlePausedChange);
+  onChangeRef.current = onIdlePausedChange;
+  const busyRef = useRef(operationsBusy);
+  busyRef.current = operationsBusy;
 
   useEffect(() => {
-    const onActivity = () => {
-      if (isIdlePaused) onIdlePausedChange(false);
-      armIdleTimer();
-    };
+    const controller = createIdlePauseController({
+      idleMs,
+      onChange: (paused) => onChangeRef.current(paused),
+    });
+    controllerRef.current = controller;
+    controller.setOperationsBusy(busyRef.current);
+    controller.start();
+    const onActivity = () => controller.activity();
     ACTIVITY_EVENTS.forEach((eventName) => {
       window.addEventListener(eventName, onActivity, { passive: true });
     });
-    armIdleTimer();
     return () => {
       ACTIVITY_EVENTS.forEach((eventName) => {
         window.removeEventListener(eventName, onActivity as EventListener);
       });
-      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+      controller.dispose();
+      controllerRef.current = null;
     };
-  }, [armIdleTimer, isIdlePaused, onIdlePausedChange]);
+  }, [idleMs]);
+
+  useEffect(() => {
+    controllerRef.current?.setOperationsBusy(operationsBusy);
+  }, [operationsBusy]);
 
   return null;
 }
