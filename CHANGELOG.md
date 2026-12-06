@@ -20,6 +20,10 @@ lists only a selection of those changes.
   shows a small notice; the page you are on stays visible and resumes when
   you move the mouse. Status readings also stop while the window is hidden in
   the tray. Protection features that work in the background are unaffected.
+- File search shows icons for common document, image, media and archive
+  types without starting a process per file. The USB monitor does far less
+  work while nothing is plugged in or removed. Opening the service and
+  scheduled-task lists no longer freezes the window while Windows answers.
 - The startup animation now lasts under a second (it used to hold for about
   2.5 seconds, longer with a long custom company name).
 - A machine-wide fix now stops if the PowerShell process is not elevated when

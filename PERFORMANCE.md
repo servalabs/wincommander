@@ -48,6 +48,23 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   policy read each have one small subscriber. The app root, the panel route,
   the sidebar, the title bar and the action rail no longer re-render when a
   backend call starts or ends. Switching panels writes no setting.
+- With the USB monitor on, the device snapshot still runs every three seconds,
+  but the volume query runs only on the first poll, after a failed query, and
+  when the device identities or the logical-drive mask change. A missed tick
+  is delayed, not replayed in a burst.
+- An elevated launch no longer waits on a child copy of the app to store the
+  hide-recovery shortcut when hide mode is off, the stored shortcut already
+  matches and no autorun value of ours exists. With the session-guard feature
+  off, launch reads the Task Scheduler registry tree and starts the cleanup
+  process only if one of its three tasks may exist; a non-elevated launch
+  cannot read that tree and behaves as before.
+- Service and scheduled-task enumeration, the runtime scan and the runtime
+  visibility state read run on the blocking pool, not the window thread. The
+  hide and restore commands stay synchronous so their order is preserved.
+- File icons for a fixed list of plain data types are extracted once per
+  extension and reused. The search privacy check runs before any cache
+  lookup; executables, shortcuts, folders and every other type are still
+  extracted per file. A cached icon stays until restart.
 - After three minutes without input, and with no operation running, the app
   stops the active panel's refresh and every on-screen status poll. The panel
   stays on screen with a small notice and the native CPU and memory gauges
@@ -259,6 +276,7 @@ baseline and no installed-application launch was timed.
 | Argon2id derivation, release profile, best of 7 | 247 ms | 190 ms, then reused |
 | JavaScript loaded before the dashboard | 1,602,579 bytes | 1,551,675 bytes |
 | Main-thread work, dashboard open and idle for 30 s (development build, mocked backend, headless Chrome, two runs) | 9.0–10.9 s | 1.7–1.9 s |
+| Backend calls from the dashboard in 20 s while the window is hidden (same harness; 26 of the remaining calls are a licence check that only repeats against the harness's mock data) | not measured | 71 visible, 27 hidden |
 
 The command comparison ran each real module bundle through both hosts and
 compared the JSON; results were identical apart from line numbers inside error
