@@ -63,6 +63,7 @@ folder and its short `SM-` names) and removes the old entries.
 | `WinCommander SSD Trim <drive>` one-time SSD retrim, at the next half hour | SYSTEM | Created by the deferred form of the free-space retrim step; it deletes itself after it runs. |
 | `WinCommander Bluetooth Scan` one-time task that reads protected Bluetooth registry keys | SYSTEM | Created while the Bluetooth device list is built; removed straight after. |
 | `WinCommander RDP Idle Dismount <guid>` one-time task on the remote computer you are connected to over Remote Desktop, to close its VeraCrypt volumes | SYSTEM, on that remote computer | Only during Lockdown or the contingency sequence, and only when you are in a Remote Desktop session to another computer. It is deleted after it runs. |
+| `WinCommander Fleet Machine Agent` keeps Fleet check-ins running when no administrator is signed in (section 3.6) | SYSTEM | Only after an administrator runs the Pro install script for it on an already enrolled PC. The installer never creates it. |
 
 The uninstaller removes the startup tasks and, through the same migration
 script, the other WinCommander tasks in the table, then deletes the
@@ -221,9 +222,11 @@ A managed device checks in regularly and sends:
 - **Directory details.** Whether the PC is joined to an Active Directory
   domain, to Entra ID, to both or to neither; the domain name; where the
   computer sits in the directory (its distinguished name and site); and the
-  **account name of the signed-in user** the agent runs as, whether that is a
-  domain, local or Entra ID account, and whether it is a local administrator.
-  These are read from the PC itself; the agent does not query the domain.
+  **account name of the signed-in user** the agent runs as (with the
+  background task of section 3.6, the user signed in at the PC's own screen),
+  whether that is a domain, local or Entra ID account, and whether it is a
+  local administrator. These are read from the PC itself; the agent does not
+  query the domain.
 - **Device health details, hourly.** Collected in the background and sent
   once each time they are collected:
   - the computer: maker, model, **serial number**, BIOS date, memory size,
@@ -247,6 +250,11 @@ A managed device checks in regularly and sends:
   and can notify them.
 - **Inventory, daily.** Installed programs with name, version, publisher and
   install folder, plus Chocolatey package names and versions.
+- **Installed program list.** The names, versions and publishers of installed
+  programs, including those installed only for the signed-in user, sent when
+  the list changes or once a day. Operators and administrators can see it, and
+  the organization can be warned about program names it has listed. Fleet only
+  warns; it does not block or remove programs.
 - **Capability status.** Including whether dispatch is on.
 - **Alerts from enabled monitors.** For example Privacy Shield episodes (no
   video unless you switched on incident-capture upload, section 6.2),
@@ -293,6 +301,26 @@ A managed device checks in regularly and sends:
 These are results of searching the code, not proofs. Fleet can read files and
 browser history through the commands above, so it can reach a lot of data
 without any of these.
+
+### 3.6 The background task for PCs with standard users
+
+On a work PC where the daily user is not an administrator, the app cannot keep
+Fleet running in that user's session. An administrator can then run a Pro
+script that creates the `WinCommander Fleet Machine Agent` task. It runs as
+SYSTEM from start-up, so it reports even when nobody is signed in.
+
+- It never enrolls a PC. It only continues an enrollment already made on that
+  PC.
+- It reports health, directory details, the device health details, the program
+  list (without per-user programs), temperature and the state of the device
+  blocks. It does not run the activity collectors, watch the screen, or apply
+  Fleet policy.
+- It runs no remote command unless the user who enrolled had already turned
+  remote commands on **and** the administrator installing the task chose to
+  allow device blocks. It then accepts only the phone-sharing, phone-storage,
+  CD/DVD and Mobile Hotspot blocks and status reads. A removal from Fleet is
+  always honoured.
+- The same script removes it, and so does the uninstaller.
 
 ## 4. Anti-coercion features
 

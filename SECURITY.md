@@ -301,7 +301,8 @@ administrator. Console administrators of the organization can see these.
 It also reports device health details hourly: hardware model and serial
 number, disk and battery health, counts of hardware errors and crashes,
 Windows build, antivirus and firewall state, the names and SIDs of local
-administrators and local accounts, and a count of failed sign-ins.
+administrators and local accounts, a count of failed sign-ins, and the names,
+versions and publishers of installed programs.
 [TRANSPARENCY.md](TRANSPARENCY.md) section 3.4 lists every item.
 
 Privacy Shield can save a screenshot of all screens and a webcam clip when it
@@ -353,7 +354,10 @@ authoritative statement of what WinCommander does not claim to defend against.
   explicit quit, a sign-out, a crash, a failed startup, or a sidecar or update
   failure can interrupt session-bound check-ins and enforcement. The installed
   LocalSystem service does not yet own the full Fleet lifecycle
-  (tracked in the private open-work ledger).
+  (tracked in the private open-work ledger). An administrator can opt in to a
+  separate SYSTEM scheduled task that keeps check-ins running without a
+  session; it applies no Fleet policy and accepts at most a short list of
+  device blocks ([TRANSPARENCY.md](TRANSPARENCY.md) section 3.6).
 - Managed-state enforcement is partial, not absent. Supported settings that
   have a mapped enable/disable command are periodically probed and re-applied,
   including organization-locked paths. Controls without such a mapping, and
