@@ -42,6 +42,7 @@ function Get-TestKey([string]$Scope, [string]$Key) {
 }
 function Test-IsAdmin { return $true }
 function Assert-IsAdmin {}
+function Assert-WCNotDomainPolicy { param([string]$Path, [string]$Name) }
 $script:failPermission = $false; $script:failShell = $false; $script:eligible = $true
 function Get-ShellVisibilityPlatform { return $script:eligible }
 function Invoke-WithAdditionalPermissionMutex { param([scriptblock]$Action) & $Action }

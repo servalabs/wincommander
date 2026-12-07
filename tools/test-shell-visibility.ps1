@@ -11,6 +11,7 @@ $script:startKey = 'SOFTWARE\Policies\Microsoft\Windows\Explorer'
 $script:settingsKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
 function Reset-Fixture { $script:values = @{}; $script:admin = $true; $script:eligible = $true; $script:failWrite = $false; $script:failFinalize = $false; $script:ignoreRemove = $false }
 function Test-IsAdmin { $script:admin }
+function Assert-WCNotDomainPolicy { param([string]$Path, [string]$Name) }
 function Assert-IsAdmin { if (-not $script:admin) { throw 'Administrator required.' } }
 function Get-ShellVisibilityPlatform { $script:eligible }
 function Invoke-WithShellVisibilityMutex { param([scriptblock]$Action) & $Action }

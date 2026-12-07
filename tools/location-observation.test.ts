@@ -17,6 +17,8 @@ function Assert-IsAdmin {}
 function Test-Path { return $true }
 function Set-ItemProperty {}
 function Remove-ItemProperty {}
+function Set-RegistryValueSafe {}
+function Remove-RegistryValueGuarded {}
 function Set-AppCapabilityAccess {}
 function Set-LocationServiceMaster {}
 function Get-LocationTrackingStatus { return $script:observation }

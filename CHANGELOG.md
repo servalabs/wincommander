@@ -14,8 +14,12 @@ lists only a selection of those changes.
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also
   refused when the PC's Group Policy results cannot be read. This covers the
-  shared registry helpers; [WEAKNESSES.md](WEAKNESSES.md) lists what is not
-  covered yet. PCs that are not on a domain behave as before.
+  tweak and privacy controls, app access and Remote Desktop redirection;
+  [WEAKNESSES.md](WEAKNESSES.md) lists what is not covered. PCs that are not on
+  a domain behave as before. A PC outside a domain is no longer refused just
+  because Windows Management Instrumentation cannot answer.
+- Changing Remote Desktop redirection, and the "Post-update cleanup" task, no
+  longer remove the other values stored in the policy key they write to.
 - The tweak that turns off background Group Policy refresh is refused on a
   domain PC.
 - Device details: the domain field is now empty on a PC that is not joined to

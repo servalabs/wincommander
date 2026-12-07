@@ -108,7 +108,12 @@ function Set-AIControlPolicies {
     param([ValidateSet('apply', 'revert')][string]$Mode)
     Assert-AIControlAdmin
     $entries = @(Get-AIControlPolicyEntries)
-    Set-AIControlRegistryEntries -Snapshot 'policies' -Entries $entries -Mode $Mode
+    $refusal = $null
+    try { Set-AIControlRegistryEntries -Snapshot 'policies' -Entries $entries -Mode $Mode }
+    catch {
+        if ($_.Exception.Message -notlike 'Not changed:*') { throw }
+        $refusal = $_.Exception.Message
+    }
     $defaultHive = Join-Path $env:SystemDrive 'Users\Default\NTUSER.DAT'
     if (Test-Path -LiteralPath $defaultHive) {
         & reg.exe load 'HKU\WinCommanderDefault' $defaultHive | Out-Null
@@ -128,6 +133,7 @@ function Set-AIControlPolicies {
         }
     }
     Restart-Explorer -AllUsers | Out-Null
+    if ($refusal) { throw $refusal }
     [pscustomobject]@{ status = if ($Mode -eq 'apply') { 'disabled' } else { 'restored' }; operation = 'policies'; changed = $entries.Count; requiresReboot = $false }
 }
 

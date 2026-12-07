@@ -88,11 +88,45 @@ function Set-RegistryValueSafe {
     Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type $Type -Force
 }
 
+# Plain delete behind the same guard. Policy values are removed with this one.
+function Remove-RegistryValueGuarded {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    Assert-WCNotDomainPolicy -Path $Path -Name $Name
+    Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
+}
+
 # On a domain-joined PC a Group Policy Object can own a registry policy value.
 # Writing it flips back at the next policy refresh; deleting it drops the
 # organization's setting until then. Refuse instead, and refuse when ownership
 # cannot be read: an unreadable answer is never treated as "not managed".
 $script:WCDomainPolicyState = $null
+
+# Asked only when WMI cannot say: netapi32 reads the join state held on this PC,
+# without contacting a domain controller. $null means still unknown.
+function Get-WCLocalJoinState {
+    try {
+        if (-not ('WinCommander.JoinApi' -as [type])) {
+            Add-Type -Namespace WinCommander -Name JoinApi -ErrorAction Stop -MemberDefinition @'
+[DllImport("netapi32.dll")]
+public static extern int NetGetJoinInformation(IntPtr server, out IntPtr name, out int status);
+[DllImport("netapi32.dll")]
+public static extern int NetApiBufferFree(IntPtr buffer);
+'@
+        }
+        $name = [IntPtr]::Zero
+        $status = 0
+        if ([WinCommander.JoinApi]::NetGetJoinInformation([IntPtr]::Zero, [ref]$name, [ref]$status) -ne 0) { return $null }
+        [void][WinCommander.JoinApi]::NetApiBufferFree($name)
+        # NETSETUP_JOIN_STATUS: 1 unjoined, 2 workgroup, 3 domain, 0 unknown.
+        if ($status -eq 3) { return $true }
+        if ($status -eq 1 -or $status -eq 2) { return $false }
+    }
+    catch {}
+    return $null
+}
 
 function Get-WCDomainPolicyState {
     if ($null -ne $script:WCDomainPolicyState) { return $script:WCDomainPolicyState }
@@ -102,18 +136,21 @@ function Get-WCDomainPolicyState {
         if ($null -ne $computer.PartOfDomain) { $state.joined = [bool]$computer.PartOfDomain }
     }
     catch {}
+    if ($null -eq $state.joined) { $state.joined = Get-WCLocalJoinState }
     $script:WCDomainPolicyState = $state
     return $state
 }
 
 function Get-WCDomainPolicyScope {
-    param([Parameter(Mandatory = $true)][ValidateSet('HKLM', 'HKCU')][string]$Hive)
+    # HKLM, HKCU, or the SID of another account whose hive is under HKEY_USERS.
+    param([Parameter(Mandatory = $true)][ValidatePattern('^(HKLM|HKCU|S-1-5-21(-\d+)+)$')][string]$Hive)
     $state = Get-WCDomainPolicyState
     if ($state.scopes.ContainsKey($Hive)) { return $state.scopes[$Hive] }
     $scope = @{ readable = $false; owners = @{} }
     $namespace = 'root\rsop\computer'
-    if ($Hive -eq 'HKCU') {
-        $namespace = 'root\rsop\user\' + ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -replace '-', '_')
+    if ($Hive -ne 'HKLM') {
+        $sid = if ($Hive -eq 'HKCU') { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } else { $Hive }
+        $namespace = 'root\rsop\user\' + ($sid -replace '-', '_')
     }
     try {
         # Windows records applied policy only while this logging is on.
@@ -133,7 +170,7 @@ function Get-WCDomainPolicyScope {
     }
     catch {
         # A user that no Group Policy has been applied to has no result namespace.
-        if ($Hive -eq 'HKCU' -and [string]$_.Exception.NativeErrorCode -eq 'InvalidNamespace') { $scope.readable = $true }
+        if ($Hive -ne 'HKLM' -and [string]$_.Exception.NativeErrorCode -eq 'InvalidNamespace') { $scope.readable = $true }
     }
     $state.scopes[$Hive] = $scope
     return $scope
@@ -146,9 +183,19 @@ function Assert-WCNotDomainPolicy {
         [switch]$Subtree
     )
     if ($Path -notmatch '\\Policies(\\|$)') { return }
-    if ($Path -notmatch '^(?:Microsoft\.PowerShell\.Core\\)?(?:Registry::)?(HKLM|HKEY_LOCAL_MACHINE|HKCU|HKEY_CURRENT_USER):?\\(.+)$') { return }
-    $hive = if ($Matches[1] -in @('HKLM', 'HKEY_LOCAL_MACHINE')) { 'HKLM' } else { 'HKCU' }
+    if ($Path -notmatch '^(?:Microsoft\.PowerShell\.Core\\)?(?:Registry::)?(HKLM|HKEY_LOCAL_MACHINE|HKCU|HKEY_CURRENT_USER|HKEY_USERS):?\\(.+)$') { return }
+    $rootName = $Matches[1]
     $subKey = $Matches[2].Trim('\')
+    $hive = if ($rootName -in @('HKLM', 'HKEY_LOCAL_MACHINE')) { 'HKLM' } else { 'HKCU' }
+    $shownKey = "$hive\$subKey"
+    if ($rootName -eq 'HKEY_USERS') {
+        # Another account's hive, loaded directly or mounted by WinCommander.
+        # The default profile and service accounts receive no domain user policy.
+        if ($subKey -notmatch '^(?:WinCommander-)?(S-1-5-21(?:-\d+)+)\\(.+)$') { return }
+        $hive = $Matches[1]
+        $shownKey = "HKEY_USERS\$subKey"
+        $subKey = $Matches[2]
+    }
     $key = $subKey.ToLowerInvariant()
     if ((Get-WCDomainPolicyState).joined -eq $false) { return }
     # Callers that pass -ErrorAction SilentlyContinue would otherwise swallow the
@@ -172,7 +219,7 @@ function Assert-WCNotDomainPolicy {
         if (-not $owner) { $owner = $scope.owners[$key + '|'] }
     }
     if ($owner) {
-        throw "Not changed: your organization's Group Policy '$owner' controls this setting ($hive\$subKey)."
+        throw "Not changed: your organization's Group Policy '$owner' controls this setting ($shownKey)."
     }
 }
 
@@ -694,8 +741,9 @@ function Set-AllUserExplorerDword {
         try {
             $path = Join-Path $root $SubKey
             if ($Remove) {
-                Remove-ItemProperty -LiteralPath $path -Name $Name -ErrorAction SilentlyContinue
+                Remove-RegistryValueGuarded -Path $path -Name $Name
             } else {
+                Assert-WCNotDomainPolicy -Path $path -Name $Name
                 if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
                 Set-ItemProperty -LiteralPath $path -Name $Name -Value $Value -Type DWord -Force
             }

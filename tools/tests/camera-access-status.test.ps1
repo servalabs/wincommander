@@ -56,6 +56,7 @@ function Remove-ItemProperty {
     [CmdletBinding()] param([string]$Path, [string]$Name)
     if ($script:fakeRegistry.ContainsKey($Path)) { $script:fakeRegistry[$Path].Remove($Name) }
 }
+function Remove-RegistryValueGuarded { param([string]$Path, [string]$Name) Remove-ItemProperty -Path $Path -Name $Name }
 function Add-Type { [CmdletBinding()] param([string]$TypeDefinition) throw 'Policy refresh is suppressed in the fixture' }
 
 foreach ($script:elevated in @($false, $true)) {

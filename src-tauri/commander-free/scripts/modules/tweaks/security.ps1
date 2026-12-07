@@ -15,9 +15,8 @@ function Disable-RemoteAssistance {
         $runtimePath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance'
         $policyPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
         if (!(Test-Path $runtimePath)) { New-Item -Path $runtimePath -Force | Out-Null }
-        if (!(Test-Path $policyPath)) { New-Item -Path $policyPath -Force | Out-Null }
         Set-ItemProperty -Path $runtimePath -Name 'fAllowToGetHelp' -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $policyPath -Name 'fAllowToGetHelp' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $policyPath -Name 'fAllowToGetHelp' -Value 0 -Type DWord
         @{ status = 'disabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -199,8 +198,7 @@ function Set-OOBEBypass {
             @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE"; Name = "DisableVoice"; Value = 1 }
         )
         foreach ($k in $keys) {
-            if (!(Test-Path $k.Path)) { New-Item -Path $k.Path -Force | Out-Null }
-            Set-ItemProperty -Path $k.Path -Name $k.Name -Value $k.Value -Type DWord -Force
+            Set-RegistryValueSafe -Path $k.Path -Name $k.Name -Value $k.Value -Type DWord
         }
         @{ status = "bypassed" }
     }
@@ -231,8 +229,7 @@ function Disable-GameDVR {
         Set-ItemProperty -Path $path -Name "GameDVR_Enabled" -Value 0 -Type DWord -Force
 
         $polPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR"
-        if (!(Test-Path $polPath)) { New-Item -Path $polPath -Force | Out-Null }
-        Set-ItemProperty -Path $polPath -Name "AllowGameDVR" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $polPath -Name "AllowGameDVR" -Value 0 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -413,8 +410,7 @@ function Install-ChromiumExtensions {
             update_url        = $updateUrl
         }
     }
-    if (!(Test-Path $PolicyPath)) { New-Item -Path $PolicyPath -Force | Out-Null }
-    Set-ItemProperty -Path $PolicyPath -Name "ExtensionSettings" -Value ($settings | ConvertTo-Json -Compress -Depth 3) -Type String -Force
+    Set-RegistryValueSafe -Path $PolicyPath -Name "ExtensionSettings" -Value ($settings | ConvertTo-Json -Compress -Depth 3) -Type String
     Remove-ChromiumExtensionForcelistEntries -PolicyPath $PolicyPath -ExtensionIds @($disabledExts | ForEach-Object { $_.Id })
     Remove-ChromiumExtensionProfileDataById -BrowserName $BrowserName -ExtensionIds @($disabledExts | ForEach-Object { $_.Id })
     # NOTE: force_installed extensions auto-update on their own; there is no
@@ -480,7 +476,7 @@ function Remove-ChromiumExtensionForcelistEntries {
             if ($prop.Name -match "^PS") { continue }
             $value = [string]$prop.Value
             if ($ExtensionIds | Where-Object { $value -like "$_;*" -or $value -eq $_ }) {
-                Remove-ItemProperty -Path $forcelistPath -Name $prop.Name -Force -ErrorAction SilentlyContinue
+                Remove-RegistryValueGuarded -Path $forcelistPath -Name $prop.Name
             }
         }
     } catch {}
@@ -489,6 +485,7 @@ function Remove-ChromiumExtensionForcelistEntries {
 function Remove-BrowserPolicyPathIfPresent {
     param([string]$Path)
     if ($Path -and (Test-Path $Path)) {
+        Assert-WCNotDomainPolicy -Path $Path -Subtree
         try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop }
         catch { Remove-ItemSecure -Path $Path -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -502,6 +499,7 @@ function Remove-BrowserPolicyValueIfPresent {
     if ($Path -and $Name -and (Test-Path $Path)) {
         $props = Get-ItemProperty -Path $Path -Name $Name -ErrorAction SilentlyContinue
         if ($null -ne $props) {
+            Assert-WCNotDomainPolicy -Path $Path -Name $Name
             try { Remove-ItemProperty -Path $Path -Name $Name -Force -ErrorAction Stop }
             catch { Remove-ItemSecure -Path $Path -Name $Name -Force -ErrorAction SilentlyContinue }
         }
@@ -682,10 +680,11 @@ function Remove-GeckoExtensionProfileDataByGuid {
 function Reset-ChromiumBrowserPolicy {
     param($Browser)
     $profileCleanup = Remove-ChromiumExtensionProfileData -Browser $Browser
+    $refused = @()
     foreach ($policyPath in (Get-ChromiumPolicyPathsForBrowser -Browser $Browser)) {
         if (!(Test-Path $policyPath)) { continue }
-        Remove-BrowserPolicyValueIfPresent -Path $policyPath -Name "ExtensionSettings"
-        Remove-BrowserPolicyPathIfPresent -Path "$policyPath\ExtensionInstallForcelist"
+        try { Remove-BrowserPolicyValueIfPresent -Path $policyPath -Name "ExtensionSettings" } catch { $refused += $_.Exception.Message }
+        try { Remove-BrowserPolicyPathIfPresent -Path "$policyPath\ExtensionInstallForcelist" } catch { $refused += $_.Exception.Message }
 
         # Remove only the WinCommander hardening keys so unrelated enterprise policies survive.
         $wcNames = @(
@@ -704,7 +703,7 @@ function Reset-ChromiumBrowserPolicy {
             "NewTabPageContentEnabled", "NewTabPageQuickLinksEnabled"
         )
         foreach ($name in $wcNames) {
-            Remove-BrowserPolicyValueIfPresent -Path $policyPath -Name $name
+            try { Remove-BrowserPolicyValueIfPresent -Path $policyPath -Name $name } catch { $refused += $_.Exception.Message }
         }
 
         try {
@@ -718,6 +717,7 @@ function Reset-ChromiumBrowserPolicy {
             }
         } catch {}
     }
+    if ($refused.Count) { throw $refused[0] }
     return $profileCleanup
 }
 
@@ -1021,11 +1021,11 @@ function Install-FirefoxExtensions {
         $existing = Get-ItemProperty -Path $extPath -ErrorAction SilentlyContinue
         foreach ($prop in $existing.PSObject.Properties) {
             if ($prop.Name -match "^PS" -or $knownUrls -notcontains [string]$prop.Value) { continue }
-            Remove-ItemProperty -Path $extPath -Name $prop.Name -Force -ErrorAction SilentlyContinue
+            Remove-RegistryValueGuarded -Path $extPath -Name $prop.Name
         }
     } catch {}
     foreach ($ext in $enabledExts) {
-        Set-ItemProperty -Path $extPath -Name "WinCommander-$($ext.Slug)" -Value "https://addons.mozilla.org/firefox/downloads/latest/$($ext.Slug)/latest.xpi" -Type String -Force
+        Set-RegistryValueSafe -Path $extPath -Name "WinCommander-$($ext.Slug)" -Value "https://addons.mozilla.org/firefox/downloads/latest/$($ext.Slug)/latest.xpi" -Type String
     }
 
     # ── Private browsing via per-GUID ExtensionSettings ──
@@ -1035,10 +1035,9 @@ function Install-FirefoxExtensions {
     foreach ($ext in $enabledExts) {
         $settings[$ext.Guid] = [ordered]@{ private_browsing = $true }
     }
-    if (!(Test-Path $PolicyPath)) { New-Item -Path $PolicyPath -Force | Out-Null }
-    Set-ItemProperty -Path $PolicyPath -Name "ExtensionSettings" -Value ($settings | ConvertTo-Json -Compress -Depth 3) -Type String -Force
+    Set-RegistryValueSafe -Path $PolicyPath -Name "ExtensionSettings" -Value ($settings | ConvertTo-Json -Compress -Depth 3) -Type String
     # Enable extension auto-updates
-    Set-ItemProperty -Path $PolicyPath -Name "ExtensionUpdate" -Value 1 -Type DWord -Force
+    Set-RegistryValueSafe -Path $PolicyPath -Name "ExtensionUpdate" -Value 1 -Type DWord
     Remove-GeckoExtensionProfileDataByGuid -BrowserName $BrowserName -ExtensionGuids @($disabledExts | ForEach-Object { $_.Guid })
 }
 
@@ -1774,8 +1773,7 @@ function Enable-KernelDMAProtection {
     try {
         # Attempt to set the policy preference (requires firmware IOMMU; no-op otherwise)
         $path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Kernel DMA Protection"
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name "DeviceEnumerationPolicy" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "DeviceEnumerationPolicy" -Value 0 -Type DWord
 
         # Firmware owns whether DMA protection is active.  A Windows policy
         # preference is useful only on supported hardware; never claim that it
@@ -1796,7 +1794,7 @@ function Enable-KernelDMAProtection {
 function Disable-KernelDMAProtection {
     Assert-IsAdmin
     try {
-        Remove-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Kernel DMA Protection" -Name "DeviceEnumerationPolicy" -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Kernel DMA Protection" -Name "DeviceEnumerationPolicy"
         $observation = Get-KernelDMAProtectionObservation
         @{ status = "preference_cleared"; actuallyActive = $observation.actuallyActive; observable = $observation.observable; firmwareCapable = $observation.firmwareCapable }
     }

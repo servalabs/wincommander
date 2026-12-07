@@ -19,6 +19,7 @@ foreach ($name in @('WC_RECALL_POLICY_KEYS', 'WC_OFFICE_LOGGING_KEYS', 'WC_INTER
     Invoke-Expression $definition.Extent.Text
 }
 
+function Assert-WCNotDomainPolicy { param([string]$Path, [string]$Name) }
 function Reset-Mocks {
     $script:registry = @{}
     $script:tasks = @()

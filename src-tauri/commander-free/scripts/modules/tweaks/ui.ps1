@@ -115,6 +115,7 @@ function Set-ShellVisibility {
     Assert-IsAdmin
     return Invoke-WithShellVisibilityMutex {
         $spec = Get-ShellVisibilitySpec $Item
+        Assert-WCNotDomainPolicy -Path "HKLM:\$($spec.Key)" -Name $spec.Name
         $snapshot = "SOFTWARE\WinCommander\ShellVisibility\$Item"
         $state = Get-ShellVisibilityState $Item (Get-ShellVisibilityPlatform)
         if ($state.conflict) { throw 'The setting or backup changed outside WinCommander. No policy was changed.' }
@@ -353,8 +354,7 @@ function Enable-BackgroundApps {
 function Disable-Notifications {
     Assert-IsAdmin
     $path = 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
-    if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-    Set-ItemProperty -Path $path -Name 'DisableNotificationCenter' -Value 1 -Type DWord -Force
+    Set-RegistryValueSafe -Path $path -Name 'DisableNotificationCenter' -Value 1 -Type DWord
     Set-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications' -Name 'ToastEnabled' -Value 0 -Type DWord -Force
     @{ status = 'disabled' }
 }
@@ -544,8 +544,7 @@ function Disable-AutoPlay {
         Set-ItemProperty -Path $path -Name "DisableAutoplay" -Value 1 -Type DWord -Force
         # Also disable AutoRun
         $polPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
-        if (!(Test-Path $polPath)) { New-Item -Path $polPath -Force | Out-Null }
-        Set-ItemProperty -Path $polPath -Name "NoDriveTypeAutoRun" -Value 255 -Type DWord -Force
+        Set-RegistryValueSafe -Path $polPath -Name "NoDriveTypeAutoRun" -Value 255 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -564,8 +563,7 @@ function Enable-AutoPlay {
 function Disable-LowDiskCheck {
     try {
         $path = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name "NoLowDiskSpaceChecks" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "NoLowDiskSpaceChecks" -Value 1 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -676,16 +674,13 @@ function Set-TaskbarDebloated {
 
         # Policy-level blocks
         $feedsPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds"
-        if (!(Test-Path $feedsPath)) { New-Item -Path $feedsPath -Force | Out-Null }
-        Set-ItemProperty -Path $feedsPath -Name "EnableFeeds" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $feedsPath -Name "EnableFeeds" -Value 0 -Type DWord
 
         $chatPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat"
-        if (!(Test-Path $chatPath)) { New-Item -Path $chatPath -Force | Out-Null }
-        Set-ItemProperty -Path $chatPath -Name "ChatIcon" -Value 3 -Type DWord -Force
+        Set-RegistryValueSafe -Path $chatPath -Name "ChatIcon" -Value 3 -Type DWord
 
         $dshPath = "HKLM:\SOFTWARE\Policies\Microsoft\Dsh"
-        if (!(Test-Path $dshPath)) { New-Item -Path $dshPath -Force | Out-Null }
-        Set-ItemProperty -Path $dshPath -Name "AllowNewsAndInterests" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $dshPath -Name "AllowNewsAndInterests" -Value 0 -Type DWord
 
         $shellRefresh = Restart-Explorer -AllUsers
         @{ status = "debloated"; profilesUpdated = $profilesUpdated; shellRefresh = $shellRefresh; requiresSignOut = $true }

@@ -10,6 +10,7 @@ $script:failPermissionProbe = $false
 
 function Assert-IsAdmin {}
 function Add-Type {}
+function Remove-RegistryValueGuarded { param([string]$Path, [string]$Name) Remove-ItemProperty -Path $Path -Name $Name }
 
 function Set-RegistryValueSafe {
     [CmdletBinding()]
