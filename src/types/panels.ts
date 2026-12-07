@@ -218,7 +218,6 @@ export const PANEL_MANIFESTS: PanelManifest[] = [
     navTier: "hidden",
     visibility: { minDensity: "expert" },
     searchKeywords: ["everything", "find", "locate", "search", "file", "folder", "documents", "instant"],
-    requiresDependency: true,
     order: 100,
   },
   {

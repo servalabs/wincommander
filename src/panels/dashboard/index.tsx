@@ -71,7 +71,7 @@ const DEFAULT_OPEN_CARDS: string[] = [];
 // CRITICAL engine (see CRITICAL_ENGINES in apps/components/EnginesSection.tsx:
 // powershell7, ramDiskEngine, …) or a genuinely-missing
 // critical dependency will be silently hidden from the dashboard radar/score.
-const DASHBOARD_HIDDEN_DEPS = new Set(['productivityEngine', 'meshVpn', 'localLlm', 'chocolatey', 'scoop']);
+const DASHBOARD_HIDDEN_DEPS = new Set(['productivityEngine', 'meshVpn', 'localLlm', 'chocolatey', 'scoop', 'instantSearch']);
 
 function compareVersions(a: string | null | undefined, b: string | null | undefined): number | null {
   const parse = (value: string | null | undefined): number[] | null => {

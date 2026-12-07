@@ -33,7 +33,6 @@ const gateCardTransition = {
 /** Fallback panel → dependency ID mapping used when Get-DependencyStatus hasn't resolved yet */
 const PANEL_DEP_ID: Partial<Record<string, string>> = {
     productivity:   'productivityEngine',
-    'search-files': 'instantSearch',
     'private-mesh': 'meshVpn',
     apps:           'winget',
     advisor:        'localLlm',
@@ -42,7 +41,6 @@ const PANEL_DEP_ID: Partial<Record<string, string>> = {
 /** Fallback panel → dependency display name */
 const PANEL_DEP_NAME: Partial<Record<string, string>> = {
     productivity:   'Productivity Engine',
-    'search-files': 'Instant Search Engine',
     'private-mesh': 'Private Mesh VPN',
     apps:           'Package Manager',
     advisor:        'Local AI Advisor',

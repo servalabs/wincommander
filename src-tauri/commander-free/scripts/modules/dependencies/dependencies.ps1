@@ -145,7 +145,7 @@ function Get-DependencyRegistry {
             id       = 'instantSearch'
             name     = 'Instant Search Engine'
             wingetId = 'voidtools.Everything'
-            panelId  = 'search-files'
+            panelId  = $null   # Optional fallback: the service index answers file search
             canStart = $false   # The search daemon (Everything.exe) is a separate app; CLI is on-demand
             canHide  = $true
         },

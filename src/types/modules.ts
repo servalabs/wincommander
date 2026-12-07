@@ -150,11 +150,10 @@ export const MODULE_DEFS: ModuleDef[] = [
   {
     id: 'searchFiles',
     label: 'File Search',
-    description: 'Instant file search powered by the Instant Search Engine',
+    description: 'Instant file search by name and contents',
     panels: [],
     icon: 'search',
     category: 'tools',
-    requiresDependency: true,
   },
   {
     id: 'flows',

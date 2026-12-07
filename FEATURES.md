@@ -219,9 +219,10 @@ the backend and private component before execution.
   is released after 30 idle minutes. A caller who is not an elevated
   administrator never receives names inside another user's profile folder.
   Tests cover the engine, including a create/rename/move/delete round trip on a
-  real volume; the path through the installed service is not verified here.
+  real volume; an installed release build is not verified here.
 - When the built-in index cannot answer (service absent, no eligible volume),
-  filename search uses the supported Everything integration.
+  filename search uses the supported Everything integration. Everything is
+  optional: the Search Files screen opens without it.
 - Instant Search installation checks both Everything and its separate search CLI,
   repairs missing components, and verifies their presence before reporting success.
 - Local keyword search inside supported document and text formats. All words are
