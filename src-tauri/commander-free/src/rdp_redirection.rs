@@ -151,15 +151,17 @@ fn set_capability(capability: &str, enabled: bool) -> Result<(), String> {
         r#"
 $ErrorActionPreference='Stop'
 {}
+{}
 $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
 $ws  = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
-New-Item -Path $pol -Force | Out-Null
-New-ItemProperty -Path $pol -Name '{}' -PropertyType DWord -Value {} -Force | Out-Null
+Assert-WCNotDomainPolicy -Path $pol -Name '{name}'
+if (-not (Test-Path $pol)) {{ New-Item -Path $pol -Force | Out-Null }}
+New-ItemProperty -Path $pol -Name '{name}' -PropertyType DWord -Value {} -Force | Out-Null
 {}
 gpupdate /target:computer /force | Out-Null
 "#,
+        wincmd_shared::DOMAIN_POLICY_GUARD_PS_MODULE,
         server_guard_script(),
-        name,
         value,
         listener
     );
@@ -171,15 +173,18 @@ fn apply_recommended() -> Result<(), String> {
         r#"
 $ErrorActionPreference='Stop'
 {}
+{}
 $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
 $ws  = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
 $usb = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services\Client'
-New-Item -Path $pol -Force | Out-Null
 $values = @{{
  fEnableSmartCard=1; fDisableCdm=0; fDisableClip=0; fDisableCpm=0;
  fDisableCam=0; fDisableAudioCapture=0; fDisablePNPRedir=0;
  fDisableCameraRedir=0; fDisableWebAuthn=0
 }}
+foreach($n in $values.Keys) {{ Assert-WCNotDomainPolicy -Path $pol -Name $n }}
+Assert-WCNotDomainPolicy -Path $usb -Name 'fUsbRedirectionEnableMode'
+if (-not (Test-Path $pol)) {{ New-Item -Path $pol -Force | Out-Null }}
 foreach($kv in $values.GetEnumerator()) {{ New-ItemProperty -Path $pol -Name $kv.Key -PropertyType DWord -Value $kv.Value -Force | Out-Null }}
 foreach($n in @('fDisableCam','fDisableCdm','fDisableClip','fDisableCpm','fDisableAudioCapture')) {{ Set-ItemProperty -Path $ws -Name $n -Value 0 }}
 Set-ItemProperty -Path $ws -Name fAutoClientDrives -Value 1
@@ -188,6 +193,7 @@ try {{ if ((Get-WindowsFeature qWave).InstallState -ne 'Installed') {{ Install-W
 try {{ if ((Get-WindowsFeature Server-Media-Foundation).InstallState -ne 'Installed') {{ Install-WindowsFeature Server-Media-Foundation | Out-Null }} }} catch {{}}
 gpupdate /target:computer /force | Out-Null
 "#,
+        wincmd_shared::DOMAIN_POLICY_GUARD_PS_MODULE,
         server_guard_script()
     );
     powershell(&script).map(|_| ())

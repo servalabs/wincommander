@@ -382,7 +382,8 @@ function Get-WCSystemProbe {
         if ($os) { $state.device.osBuild = $os.CurrentBuild }
         
         $cs = Get-WmiObject Win32_ComputerSystem -EA SilentlyContinue
-        if ($cs) { $state.device.domain = $cs.Domain }
+        # On a PC that is not joined, Windows reports the workgroup name here.
+        if ($cs -and $cs.PartOfDomain) { $state.device.domain = $cs.Domain }
         
         $state.device.timeZone = (Get-TimeZone -EA SilentlyContinue).DisplayName
         $state.device.systemLocale = (Get-WinSystemLocale -EA SilentlyContinue).Name
@@ -398,10 +399,11 @@ function Get-WCSystemProbe {
             }
         }
         
-        # Check admin status
-        $admins = Get-LocalGroupMember -Group "Administrators" -EA SilentlyContinue | Select-Object -ExpandProperty Name
+        # Match by SID: member names carry a computer or domain prefix, and the
+        # group itself is named differently on non-English Windows.
+        $adminSids = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -EA SilentlyContinue | ForEach-Object { $_.SID.Value })
         foreach ($user in $state.device.users) {
-            if ($admins -contains $user.username) { $user.isAdmin = $true }
+            if ($adminSids -contains $user.sid) { $user.isAdmin = $true }
         }
         
         $wa = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL" -EA SilentlyContinue | Where-Object { $_.LicenseStatus -eq 1 }

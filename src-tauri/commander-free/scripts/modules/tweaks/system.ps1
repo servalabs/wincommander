@@ -175,6 +175,10 @@ function Set-UpdateRestartPolicy {
         $markerKey = 'SOFTWARE\WinCommander\UpdateRestartPolicy'
         $state = Get-UpdateRestartPolicyState
         if ($state.conflict) { throw 'The policy changed outside WinCommander. No settings were changed.' }
+        Assert-WCNotDomainPolicy -Path "HKLM:\$policyKey" -Name 'NoAutoRebootWithLoggedOnUsers'
+        if (($Mode -eq 'applyWithSchedule' -and -not $state.scheduledMode) -or ($Mode -eq 'revert' -and $state.scheduleOwned)) {
+            Assert-WCNotDomainPolicy -Path "HKLM:\$policyKey" -Name 'AUOptions'
+        }
         if ($Mode -in @('apply', 'applyWithSchedule')) {
             if ($state.policyExists -and -not $state.owned) { throw 'An existing administrator policy controls this setting. No settings were changed.' }
             if ($Mode -eq 'applyWithSchedule' -and -not $state.scheduledMode) {
@@ -302,7 +306,7 @@ function Enable-Prefetch {
 
 function Enable-UAC {
     Assert-IsAdmin
-    Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'EnableLUA' -Value 1 -Type DWord -Force
+    Set-RegistryValueSafe -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'EnableLUA' -Value 1 -Type DWord
     @{ status = 'enabled'; requiresRestart = $true }
 }
 
@@ -330,8 +334,7 @@ function Disable-ConsumerFeatures {
     Assert-IsAdmin
     # Using Policy key
     $cloudPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
-    if (!(Test-Path $cloudPath)) { New-Item -Path $cloudPath -Force | Out-Null }
-    Set-ItemProperty -Path $cloudPath -Name 'DisableWindowsConsumerFeatures' -Value 1 -Type DWord -Force
+    Set-RegistryValueSafe -Path $cloudPath -Name 'DisableWindowsConsumerFeatures' -Value 1 -Type DWord
     
     # Keeping existing CDM keys for extra coverage
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
@@ -428,9 +431,8 @@ function Disable-AutomaticMaintenance {
         $maintenancePath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'
         $diagnosticsPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\ScheduledDiagnostics'
         if (!(Test-Path $maintenancePath)) { New-Item -Path $maintenancePath -Force | Out-Null }
-        if (!(Test-Path $diagnosticsPath)) { New-Item -Path $diagnosticsPath -Force | Out-Null }
         Set-ItemProperty -Path $maintenancePath -Name 'MaintenanceDisabled' -Value 1 -Type DWord -Force
-        Set-ItemProperty -Path $diagnosticsPath -Name 'EnabledExecution' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $diagnosticsPath -Name 'EnabledExecution' -Value 0 -Type DWord
         @{ status = 'disabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1155,7 +1157,7 @@ function Disable-FirstLogonAnimation {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "EnableFirstLogonAnimation" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "EnableFirstLogonAnimation" -Value 0 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1165,7 +1167,7 @@ function Enable-FirstLogonAnimation {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "EnableFirstLogonAnimation" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "EnableFirstLogonAnimation" -Value 1 -Type DWord
         @{ status = "enabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1176,7 +1178,7 @@ function Disable-StartupSound {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "DisableStartupSound" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "DisableStartupSound" -Value 1 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1196,7 +1198,7 @@ function Disable-AutoRestartSignon {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "DisableAutomaticRestartSignOn" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "DisableAutomaticRestartSignOn" -Value 1 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1856,12 +1858,12 @@ function Enable-RdpIncomingIdleTimeout {
         if ($Seconds -gt 86400) { $Seconds = 86400 }
         $ms     = $Seconds * 1000
         $tsPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
-        if (!(Test-Path $tsPath)) { New-Item -Path $tsPath -Force | Out-Null }
-        Set-ItemProperty -Path $tsPath -Name 'fDenyTSConnections'    -Value 0  -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'MaxIdleTime'          -Value $ms -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'fResetBroken'         -Value 1  -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'MaxDisconnectionTime' -Value $ms -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'MaxConnectionTime'    -Value $ms -Type DWord -Force
+        foreach ($name in @('fDenyTSConnections', 'MaxIdleTime', 'fResetBroken', 'MaxDisconnectionTime', 'MaxConnectionTime')) { Assert-WCNotDomainPolicy -Path $tsPath -Name $name }
+        Set-RegistryValueSafe -Path $tsPath -Name 'fDenyTSConnections'    -Value 0  -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'MaxIdleTime'          -Value $ms -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'fResetBroken'         -Value 1  -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'MaxDisconnectionTime' -Value $ms -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'MaxConnectionTime'    -Value $ms -Type DWord
         if (Test-Path $script:RdpWinStationPath) { Set-ItemProperty -Path $script:RdpWinStationPath -Name 'fEnableTimeoutWarning' -Value 0 -Type DWord -Force }
         & gpupdate /force /target:computer 2>&1 | Out-Null
         $observed = Get-RdpIncomingIdleStatus
@@ -1876,11 +1878,12 @@ function Disable-RdpIncomingIdleTimeout {
     try {
         $tsPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
         if (Test-Path $tsPath) {
-            Remove-ItemProperty -Path $tsPath -Name 'fDenyTSConnections'    -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'MaxIdleTime'          -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'fResetBroken'         -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'MaxDisconnectionTime' -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'MaxConnectionTime'    -ErrorAction SilentlyContinue
+            foreach ($name in @('fDenyTSConnections', 'MaxIdleTime', 'fResetBroken', 'MaxDisconnectionTime', 'MaxConnectionTime')) { Assert-WCNotDomainPolicy -Path $tsPath -Name $name }
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'fDenyTSConnections'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'MaxIdleTime'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'fResetBroken'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'MaxDisconnectionTime'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'MaxConnectionTime'
         }
         # Restore Windows' default (warning on) so removing the feature is a clean revert.
         if (Test-Path $script:RdpWinStationPath) { Set-ItemProperty -Path $script:RdpWinStationPath -Name 'fEnableTimeoutWarning' -Value 1 -Type DWord -Force }
@@ -1934,11 +1937,11 @@ function Enable-RdpNoTimeouts {
     Assert-IsAdmin
     try {
         $tsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
-        if (!(Test-Path $tsPol)) { New-Item -Path $tsPol -Force | Out-Null }
-        Set-ItemProperty -Path $tsPol -Name 'MaxIdleTime'          -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $tsPol -Name 'MaxDisconnectionTime' -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $tsPol -Name 'MaxConnectionTime'    -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $tsPol -Name 'fResetBroken'         -Value 0 -Type DWord -Force
+        foreach ($name in @('MaxIdleTime', 'MaxDisconnectionTime', 'MaxConnectionTime', 'fResetBroken')) { Assert-WCNotDomainPolicy -Path $tsPol -Name $name }
+        Set-RegistryValueSafe -Path $tsPol -Name 'MaxIdleTime'          -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $tsPol -Name 'MaxDisconnectionTime' -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $tsPol -Name 'MaxConnectionTime'    -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $tsPol -Name 'fResetBroken'         -Value 0 -Type DWord
         & gpupdate /force /target:computer 2>&1 | Out-Null
         @{ success = $true }
     } catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1949,10 +1952,11 @@ function Disable-RdpNoTimeouts {
     try {
         $tsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
         if (Test-Path $tsPol) {
-            Remove-ItemProperty -Path $tsPol -Name 'MaxIdleTime'          -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPol -Name 'MaxDisconnectionTime' -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPol -Name 'MaxConnectionTime'    -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPol -Name 'fResetBroken'         -ErrorAction SilentlyContinue
+            foreach ($name in @('MaxIdleTime', 'MaxDisconnectionTime', 'MaxConnectionTime', 'fResetBroken')) { Assert-WCNotDomainPolicy -Path $tsPol -Name $name }
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'MaxIdleTime'
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'MaxDisconnectionTime'
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'MaxConnectionTime'
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'fResetBroken'
         }
         & gpupdate /force /target:computer 2>&1 | Out-Null
         @{ success = $true }
