@@ -98,6 +98,15 @@ test.skipIf(process.platform !== "win32")("upgrade moves only owned 3.6.x tasks 
   expect(state.folders["\\WinCommander"]).toBe(state.folders["\\System Maintenance"]);
 }, 60_000);
 
+test.skipIf(process.platform !== "win32")("uninstall removes the Fleet machine agent task but not a foreign task using its name", () => {
+  const add = (execute: string, args: string) => `Add-Task '\\WinCommander\\' 'WinCommander Fleet Machine Agent' '${execute}' '${args}' 'Running'`;
+  const ours = runMigration(true, add("C:\\Program Files\\WinCommander\\wincommander-pro.exe", "fleet-machine"));
+  expect(ours.tasks).not.toContain("\\WinCommander\\WinCommander Fleet Machine Agent");
+  expect(ours.stopped).toContain("\\WinCommander\\WinCommander Fleet Machine Agent");
+  const foreign = runMigration(true, add("C:\\Users\\Mallory\\evil.exe", "fleet-machine"));
+  expect(foreign.tasks).toContain("\\WinCommander\\WinCommander Fleet Machine Agent");
+}, 60_000);
+
 test.skipIf(process.platform !== "win32")("uninstall removes owned tasks and leaves foreign ones and their folder", () => {
   const state = runMigration(true);
   for (const name of ["\\System Maintenance\\SM-SG", "\\Keep RDP Animation Effects", "\\System Maintenance\\SM-TR-d", "\\System Maintenance\\SM-S-02", "\\WinCommander\\WinCommander Cleanup 03 rdpHistory"]) {

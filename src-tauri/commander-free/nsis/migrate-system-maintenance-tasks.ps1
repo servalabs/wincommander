@@ -62,6 +62,12 @@ function Test-CleanupTaskAction($Task) {
     return $false
 }
 
+function Test-FleetMachineAgentAction($Task) {
+    $actions = @($Task.Actions)
+    $actions.Count -eq 1 -and [IO.Path]::GetFileName([string]$actions[0].Execute) -eq 'wincommander-pro.exe' -and
+        [string]$actions[0].Arguments -eq 'fleet-machine'
+}
+
 function Get-TaskPrincipalSid($Task) {
     if ($null -eq $Task -or $null -eq $Task.Principal) { return $null }
     foreach ($name in @([string]$Task.Principal.UserId, [string]$Task.Principal.GroupId)) {
@@ -175,6 +181,9 @@ try {
             foreach ($old in $entry.Old) { Invoke-TaskStep "$($old[0])$($old[1])" { Remove-OwnedTask $old[0] $old[1] -Kind $entry.Kind -StopIfRunning } }
             Invoke-TaskStep "$taskFolderPath$($entry.New)" { Remove-OwnedTask $taskFolderPath $entry.New -Kind $entry.Kind -StopIfRunning }
         }
+        # An administrator installs this one separately; its program leaves with us.
+        $machineAgent = 'WinCommander Fleet Machine Agent'
+        Invoke-TaskStep "$taskFolderPath$machineAgent" { Remove-OwnedTask $taskFolderPath $machineAgent ${function:Test-FleetMachineAgentAction} 'System' -StopIfRunning }
     } else {
         foreach ($entry in $moves) {
             foreach ($old in $entry.Old) { Invoke-TaskStep "$($old[0])$($old[1])" { Move-OwnedTask $old[0] $old[1] $entry.New $entry.Description $entry.Kind } }
