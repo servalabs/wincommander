@@ -320,6 +320,9 @@ SYSTEM from start-up, so it reports even when nobody is signed in.
   allow device blocks. It then accepts only the phone-sharing, phone-storage,
   CD/DVD and Mobile Hotspot blocks and status reads. A removal from Fleet is
   always honoured.
+- It tells Fleet that it applies no policy, and the date the licence saved on
+  the PC ends. It cannot renew that licence: after a renewal someone has to
+  open WinCommander on the PC while it is online.
 - The same script removes it, and so does the uninstaller.
 
 ## 4. Anti-coercion features
