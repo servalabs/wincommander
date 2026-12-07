@@ -20,6 +20,7 @@ function Reset-Fixture {
     $script:failScheduleMarker = $false
 }
 function Test-IsAdmin { $script:admin }
+function Assert-WCNotDomainPolicy { param([string]$Path, [string]$Name) }
 function Assert-IsAdmin { if (-not $script:admin) { throw 'Administrator privileges required.' } }
 function Invoke-WithUpdateRestartMutex { param([scriptblock]$Action) & $Action }
 function Get-UpdateRestartRegistryValue {

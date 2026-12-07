@@ -171,17 +171,17 @@ function Remove-MicrosoftTeams {
             $removed = $true
         }
 
-        # 5. Prevent Teams from reinstalling via Chat icon policy
-        $chatPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat"
-        if (!(Test-Path $chatPath)) { New-Item -Path $chatPath -Force | Out-Null }
-        Set-ItemProperty -Path $chatPath -Name "ChatIcon" -Value 3 -Type DWord -Force
-
-        # 6. Add deprovisioning registry keys
+        # 5. Add deprovisioning registry keys
         $deprovBase = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned"
         @("MSTeams_8wekyb3d8bbwe", "MicrosoftTeams_8wekyb3d8bbwe") | ForEach-Object {
             $dp = "$deprovBase\$_"
             if (!(Test-Path $dp)) { New-Item -Path $dp -Force | Out-Null }
         }
+
+        # 6. Prevent Teams from reinstalling via Chat icon policy. Last, so a
+        # Group Policy refusal does not skip the steps above.
+        $chatPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat"
+        Set-RegistryValueSafe -Path $chatPath -Name "ChatIcon" -Value 3 -Type DWord
 
         @{ status = if ($removed) { 'removed' } else { 'not_found' } }
     }

@@ -15,9 +15,14 @@ class MissingNamespaceFixture : Exception { [string]$NativeErrorCode = 'InvalidN
 $script:fakeRegistry = @{}
 $script:fixture = $null
 $script:policyQueries = 0
+$otherSid = 'S-1-5-21-111-222-333-1001'
+$otherNamespace = 'root\rsop\user\' + ($otherSid -replace '-', '_')
+# Stands in for the netapi32 answer that is used only when WMI cannot say.
+function Get-WCLocalJoinState { $script:localJoinQueries++; $script:fixture.local }
 function Reset-Fixture {
-    param($Joined = $true, $ComputerRows = @(), $UserRows = @(), [string]$Unreadable = '', [bool]$LoggingOff = $false)
-    $script:fixture = @{ joined = $Joined; computer = $ComputerRows; user = $UserRows; unreadable = $Unreadable; loggingOff = $LoggingOff }
+    param($Joined = $true, $ComputerRows = @(), $UserRows = @(), [string]$Unreadable = '', [bool]$LoggingOff = $false, $Local = $null, $OtherRows = @())
+    $script:fixture = @{ joined = $Joined; computer = $ComputerRows; user = $UserRows; unreadable = $Unreadable; loggingOff = $LoggingOff; local = $Local; other = $OtherRows }
+    $script:localJoinQueries = 0
     $script:policyQueries = 0
     $script:WCDomainPolicyState = $null
 }
@@ -32,7 +37,7 @@ function Get-CimInstance {
         return [pscustomobject]@{ PartOfDomain = $script:fixture.joined }
     }
     $script:policyQueries++
-    $scopeName = if ($Namespace -eq 'root\rsop\computer') { 'computer' } elseif ($Namespace -eq $userNamespace) { 'user' } else { throw "fixture: unexpected namespace $Namespace" }
+    $scopeName = if ($Namespace -eq 'root\rsop\computer') { 'computer' } elseif ($Namespace -eq $userNamespace) { 'user' } elseif ($Namespace -eq $otherNamespace) { 'other' } else { throw "fixture: unexpected namespace $Namespace" }
     if ($script:fixture.unreadable -eq $scopeName) { throw 'fixture: access denied' }
     if ($script:fixture.unreadable -eq "$scopeName-missing") { throw [MissingNamespaceFixture]::new() }
     if ($ClassName -eq 'RSOP_GPO') {
@@ -122,6 +127,35 @@ if ((Get-TestValue 'NoUserPolicy') -ne 6) { throw 'A missing user result namespa
 Reset-Fixture -Unreadable 'computer-missing'
 Assert-Refused { Assert-WCNotDomainPolicy -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name 'AllowTelemetry' } 'missing computer result namespace' 'could not read'
 Write-Output 'PASS: unreadable ownership refuses, readable empty ownership allows'
+
+# WMI failing does not lock a workgroup PC out: the local answer is used.
+Reset-Fixture -Joined 'unknown' -Local $false -Unreadable 'user'
+Set-RegistryValueSafe -Path $testKey -Name 'LocalWorkgroup' -Value 9
+if ((Get-TestValue 'LocalWorkgroup') -ne 9) { throw 'A workgroup PC with broken WMI must still write' }
+if ($script:policyQueries -ne 0) { throw 'A locally confirmed workgroup PC must not query Group Policy results' }
+Reset-Fixture -Joined 'unknown' -Local $true -Unreadable 'user'
+Assert-Refused { Set-RegistryValueSafe -Path $testKey -Name 'LocalDomain' -Value 1 } 'domain PC known only locally' 'could not read'
+Reset-Fixture -Joined $false
+Set-RegistryValueSafe -Path $testKey -Name 'WmiAnswered' -Value 1
+if ($script:localJoinQueries -ne 0) { throw 'The local fallback must run only when WMI cannot say' }
+Write-Output 'PASS: local join state is the fallback, and unknown still refuses'
+
+# Another account's hive is checked against that account's policy results.
+$otherKey = "Registry::HKEY_USERS\$otherSid\$rsopKey"
+Reset-Fixture -OtherRows @(New-PolicyRow $rsopKey 'Owned')
+Assert-Refused { Assert-WCNotDomainPolicy -Path $otherKey -Name 'Owned' } 'loaded hive of another account' 'Workstation Baseline'
+Assert-Refused { Assert-WCNotDomainPolicy -Path "Registry::HKEY_USERS\WinCommander-$otherSid\$rsopKey" -Name 'Owned' } 'mounted hive of another account'
+Assert-WCNotDomainPolicy -Path $otherKey -Name 'NotOwned'
+Reset-Fixture -Unreadable 'other'
+Assert-Refused { Assert-WCNotDomainPolicy -Path $otherKey -Name 'Owned' } 'unreadable results of another account' 'could not read'
+Reset-Fixture -Unreadable 'other-missing'
+Assert-WCNotDomainPolicy -Path $otherKey -Name 'Owned'
+Reset-Fixture -Unreadable 'user'
+foreach ($account in @('WinCommander-DefaultUser', 'WinCommanderDefault', '.DEFAULT', 'S-1-5-18')) {
+    Assert-WCNotDomainPolicy -Path "Registry::HKEY_USERS\$account\$rsopKey" -Name 'Owned'
+}
+if ($script:policyQueries -ne 0) { throw 'Default and service profiles receive no domain user policy' }
+Write-Output 'PASS: other accounts are checked; default and service profiles are not'
 
 # Computer policy, both path spellings, and paths the guard does not cover.
 Reset-Fixture -ComputerRows @(New-PolicyRow 'SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry')

@@ -310,8 +310,7 @@ function Disable-ClipboardHistory {
         # in Windows Settings and lock the toggle so the user can't re-enable it.
         # Enable-ClipboardHistory removes these keys so the banner disappears on re-enable.
         foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
-            Set-ItemProperty -Path $p -Name "AllowClipboardHistory" -Value 0 -Type DWord -Force
+            Set-RegistryValueSafe -Path $p -Name "AllowClipboardHistory" -Value 0 -Type DWord
         }
         Restart-ClipboardService
         @{ status = 'disabled' }
@@ -330,7 +329,7 @@ function Enable-ClipboardHistory {
         }
         # Remove policy keys — any policy key present (even value=1) shows "Managed by organization".
         foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            Remove-ItemProperty -Path $p -Name "AllowClipboardHistory" -ErrorAction SilentlyContinue
+            Remove-RegistryValueGuarded -Path $p -Name "AllowClipboardHistory"
         }
         Restart-ClipboardService
         @{ status = 'enabled' }
@@ -348,8 +347,7 @@ function Disable-CloudClipboardSync {
         Set-ItemProperty -Path $p -Name "EnableCloudClipboard" -Value 0 -Type DWord -Force
         # Policy keys lock the toggle and show "Managed by organization".
         foreach ($pp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            if (!(Test-Path $pp)) { New-Item -Path $pp -Force | Out-Null }
-            Set-ItemProperty -Path $pp -Name "AllowCrossDeviceClipboard" -Value 0 -Type DWord -Force
+            Set-RegistryValueSafe -Path $pp -Name "AllowCrossDeviceClipboard" -Value 0 -Type DWord
         }
         @{ status = 'disabled' }
     }
@@ -365,7 +363,7 @@ function Enable-CloudClipboardSync {
         if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
         Set-ItemProperty -Path $p -Name "EnableCloudClipboard" -Value 1 -Type DWord -Force
         foreach ($pp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            Remove-ItemProperty -Path $pp -Name "AllowCrossDeviceClipboard" -ErrorAction SilentlyContinue
+            Remove-RegistryValueGuarded -Path $pp -Name "AllowCrossDeviceClipboard"
         }
         @{ status = 'enabled' }
     }
@@ -2079,15 +2077,14 @@ function Get-QuickAccessFrequentStatus {
 # --- Win+R "Run" dialog history (the dropdown of recently typed cmds)
 function Disable-RunMRU {
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
-    if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-    Set-ItemProperty -Path $path -Name 'NoRunMRU' -Value 1 -Type DWord -Force
+    Set-RegistryValueSafe -Path $path -Name 'NoRunMRU' -Value 1 -Type DWord
     # Also erase the existing RunMRU keys so historical entries vanish.
     Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU' -Recurse -Force -ErrorAction SilentlyContinue
     return @{ status = 'disabled' }
 }
 function Enable-RunMRU {
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
-    Remove-ItemProperty -Path $path -Name 'NoRunMRU' -ErrorAction SilentlyContinue
+    Remove-RegistryValueGuarded -Path $path -Name 'NoRunMRU'
     return @{ status = 'enabled' }
 }
 function Get-RunMRUStatus {
