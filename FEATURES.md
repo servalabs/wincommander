@@ -60,6 +60,13 @@ the backend and private component before execution.
   is reported explicitly; managed or uncertain policy is not overridden. Allow
   releases only a confirmed WinCommander restriction; it does not turn the radio
   on. The compact control checks status automatically and uses in-app notifications.
+- On a PC joined to an Active Directory domain, a policy value that a domain
+  Group Policy Object controls is not written or removed by WinCommander's
+  tweak and privacy controls; the change is refused and names the Group Policy
+  Object. When the PC's Group Policy results cannot be read, the change is
+  refused rather than assumed safe. Background Group Policy refresh cannot be
+  turned off on a domain PC. PCs that are not on a domain behave as before.
+  [WEAKNESSES.md](WEAKNESSES.md) lists what this does not cover.
 - Export/import of non-secret application settings through validated backend
   paths.
 

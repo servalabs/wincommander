@@ -193,8 +193,7 @@ function Disable-SsidHistory {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc'
-        if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty $path -Name fBlockNetworkSsidUi -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name fBlockNetworkSsidUi -Value 1 -Type DWord
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -205,7 +204,7 @@ function Enable-SsidHistory {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc'
-        Remove-ItemProperty $path -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $path -Name fBlockNetworkSsidUi
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -264,8 +263,7 @@ function Disable-RecentActivityTracking {
         Set-ItemProperty $explorerKey -Name DisableThumbnailCache -Value 1 -Type DWord -Force
         # Suppress search suggestions DB (WordWheel)
         $policies = 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
-        if (-not (Test-Path $policies)) { New-Item -Path $policies -Force | Out-Null }
-        Set-ItemProperty $policies -Name NoSearchInternetInStartMenu -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $policies -Name NoSearchInternetInStartMenu -Value 1 -Type DWord
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -280,7 +278,7 @@ function Enable-RecentActivityTracking {
         $explorerKey = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer'
         Remove-ItemProperty $explorerKey -Name DisableThumbnailCache -ErrorAction SilentlyContinue
         $policies = 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
-        Remove-ItemProperty $policies -Name NoSearchInternetInStartMenu -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $policies -Name NoSearchInternetInStartMenu
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -368,9 +366,8 @@ function Disable-ErrorReporting {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty $path -Name Disabled -Value 1 -Type DWord -Force
-        Set-ItemProperty $path -Name DontSendAdditionalData -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name Disabled -Value 1 -Type DWord
+        Set-RegistryValueSafe -Path $path -Name DontSendAdditionalData -Value 1 -Type DWord
         Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Error Reporting\' `
             -TaskName 'QueueReporting' -ErrorAction SilentlyContinue | Out-Null
         @{ success = $true }
@@ -383,10 +380,10 @@ function Enable-ErrorReporting {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        Remove-ItemProperty $path -Name Disabled -ErrorAction SilentlyContinue
-        Remove-ItemProperty $path -Name DontSendAdditionalData -ErrorAction SilentlyContinue
         Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Error Reporting\' `
             -TaskName 'QueueReporting' -ErrorAction SilentlyContinue | Out-Null
+        Remove-RegistryValueGuarded -Path $path -Name Disabled
+        Remove-RegistryValueGuarded -Path $path -Name DontSendAdditionalData
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -407,8 +404,7 @@ function Disable-CrashDumps {
         Set-ItemProperty $cc -Name DumpType          -Value 0 -Type DWord -Force
 
         $wer = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        if (-not (Test-Path $wer)) { New-Item -Path $wer -Force | Out-Null }
-        Set-ItemProperty $wer -Name Disabled -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $wer -Name Disabled -Value 1 -Type DWord
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -423,7 +419,7 @@ function Enable-CrashDumps {
         Set-ItemProperty $cc -Name CrashDumpEnabled -Value 1 -Type DWord -Force
         Set-ItemProperty $cc -Name DumpType          -Value 1 -Type DWord -Force
         $wer = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        Remove-ItemProperty $wer -Name Disabled -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $wer -Name Disabled
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -438,10 +434,10 @@ function Enable-ScriptBlockLogging {
     Assert-IsAdmin
     try {
         $sbKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'
-        Remove-ItemProperty $sbKey -Name EnableScriptBlockLogging -ErrorAction SilentlyContinue
-        Remove-ItemProperty $sbKey -Name EnableScriptBlockInvocationLogging -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $sbKey -Name EnableScriptBlockLogging
+        Remove-RegistryValueGuarded -Path $sbKey -Name EnableScriptBlockInvocationLogging
         $modKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging'
-        Remove-ItemProperty $modKey -Name EnableModuleLogging -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $modKey -Name EnableModuleLogging
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }

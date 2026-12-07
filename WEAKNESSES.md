@@ -84,6 +84,32 @@ not been validated in the named environment. Acceptance work is tracked in
 - `gen:types:check` and Rust checks need a Rust toolchain; the repository's
   development flow targets Windows PowerShell.
 
+## Domain-joined PCs
+
+- The Group Policy guard covers the policy writes and removals made by Free's
+  PowerShell modules, the shared app-access module and the Remote Desktop
+  redirection controls. It does not cover the local service, which writes
+  Remote Desktop policy values without checking who owns them. A new write
+  that calls the registry cmdlets directly is not guarded unless it asks the
+  guard first; no automated check enforces this.
+- The guard only looks at keys under a `Policies` path. A Group Policy Object
+  that sets a value elsewhere in the registry is not detected.
+- Under `HKEY_USERS`, only domain and local accounts are checked. The default
+  profile and service accounts are not.
+- A change that covers several values can stop at the first one a Group Policy
+  Object owns and leave the earlier ones applied. Some removals leave an owned
+  value in place without reporting it.
+- The "Post-update cleanup" task carries its own copy of the guard. A task
+  created by an earlier version keeps its unguarded script until the option is
+  turned on again.
+- A toggle whose value comes from a Group Policy Object still shows as turned
+  on, and is not marked as managed by the organization until someone tries to
+  change it.
+- Several tweaks run `gpupdate /force` after a change. On a domain PC that is
+  away from its domain controllers this can be slow.
+- The guard has been tested against modelled Group Policy results and against
+  a real PC that is not on a domain. It has not been run on a domain-joined PC.
+
 ## Code health
 
 - Twenty source files that arrived with the 2026-11-16 merge are over the

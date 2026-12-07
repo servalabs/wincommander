@@ -621,6 +621,8 @@ function Set-AppCapabilityAccess {
     try {
         $touched = 0
         $isDeny = ($Access -eq 'Deny')
+        # Set when Group Policy holds a value against the requested access.
+        $refused = $null
 
         # ── Layer 0: Capability-specific OS policy (HKCU + HKLM) ──
         # Camera.admx AllowCamera locks the top-level "Camera access" toggle.
@@ -632,10 +634,15 @@ function Set-AppCapabilityAccess {
                     if ($isDeny) {
                         Set-RegistryValueSafe -Path $hive -Name 'AllowCamera' -Value 0 -Type DWord
                     } else {
-                        Remove-ItemProperty -Path $hive -Name 'AllowCamera' -ErrorAction SilentlyContinue
+                        Remove-RegistryValueGuarded -Path $hive -Name 'AllowCamera'
                     }
                     $touched++
-                } catch {}
+                } catch {
+                    if ($_.Exception.Message -like 'Not changed:*') {
+                        $held = (Get-ItemProperty -Path $hive -Name 'AllowCamera' -ErrorAction SilentlyContinue).AllowCamera
+                        if (($held -eq 0) -ne $isDeny) { $refused = $_.Exception.Message }
+                    }
+                }
             }
         }
 
@@ -650,10 +657,15 @@ function Set-AppCapabilityAccess {
                     if ($isDeny) {
                         Set-RegistryValueSafe -Path $hive -Name $valueName -Value 2 -Type DWord
                     } else {
-                        Remove-ItemProperty -Path $hive -Name $valueName -ErrorAction SilentlyContinue
+                        Remove-RegistryValueGuarded -Path $hive -Name $valueName
                     }
                     $touched++
-                } catch {}
+                } catch {
+                    if ($_.Exception.Message -like 'Not changed:*') {
+                        $held = (Get-ItemProperty -Path $hive -Name $valueName -ErrorAction SilentlyContinue).$valueName
+                        if (($held -eq 2) -ne $isDeny) { $refused = $_.Exception.Message }
+                    }
+                }
             }
         }
 
@@ -732,6 +744,16 @@ public class WC_PolicyRefresh {
             }
         }
         $effectiveAccess = if ($effective.disabled) { 'Deny' } else { 'Allow' }
+        if ($refused) {
+            return @{
+                error          = $true
+                message        = $refused
+                capability     = $Capability
+                requestedValue = $Access
+                value          = $effectiveAccess
+                entriesTouched = $touched
+            }
+        }
         if ($effectiveAccess -ne $Access) {
             return @{
                 error          = $true
@@ -963,10 +985,9 @@ function Get-SetupCompletionNagsStatus {
 function Disable-ActivityHistory {
     Assert-IsAdmin
     foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-        if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
-        Set-ItemProperty -Path $p -Name "EnableActivityFeed" -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $p -Name "PublishUserActivities" -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $p -Name "UploadUserActivities" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $p -Name "EnableActivityFeed" -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $p -Name "PublishUserActivities" -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $p -Name "UploadUserActivities" -Value 0 -Type DWord
     }
     return @{ status = 'disabled' }
 }
@@ -974,9 +995,9 @@ function Disable-ActivityHistory {
 function Enable-ActivityHistory {
     Assert-IsAdmin
     foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-        Remove-ItemProperty -Path $p -Name "EnableActivityFeed" -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $p -Name "PublishUserActivities" -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $p -Name "UploadUserActivities" -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $p -Name "EnableActivityFeed"
+        Remove-RegistryValueGuarded -Path $p -Name "PublishUserActivities"
+        Remove-RegistryValueGuarded -Path $p -Name "UploadUserActivities"
     }
     return @{ status = 'enabled' }
 }
@@ -1029,8 +1050,7 @@ function Disable-LocationTracking {
 
     # HKCU+HKLM policy — triggers "Managed by your organization" in Settings > Location
     foreach ($gp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors")) {
-        if (!(Test-Path $gp)) { New-Item -Path $gp -Force | Out-Null }
-        Set-ItemProperty -Path $gp -Name "DisableLocation" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $gp -Name "DisableLocation" -Value 1 -Type DWord
     }
 
     $path2 = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Sensor\Overrides\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}"
@@ -1127,7 +1147,7 @@ function Enable-LocationTracking {
 
     # Remove policy keys from both hives so Settings banner disappears
     foreach ($gp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors")) {
-        Remove-ItemProperty -Path $gp -Name "DisableLocation" -Force -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $gp -Name "DisableLocation"
     }
 
     $path2 = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Sensor\Overrides\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}"
@@ -1190,6 +1210,8 @@ function Get-PrivacyPolicyReadback {
 
 function Set-PrivacyPolicyValuesVerified {
     param([Parameter(Mandatory = $true)][array]$Keys, [Parameter(Mandatory = $true)][bool]$Disable)
+    # Checked for the whole set first, so a refusal leaves no partial change.
+    foreach ($key in $Keys) { Assert-WCNotDomainPolicy -Path $key.Path -Name $key.Name }
     foreach ($key in $Keys) {
         if ($Disable) {
             if (-not (Test-Path -LiteralPath $key.Path -ErrorAction Stop)) {
@@ -1223,7 +1245,7 @@ function Disable-RecallSnapshots {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_RECALL_POLICY_KEYS -Disable $true
         @{ status = 'disabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Enable-RecallSnapshots {
@@ -1232,7 +1254,7 @@ function Enable-RecallSnapshots {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_RECALL_POLICY_KEYS -Disable $false
         @{ status = 'enabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 # ============================================================================
@@ -1318,7 +1340,7 @@ function Disable-InternetCommunication {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_INTERNET_COMM_KEYS -Disable $true
         @{ status = 'disabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Enable-InternetCommunication {
@@ -1327,7 +1349,7 @@ function Enable-InternetCommunication {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_INTERNET_COMM_KEYS -Disable $false
         @{ status = 'enabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm removal of all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm removal of all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Get-InternetCommunicationStatus {
@@ -1437,6 +1459,10 @@ function Enable-WMIAutologgers {
 function Disable-RSoPLogging {
     Assert-IsAdmin
     try {
+        # This stops background Group Policy refresh, which a domain PC relies on.
+        if ((Get-WCDomainPolicyState).joined -ne $false) {
+            throw "Not changed: this PC is on a domain, or that could not be checked. Turning this off would stop your organization's Group Policy from refreshing."
+        }
         Set-RegistryValueSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableBkGndGroupPolicy" -Value 1 -Type DWord
         Set-RegistryValueSafe -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Name "DisableLogonBackgroundImage" -Value 0 -Type DWord
         @{ status = "disabled" }
@@ -1853,7 +1879,7 @@ function Disable-OfficeLogging {
         Set-OfficeLoggingVerified -Disable $true
         @{ status = 'disabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm all Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm all Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Enable-OfficeLogging {
@@ -1862,7 +1888,7 @@ function Enable-OfficeLogging {
         Set-OfficeLoggingVerified -Disable $false
         @{ status = 'enabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm restoration of Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm restoration of Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 # ============================================================================

@@ -158,6 +158,10 @@ pub struct MutationReceiptV2 {
 /// Adding a new schedulable privacy-clean category = one edit to this file.
 pub const AUTO_ERASE_PS_MODULE: &str = include_str!("../scripts/auto-erase.ps1");
 
+/// The domain Group Policy guard (`Assert-WCNotDomainPolicy`) for scripts that
+/// run without Free's encrypted core. A tested copy of `core/utils.ps1`.
+pub const DOMAIN_POLICY_GUARD_PS_MODULE: &str = include_str!("../scripts/domain-policy-guard.ps1");
+
 /// The app-capability access PowerShell module — single source of truth for
 /// remotely toggling a Windows app-capability (camera / microphone / location)
 /// to Allow or Deny. Embedded by commander-pro and invoked by the fleet command
@@ -165,8 +169,12 @@ pub const AUTO_ERASE_PS_MODULE: &str = include_str!("../scripts/auto-erase.ps1")
 ///   - `Set-AppCapabilityAccess -Capability <s> -Access <Allow|Deny>`
 ///   - `Get-AppCapabilityAccessStatus -Capability <s>`
 ///
-/// Mirrors the four-layer enforcement Free already applies in telemetry.ps1.
-pub const CAPABILITY_ACCESS_PS_MODULE: &str = include_str!("../scripts/capability-access.ps1");
+/// Mirrors the four-layer enforcement Free already applies in telemetry.ps1,
+/// including its refusal to change a value that domain Group Policy owns.
+pub const CAPABILITY_ACCESS_PS_MODULE: &str = concat!(
+    include_str!("../scripts/domain-policy-guard.ps1"),
+    include_str!("../scripts/capability-access.ps1")
+);
 
 /// The unattended-session-guard PowerShell module — runs as SYSTEM on a
 /// scheduled task (registered by commander-free's `attend_watch.rs`) and

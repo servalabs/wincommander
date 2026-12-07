@@ -63,6 +63,7 @@ folder and its short `SM-` names) and removes the old entries.
 | `WinCommander SSD Trim <drive>` one-time SSD retrim, at the next half hour | SYSTEM | Created by the deferred form of the free-space retrim step; it deletes itself after it runs. |
 | `WinCommander Bluetooth Scan` one-time task that reads protected Bluetooth registry keys | SYSTEM | Created while the Bluetooth device list is built; removed straight after. |
 | `WinCommander RDP Idle Dismount <guid>` one-time task on the remote computer you are connected to over Remote Desktop, to close its VeraCrypt volumes | SYSTEM, on that remote computer | Only during Lockdown or the contingency sequence, and only when you are in a Remote Desktop session to another computer. It is deleted after it runs. |
+| `WinCommander Fleet Machine Agent` keeps Fleet check-ins running when no administrator is signed in (section 3.6) | SYSTEM | Only after an administrator runs the Pro install script for it on an already enrolled PC. The installer never creates it. |
 
 The uninstaller removes the startup tasks and, through the same migration
 script, the other WinCommander tasks in the table, then deletes the
@@ -160,6 +161,11 @@ With dispatch on, the list includes:
 - Block USB storage or make it read-only. Allow or deny webcam, microphone,
   location and about a dozen other capabilities for apps. Block or unblock
   network protocols in the firewall. Turn Microsoft Defender off.
+- Block phone USB tethering, phones and cameras as file storage, CD/DVD
+  drives and Windows Mobile Hotspot, and limit Wi-Fi to a list of network
+  names. These set Windows machine policy and need the program to be running
+  with administrator rights. A Wi-Fi list can leave a laptop unable to reach
+  Fleet until it is back on a listed network.
 - Start or stop WinCommander monitors, arm or disarm decoy and tamper
   tripwires, and set or remove erase schedules.
 - Switch about 40 privacy and security settings.
@@ -213,8 +219,42 @@ A managed device checks in regularly and sends:
 - **Health.** Disk encryption, Defender state, hotfix age, OS version. Also
   the BitLocker boot protector, and the hostname and agent version.
 - **Resources.** CPU, memory, disk (with disk names) and network use.
+- **Directory details.** Whether the PC is joined to an Active Directory
+  domain, to Entra ID, to both or to neither; the domain name; where the
+  computer sits in the directory (its distinguished name and site); and the
+  **account name of the signed-in user** the agent runs as (with the
+  background task of section 3.6, the user signed in at the PC's own screen),
+  whether that is a domain, local or Entra ID account, and whether it is a
+  local administrator. These are read from the PC itself; the agent does not
+  query the domain.
+- **Device health details, hourly.** Collected in the background and sent
+  once each time they are collected:
+  - the computer: maker, model, **serial number**, BIOS date, memory size,
+    whether Secure Boot is on, and Windows' own Windows 11 readiness result;
+  - disks and volumes: disk names and serial numbers, health, wear, error
+    counts, temperature, power-on hours, and size and free space per drive
+    letter; battery design and full capacity and charge cycles;
+  - counts, over the last seven days, of hardware errors, crashes to a blue
+    screen, unexpected shutdowns, processor throttling, and program crashes
+    and hangs; the time of the last restart and recent start-up times. Counts
+    only: no event text and no program names;
+  - security details: Windows build and edition, whether a restart is
+    pending, the antivirus and firewall product names and state, whether the
+    disk recovery key was backed up to the directory (not the key itself),
+    **the members of the local Administrators group and the local accounts,
+    by name and SID**, the number of failed sign-ins in 24 hours, and the
+    date of the last File History or Windows Backup run;
+  - how much of the last 24 hours memory use was at 90% or more.
+  The server turns these into a list of problems for the organization's
+  administrators (for example a failing disk or a new local administrator)
+  and can notify them.
 - **Inventory, daily.** Installed programs with name, version, publisher and
   install folder, plus Chocolatey package names and versions.
+- **Installed program list.** The names, versions and publishers of installed
+  programs, including those installed only for the signed-in user, sent when
+  the list changes or once a day. Operators and administrators can see it, and
+  the organization can be warned about program names it has listed. Fleet only
+  warns; it does not block or remove programs.
 - **Capability status.** Including whether dispatch is on.
 - **Alerts from enabled monitors.** For example Privacy Shield episodes (no
   video unless you switched on incident-capture upload, section 6.2),
@@ -261,6 +301,29 @@ A managed device checks in regularly and sends:
 These are results of searching the code, not proofs. Fleet can read files and
 browser history through the commands above, so it can reach a lot of data
 without any of these.
+
+### 3.6 The background task for PCs with standard users
+
+On a work PC where the daily user is not an administrator, the app cannot keep
+Fleet running in that user's session. An administrator can then run a Pro
+script that creates the `WinCommander Fleet Machine Agent` task. It runs as
+SYSTEM from start-up, so it reports even when nobody is signed in.
+
+- It never enrolls a PC. It only continues an enrollment already made on that
+  PC.
+- It reports health, directory details, the device health details, the program
+  list (without per-user programs), temperature and the state of the device
+  blocks. It does not run the activity collectors, watch the screen, or apply
+  Fleet policy.
+- It runs no remote command unless the user who enrolled had already turned
+  remote commands on **and** the administrator installing the task chose to
+  allow device blocks. It then accepts only the phone-sharing, phone-storage,
+  CD/DVD and Mobile Hotspot blocks and status reads. A removal from Fleet is
+  always honoured.
+- It tells Fleet that it applies no policy, and the date the licence saved on
+  the PC ends. It cannot renew that licence: after a renewal someone has to
+  open WinCommander on the PC while it is online.
+- The same script removes it, and so does the uninstaller.
 
 ## 4. Anti-coercion features
 
