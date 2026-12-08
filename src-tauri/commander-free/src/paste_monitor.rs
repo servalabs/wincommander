@@ -1893,7 +1893,9 @@ pub async fn drain_paste_monitor_pending_reports() -> Result<Vec<ClipboardEventR
 
 #[tauri::command]
 pub async fn set_paste_monitor_crypto_swap(enabled: bool) -> Result<(), String> {
-    crate::license::require_paid("clipboard crypto-swap guard")?;
+    if enabled {
+        crate::license::require_paid("clipboard crypto-swap guard")?;
+    }
     CRYPTO_SWAP_ENABLED.store(enabled, Ordering::SeqCst);
     if !enabled {
         // Clearing the per-family last-seen map on disable means a later
@@ -1920,7 +1922,9 @@ pub struct AutoClearConfig {
 
 #[tauri::command]
 pub async fn set_paste_monitor_auto_clear(enabled: bool, seconds: u32) -> Result<(), String> {
-    crate::license::require_paid("clipboard auto-clear")?;
+    if enabled {
+        crate::license::require_paid("clipboard auto-clear")?;
+    }
     // Clamp to a sane window — 5 s minimum (anything below races the
     // user's own paste action), 600 s maximum (10 min is plenty).
     let secs = seconds.clamp(5, 600);
