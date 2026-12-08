@@ -99,6 +99,14 @@ impl WindowsState for LiveWindowsState {
             "netsh.exe",
             &["advfirewall", "firewall", "delete", "rule", &rule_name],
         );
+        if !locked {
+            // Fleet's block has its own name; unlocking on this PC lifts it too.
+            let fleet_rule = format!("name={RDP_LOCK_RULE_NAME}-Fleet");
+            let _ = Self::run(
+                "netsh.exe",
+                &["advfirewall", "firewall", "delete", "rule", &fleet_rule],
+            );
+        }
         if locked {
             Self::require_success(
                 "netsh.exe",
