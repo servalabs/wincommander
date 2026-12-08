@@ -39,6 +39,7 @@ ${Using:StrFunc} UnStrStr
 !define WC_CONFIGURE_ELEVATED_LAUNCHERS "${__FILEDIR__}\configure-elevated-launchers.ps1"
 !define WC_MIGRATE_WIPE_TASKS "${__FILEDIR__}\migrate-wipe-tasks.ps1"
 !define WC_MIGRATE_SYSTEM_MAINTENANCE_TASKS "${__FILEDIR__}\migrate-system-maintenance-tasks.ps1"
+!define WC_REPAIR_DEFENDER_CLOUD_POLICY "${__FILEDIR__}\repair-defender-cloud-policy.ps1"
 !define WC_WIPE_TASK_MODULE "${__FILEDIR__}\..\..\wincmd-shared\scripts\auto-erase.ps1"
 !ifdef WC_EXPERIMENTAL_USER_STAGE_ONLY
 !define WC_STAGE_ORIGINAL_USER_SETTINGS "${__FILEDIR__}\stage-original-user-settings.ps1"
@@ -716,6 +717,16 @@ FunctionEnd
   ${If} $0 != 0
     DetailPrint "System Maintenance task migration deferred; setup will continue."
   ${EndIf}
+
+  ; Remove the Defender cloud-protection policy older Block Telemetry versions
+  ; wrote, so Windows Security is user-controllable again. Native host: the
+  ; policy lives in the 64-bit registry view.
+  File /oname=$PLUGINSDIR\wincommander-repair-defender-cloud-policy.ps1 "${WC_REPAIR_DEFENDER_CLOUD_POLICY}"
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-repair-defender-cloud-policy.ps1"'
+  Pop $0
+  Pop $1
+  !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "defender-cloud-policy-repair" "$0" "$1"
 
   ; Move every existing local profile away from the obsolete per-user binary.
   ; This is an elevated, machine-wide migration: it changes only shortcuts and

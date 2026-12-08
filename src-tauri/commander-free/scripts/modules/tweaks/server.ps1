@@ -435,7 +435,7 @@ function Block-WDigestCredentials {
         $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest'
         if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
         Set-ItemProperty -Path $path -Name 'UseLogonCredential' -Value 0 -Type DWord -Force
-        @{ status = 'blocked'; requiresRestart = $true }
+        @{ status = 'applied'; state = 'blocked'; requiresRestart = $true }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
@@ -494,7 +494,7 @@ function Block-LegacyNtlm {
     try {
         $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
         Set-ItemProperty -Path $path -Name 'LmCompatibilityLevel' -Value 5 -Type DWord -Force
-        @{ status = 'blocked'; requiresRestart = $true }
+        @{ status = 'applied'; state = 'blocked'; requiresRestart = $true }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }

@@ -7,6 +7,19 @@
 # it only reports observed Windows state to Rust/the renderer.
 # ─────────────────────────────────────────────────────────────────────
 
+# Shared by the probe and Remove-CopilotAIComponents so the action confirms
+# exactly the state the Needs Attention item is computed from.
+function Test-CopilotPolicyDisabled {
+    foreach ($path in @(
+        'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot',
+        'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot'
+    )) {
+        $value = Get-ItemProperty -Path $path -Name 'TurnOffWindowsCopilot' -ErrorAction SilentlyContinue
+        if ($value -and $value.TurnOffWindowsCopilot -eq 1) { return $true }
+    }
+    $false
+}
+
 function Get-WCMigrationData {
     <#
     .SYNOPSIS
@@ -158,8 +171,7 @@ function Get-WCMigrationData {
 
     # ── Tweaks: Bing Search ──
     try {
-        $bing = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" -Name "BingSearchEnabled" -EA SilentlyContinue
-        if ($bing -and $bing.BingSearchEnabled -eq 0) { $migration.tweaks.ui.bingSearchDisabled = $true }
+        if (Test-BingSearchDisabled) { $migration.tweaks.ui.bingSearchDisabled = $true }
     }
     catch {}
 
@@ -181,6 +193,85 @@ function Get-WCMigrationData {
     catch {}
 
     $migration
+}
+
+function Set-WCDeviceMacAddresses {
+    # Settings stores a list. A bare pipeline unrolls one adapter into a string,
+    # and tunnel adapters (WireGuard, Tailscale) report an empty MAC.
+    param([Parameter(Mandatory)][hashtable]$Device)
+    $Device.macAddresses = @(Get-NetAdapter -EA SilentlyContinue |
+        Where-Object { $_.Status -eq 'Up' -and -not [string]::IsNullOrWhiteSpace($_.MacAddress) } |
+        ForEach-Object { [string]$_.MacAddress })
+}
+
+function Set-WCDeviceDisks {
+    # Settings requires string fields; WMI can return a null Model. Win32_DiskDrive
+    # reports "Fixed hard disk media" for SSDs too, so the type comes from
+    # MSFT_PhysicalDisk (DeviceId = Win32_DiskDrive.Index): MediaType 3 HDD,
+    # 4 SSD, 5 SCM; BusType 17 NVMe.
+    param([Parameter(Mandatory)][hashtable]$Device)
+    $physical = @{}
+    foreach ($p in @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -EA SilentlyContinue)) {
+        $physical["$($p.DeviceId)"] = $p
+    }
+    $Device.disks = @(Get-CimInstance -ClassName Win32_DiskDrive -EA SilentlyContinue | ForEach-Object {
+        $model = [string]$_.Model
+        $p = $physical["$($_.Index)"]
+        $diskType = if ($p -and ((@(4, 5) -contains $p.MediaType) -or $p.BusType -eq 17)) { 'SSD' }
+        elseif ($p -and $p.MediaType -eq 3) { 'HDD' }
+        elseif ($model -match 'SSD|NVMe') { 'SSD' }
+        else { 'Unknown' }
+        @{ model = $model; sizeGb = [math]::Round([double]$_.Size / 1GB, 2); diskType = $diskType }
+    })
+}
+
+function Test-WCDesktopIconVisible {
+    # 0 = shown, 1 = hidden. With no value in either location Windows uses
+    # its default for that icon.
+    param([Parameter(Mandatory)][string]$Clsid, [bool]$DefaultVisible)
+    $values = @(foreach ($root in @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel",
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\ClassicStartMenu"
+    )) {
+        $v = Get-ItemProperty -Path $root -Name $Clsid -EA SilentlyContinue
+        if ($v) { $v.$Clsid }
+    })
+    if ($values.Count -eq 0) { return $DefaultVisible }
+    [bool]($values -contains 0)
+}
+
+function Get-WCLocalAdminSids {
+    # Match members by SID: names come back as "MACHINE\user" and the group
+    # name is localized. Get-LocalGroupMember throws when the group holds an
+    # orphaned or Entra ID SID, so fall back to ADSI.
+    try {
+        return @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | ForEach-Object { [string]$_.SID.Value })
+    }
+    catch {}
+    try {
+        $group = ([Security.Principal.SecurityIdentifier]'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+        return @(([ADSI]"WinNT://./$group,group").Invoke('Members') | ForEach-Object {
+            $sid = $_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null)
+            (New-Object Security.Principal.SecurityIdentifier($sid, 0)).Value
+        })
+    }
+    catch { return @() }
+}
+
+function Set-WCDeviceUsers {
+    param([Parameter(Mandatory)][hashtable]$Device)
+    $adminSids = @(Get-WCLocalAdminSids)
+    $Device.users = @(Get-LocalUser -EA SilentlyContinue | ForEach-Object {
+        $sid = [string]$_.SID.Value
+        @{
+            username  = [string]$_.Name
+            enabled   = [bool]$_.Enabled
+            isAdmin   = [bool]($sid -and $adminSids -contains $sid)
+            # LastLogon is local time; the field is UTC.
+            lastLogon = if ($_.LastLogon) { $_.LastLogon.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture) } else { $null }
+            sid       = $sid
+        }
+    })
 }
 
 function Get-WCSystemProbe {
@@ -362,17 +453,9 @@ function Get-WCSystemProbe {
         $gpu = Get-WmiObject Win32_VideoController -EA SilentlyContinue | Select-Object -First 1
         if ($gpu) { $state.device.gpu = $gpu.Name }
         
-        $disks = Get-WmiObject Win32_DiskDrive -EA SilentlyContinue
-        foreach ($d in $disks) {
-            $state.device.disks += @{
-                model    = $d.Model
-                sizeGb   = [math]::Round($d.Size / 1GB, 2)
-                diskType = if ($d.MediaType -match 'SSD' -or $d.Model -match 'SSD') { 'SSD' }else { 'HDD' }
-            }
-        }
-        
-        $state.device.macAddresses = Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty MacAddress
-        
+        Set-WCDeviceDisks -Device $state.device
+        Set-WCDeviceMacAddresses -Device $state.device
+
         $bios = Get-WmiObject Win32_BIOS -EA SilentlyContinue
         if ($bios) {
             $state.device.serialNumber = $bios.SerialNumber
@@ -388,23 +471,8 @@ function Get-WCSystemProbe {
         $state.device.timeZone = (Get-TimeZone -EA SilentlyContinue).DisplayName
         $state.device.systemLocale = (Get-WinSystemLocale -EA SilentlyContinue).Name
         
-        $users = Get-LocalUser -EA SilentlyContinue
-        foreach ($u in $users) {
-            $state.device.users += @{
-                username  = $u.Name
-                enabled   = $u.Enabled
-                isAdmin   = $false # Default, check below
-                lastLogon = if ($u.LastLogon) { $u.LastLogon.ToString("yyyy-MM-ddTHH:mm:ssZ") } else { $null }
-                sid       = $u.SID.Value
-            }
-        }
-        
-        # Check admin status
-        $admins = Get-LocalGroupMember -Group "Administrators" -EA SilentlyContinue | Select-Object -ExpandProperty Name
-        foreach ($user in $state.device.users) {
-            if ($admins -contains $user.username) { $user.isAdmin = $true }
-        }
-        
+        Set-WCDeviceUsers -Device $state.device
+
         $wa = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL" -EA SilentlyContinue | Where-Object { $_.LicenseStatus -eq 1 }
         if ($wa) { $state.device.windowsActivated = $true }
         
@@ -412,9 +480,9 @@ function Get-WCSystemProbe {
             $bl = Get-BitLockerVolume -EA SilentlyContinue
             foreach ($v in $bl) {
                 $state.device.bitlockerStatus += @{
-                    drive     = $v.MountPoint
+                    drive     = [string]$v.MountPoint
                     encrypted = ($v.VolumeStatus -eq 'FullyEncrypted')
-                    status    = $v.ProtectionStatus.ToString()
+                    status    = [string]$v.ProtectionStatus
                 }
             }
         }
@@ -576,19 +644,14 @@ function Get-WCSystemProbe {
     catch {}
 
     try {
-        $cf = Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" -Name "DisableWindowsConsumerFeatures" -EA SilentlyContinue
-        if ($cf -and $cf.DisableWindowsConsumerFeatures -eq 1) { $state.tweaks.security.consumerFeaturesDisabled = $true }
+        if (Test-ConsumerFeaturesDisabled) { $state.tweaks.security.consumerFeaturesDisabled = $true }
     }
     catch {}
 
     # KT: copilotAiRemoved was missing from probe — toggle always showed OFF even after removal.
     # Check both HKCU and HKLM policy paths; either key set to 1 means removal is active.
     try {
-        $copHcu = Get-ItemProperty -Path "HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot" -Name "TurnOffWindowsCopilot" -EA SilentlyContinue
-        $copHlm = Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot" -Name "TurnOffWindowsCopilot" -EA SilentlyContinue
-        if (($copHcu -and $copHcu.TurnOffWindowsCopilot -eq 1) -or ($copHlm -and $copHlm.TurnOffWindowsCopilot -eq 1)) {
-            $state.tweaks.security.copilotAiRemoved = $true
-        }
+        if (Test-CopilotPolicyDisabled) { $state.tweaks.security.copilotAiRemoved = $true }
     }
     catch {}
 
@@ -979,8 +1042,7 @@ function Get-WCSystemProbe {
     catch {}
 
     try {
-        $bing = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" -Name "BingSearchEnabled" -EA SilentlyContinue
-        if ($bing -and $bing.BingSearchEnabled -eq 0) { $state.tweaks.ui.bingSearchDisabled = $true }
+        if (Test-BingSearchDisabled) { $state.tweaks.ui.bingSearchDisabled = $true }
     }
     catch {}
 
@@ -1054,15 +1116,8 @@ function Get-WCSystemProbe {
     }
     foreach ($k in $iconClsids.Keys) {
         try {
-            $visible = $false
-            foreach ($root in @(
-                "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel",
-                "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\ClassicStartMenu"
-            )) {
-                $v = Get-ItemProperty -Path $root -Name $iconClsids[$k] -EA SilentlyContinue
-                if ($v -and ($v.($iconClsids[$k])) -eq 0) { $visible = $true; break }
-            }
-            if ($visible) { $state.tweaks.ui.$k = $true }
+            # A new profile shows only the Recycle Bin.
+            $state.tweaks.ui.$k = Test-WCDesktopIconVisible -Clsid $iconClsids[$k] -DefaultVisible ($k -eq 'desktopIconRecycleBin')
         } catch {}
     }
     try {
@@ -1124,11 +1179,7 @@ function Get-WCSystemProbe {
         if ($fp -and $fp.FullPath -eq 1) { $state.tweaks.ui.fullPathInTitleBar = $true }
     } catch {}
     try {
-        $srch = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" -Name "SearchboxTaskbarMode" -EA SilentlyContinue
-        $tvb  = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "ShowTaskViewButton" -EA SilentlyContinue
-        if (($srch -and $srch.SearchboxTaskbarMode -eq 0) -and ($tvb -and $tvb.ShowTaskViewButton -eq 0)) {
-            $state.tweaks.ui.taskbarDebloated = $true
-        }
+        if (Test-TaskbarDebloated) { $state.tweaks.ui.taskbarDebloated = $true }
     } catch {}
     try {
         $sir = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "Start_IrisRecommendations" -EA SilentlyContinue

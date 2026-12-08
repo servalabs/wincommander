@@ -431,6 +431,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                             advertisingIdDisabled: h?.advertisingIdDisabled ?? undefined,
                             tailoredExperiencesDisabled: h?.tailoredExperiencesDisabled ?? undefined,
                             officeLoggingDisabled: h?.officeLoggingDisabled ?? undefined,
+                            officeInstalled: h?.officeInstalled ?? undefined,
                             diagnosticEventTracingDisabled: h?.diagnosticEventTracingDisabled ?? undefined,
                             // Phase E — hide-recent MRU surfaces (HKCU reads from Get-HardeningStatus).
                             quickAccessRecentDisabled: h?.hideQuickAccessRecent ?? undefined,

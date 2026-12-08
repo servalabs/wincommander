@@ -19,9 +19,15 @@ use uuid::Uuid;
 
 pub const SETTINGS_VERSION: u32 = 2;
 
-// New installations expose all ordinary panels. An explicit per-user list is
-// still honoured, so this default never re-enables a panel a user hid.
-const DEFAULT_PERMANENTLY_HIDDEN_PANELS: &[&str] = &[];
+// Productivity, Saved Sites (`server-apps`) and Flows start hidden on every
+// install, persona and density; the user reveals them from Secret Settings.
+// Must equal DEFAULT_ALWAYS_PANELS in src/lib/visibilityDefaults.ts (a bun test
+// compares the two). Clearing this list in 3.6.0 is what exposed these panels.
+const DEFAULT_PERMANENTLY_HIDDEN_PANELS: &[&str] = &["productivity", "server-apps", "flows"];
+// Bump when a panel is added to DEFAULT_PERMANENTLY_HIDDEN_PANELS so profiles
+// saved under an older default get it once; an explicit reveal made after
+// that is kept.
+const HIDDEN_PANEL_DEFAULTS_REVISION: u32 = 1;
 const DEFAULT_HIDDEN_SIDEBAR_ACTIONS: &[&str] = &["ai-advisor"];
 const USER_SETTINGS_FILENAME: &str = "user-settings.dat";
 const USER_SETTINGS_MAX_PLAINTEXT_BYTES: usize = 1_048_576;
@@ -67,7 +73,7 @@ const ROOT_SETTINGS_SCOPE_TABLE: &[(&str, SettingsScope)] = &[
 // ── Device Identifiers ───────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GpuDetection {
     pub gpu_found: bool,
     pub gpu_name: Option<String>,
@@ -85,9 +91,9 @@ pub struct DeviceIdentifiers {
     pub cpu: Option<String>,
     pub ram_gb: Option<f32>,
     pub gpu: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_list_lenient")]
     pub disks: Vec<DiskInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_list_lenient")]
     pub mac_addresses: Vec<String>,
     pub serial_number: Option<String>,
     pub bios_version: Option<String>,
@@ -95,11 +101,11 @@ pub struct DeviceIdentifiers {
     pub domain: Option<String>,
     pub time_zone: Option<String>,
     pub system_locale: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_list_lenient")]
     pub users: Vec<UserInfo>,
     pub runtimes: Option<String>,
     pub windows_activated: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_list_lenient")]
     pub bitlocker_status: Vec<BitLockerStatus>,
     pub last_update_at: Option<String>,
     pub pending_updates_count: Option<u32>,
@@ -127,29 +133,37 @@ pub struct DeviceIdentifiers {
     pub gpu_detection: Option<GpuDetection>,
 }
 
+// Probe-fed: WMI can return null (a disk with no Model), and one bad field
+// would fail every probe write, so strings and missing fields are lenient.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DiskInfo {
+    #[serde(deserialize_with = "de_string_lenient")]
     pub model: String,
     pub size_gb: f32,
-    pub disk_type: String, // SSD/HDD
+    #[serde(deserialize_with = "de_string_lenient")]
+    pub disk_type: String, // SSD/HDD/Unknown
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct UserInfo {
+    #[serde(deserialize_with = "de_string_lenient")]
     pub username: String,
     pub enabled: bool,
     pub is_admin: bool,
     pub last_logon: Option<String>,
+    #[serde(deserialize_with = "de_string_lenient")]
     pub sid: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct BitLockerStatus {
+    #[serde(deserialize_with = "de_string_lenient")]
     pub drive: String,
     pub encrypted: bool,
+    #[serde(deserialize_with = "de_string_lenient")]
     pub status: String, // On/Off
 }
 
@@ -306,6 +320,48 @@ where
         serde_json::Value::Bool(b) => b.to_string(),
         other => other.to_string(),
     })
+}
+
+/// PowerShell unrolls a one-item pipeline into a scalar, so probes have sent a
+/// lone MAC (or a tunnel adapter's empty MAC) as a string. A strict Vec made
+/// every probe-carrying settings write fail; accept any shape and keep only
+/// non-empty strings.
+fn de_string_list_lenient<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let values = match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(values) => values,
+        single => vec![single],
+    };
+    Ok(values
+        .into_iter()
+        .filter_map(|value| match value {
+            serde_json::Value::String(text) if !text.trim().is_empty() => Some(text),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Same PowerShell unrolling for probe-fed object lists: accept a lone object
+/// or null, and drop an entry that still cannot be read rather than failing
+/// the whole settings write.
+fn de_list_lenient<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    use serde::Deserialize as _;
+    let values = match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(values) => values,
+        serde_json::Value::Null => Vec::new(),
+        single => vec![single],
+    };
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -587,6 +643,10 @@ pub struct AppPreferences {
     /// apart from "explicitly empty".
     #[serde(default)]
     pub permanently_hidden_panels: Option<Vec<String>>,
+    /// The HIDDEN_PANEL_DEFAULTS_REVISION this profile's hidden-panel list has
+    /// been reconciled with. Absent (0) in profiles saved by 3.6.9 and earlier.
+    #[serde(default)]
+    pub hidden_panel_defaults_revision: u32,
     /// When true, the PURGING SYSTEM operation overlay is suppressed during
     /// lockdown. The cascade fires silently via invoke without step progress shown.
     #[serde(default)]
@@ -1036,6 +1096,7 @@ impl Default for AppPreferences {
                     .map(|panel| panel.to_string())
                     .collect(),
             ),
+            hidden_panel_defaults_revision: HIDDEN_PANEL_DEFAULTS_REVISION,
             hide_destruction_sequence: false,
             hide_tour: false,
             borrowed_hidden: None,
@@ -1597,6 +1658,8 @@ pub struct TrackingSettings {
     pub tailored_experiences_disabled: Option<bool>,
     /// Office Click-to-Run logging/telemetry disabled
     pub office_logging_disabled: Option<bool>,
+    /// Microsoft Office is installed (probe only; false hides Office-only toggles)
+    pub office_installed: Option<bool>,
     /// Diagnostic Event Tracing (AutoLogger/DiagTrack) disabled
     pub diagnostic_event_tracing_disabled: Option<bool>,
     /// Auto-disconnect RDP sessions on mouse/keyboard inactivity
@@ -2813,11 +2876,46 @@ fn split_settings_value(
     ))
 }
 
+/// 3.6.0-3.6.9 persisted an explicit `[]` as the default, which the UI must
+/// honour as a user choice. Reconcile a profile saved under an older default
+/// once, on the raw overlay: after merging, machine-side defaults would mask
+/// the missing revision.
+fn reconcile_hidden_panel_defaults(overlay: &mut serde_json::Value) {
+    let Some(app) = overlay
+        .get_mut("app")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let revision = app
+        .get("hiddenPanelDefaultsRevision")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    if revision >= u64::from(HIDDEN_PANEL_DEFAULTS_REVISION) {
+        return;
+    }
+    if let Some(hidden) = app
+        .get_mut("permanentlyHiddenPanels")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for panel in DEFAULT_PERMANENTLY_HIDDEN_PANELS {
+            if !hidden.iter().any(|id| id.as_str() == Some(panel)) {
+                hidden.push(serde_json::json!(panel));
+            }
+        }
+    }
+    app.insert(
+        "hiddenPanelDefaultsRevision".to_string(),
+        serde_json::json!(HIDDEN_PANEL_DEFAULTS_REVISION),
+    );
+}
+
 fn merge_user_overlay(
     machine: AppSettings,
     mut overlay: serde_json::Value,
 ) -> Result<AppSettings, String> {
     startup_scope::remove_personal_choice(&mut overlay);
+    reconcile_hidden_panel_defaults(&mut overlay);
     // A legacy or hand-edited per-user overlay cannot choose the shared
     // installer channel when settings are read back.
     if let Some(app) = overlay
@@ -5102,14 +5200,85 @@ mod tests {
         );
     }
 
+    const DEFAULT_HIDDEN: [&str; 3] = ["productivity", "server-apps", "flows"];
+
+    fn hidden_panels(settings: &AppSettings) -> Vec<String> {
+        settings
+            .app
+            .permanently_hidden_panels
+            .clone()
+            .unwrap_or_default()
+    }
+
+    fn restore_profile(personal: serde_json::Value) -> AppSettings {
+        let (machine, _) =
+            split_settings_value(serde_json::to_value(create_default_settings()).unwrap()).unwrap();
+        merge_user_overlay(parse_and_migrate_json_val(machine).unwrap(), personal).unwrap()
+    }
+
     #[test]
-    fn runtime_defaults_keep_an_unconfigured_profile_visible() {
+    fn fresh_install_hides_productivity_saved_sites_and_flows() {
+        let fresh = restore_profile(
+            split_settings_value(serde_json::to_value(create_default_settings()).unwrap())
+                .unwrap()
+                .1,
+        );
+
+        assert_eq!(hidden_panels(&fresh), DEFAULT_HIDDEN);
+        assert_eq!(
+            fresh.app.hidden_panel_defaults_revision,
+            HIDDEN_PANEL_DEFAULTS_REVISION
+        );
+    }
+
+    #[test]
+    fn unconfigured_or_missing_hidden_panel_list_gets_the_defaults() {
         let mut settings = create_default_settings();
         settings.app.permanently_hidden_panels = None;
-
         apply_runtime_defaults(&mut settings);
+        assert_eq!(hidden_panels(&settings), DEFAULT_HIDDEN);
 
-        assert_eq!(settings.app.permanently_hidden_panels, Some(Vec::new()));
+        for personal in [
+            serde_json::json!({}),
+            serde_json::json!({ "app": {} }),
+            serde_json::json!({ "app": { "permanentlyHiddenPanels": null } }),
+        ] {
+            assert_eq!(hidden_panels(&restore_profile(personal)), DEFAULT_HIDDEN);
+        }
+    }
+
+    #[test]
+    fn profile_saved_with_the_cleared_default_hides_the_panels_again() {
+        // 3.6.0-3.6.9 saved `[]`; one explicit hide must survive the upgrade.
+        for (saved, expected) in [
+            (serde_json::json!([]), DEFAULT_HIDDEN.to_vec()),
+            (
+                serde_json::json!(["fleet", "flows"]),
+                vec!["fleet", "flows", "productivity", "server-apps"],
+            ),
+        ] {
+            let restored =
+                restore_profile(serde_json::json!({ "app": { "permanentlyHiddenPanels": saved } }));
+            assert_eq!(hidden_panels(&restored), expected);
+            let (_, personal) =
+                split_settings_value(serde_json::to_value(&restored).unwrap()).unwrap();
+            assert_eq!(
+                personal["app"]["hiddenPanelDefaultsRevision"],
+                HIDDEN_PANEL_DEFAULTS_REVISION
+            );
+        }
+    }
+
+    #[test]
+    fn panel_revealed_after_reconciliation_stays_visible() {
+        let restored = restore_profile(serde_json::json!({
+            "app": {
+                "permanentlyHiddenPanels": ["server-apps"],
+                "hiddenPanelDefaultsRevision": HIDDEN_PANEL_DEFAULTS_REVISION,
+            }
+        }));
+
+        assert_eq!(hidden_panels(&restored), ["server-apps"]);
     }
 
     #[test]
@@ -5475,6 +5644,145 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(SETTINGS_CACHE.lock().unwrap().is_none());
+    }
+
+    fn mac_addresses_from(value: serde_json::Value) -> Vec<String> {
+        serde_json::from_value::<DeviceIdentifiers>(serde_json::json!({ "macAddresses": value }))
+            .unwrap()
+            .mac_addresses
+    }
+
+    #[test]
+    fn mac_addresses_accept_powershell_unrolled_scalars() {
+        let mac = "02-00-00-00-00-01";
+        assert_eq!(mac_addresses_from(serde_json::json!(mac)), vec![mac]);
+        assert!(mac_addresses_from(serde_json::json!("")).is_empty());
+        assert!(mac_addresses_from(serde_json::Value::Null).is_empty());
+        assert_eq!(
+            mac_addresses_from(serde_json::json!(["02-00-00-00-00-04", "", null, 7, mac])),
+            vec!["02-00-00-00-00-04", mac]
+        );
+        let missing: DeviceIdentifiers = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(missing.mac_addresses.is_empty());
+    }
+
+    #[test]
+    fn probe_patch_with_scalar_mac_addresses_is_applied_not_rejected() {
+        let _lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        warm_cache_with_defaults();
+        let mac = "02-00-00-00-00-01";
+        let updated = patch_settings_with(
+            serde_json::json!({
+                "ideal": {"device": {"macAddresses": ""}},
+                "current": {"device": {"macAddresses": mac}},
+            }),
+            false,
+            |_| Ok(()),
+            |_, _| {},
+        )
+        .expect("a probe-shaped patch must not be rejected");
+        assert_eq!(updated.current.device.mac_addresses, vec![mac]);
+        assert!(updated.ideal.device.mac_addresses.is_empty());
+        let later = patch_settings_with(
+            serde_json::json!({"app": {"theme": "light"}}),
+            false,
+            |_| Ok(()),
+            |_, _| {},
+        )
+        .expect("later settings writes keep working");
+        assert_eq!(later.current.device.mac_addresses, vec![mac]);
+    }
+
+    #[test]
+    fn stored_settings_with_scalar_mac_addresses_still_load() {
+        let mut stored = serde_json::to_value(create_default_settings()).unwrap();
+        stored["current"]["device"]["macAddresses"] = serde_json::json!("02-00-00-00-00-01");
+        stored["ideal"]["device"]["macAddresses"] = serde_json::json!("");
+        let loaded = parse_and_migrate_json_val(stored).expect("loading must self-heal");
+        assert_eq!(
+            loaded.current.device.mac_addresses,
+            vec!["02-00-00-00-00-01"]
+        );
+        assert!(loaded.ideal.device.mac_addresses.is_empty());
+    }
+
+    #[test]
+    fn probe_patch_with_null_device_strings_is_applied_not_rejected() {
+        let _lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        warm_cache_with_defaults();
+        let device = serde_json::json!({
+            "disks": [{"model": null, "sizeGb": 476.94, "diskType": null}],
+            "users": [{"username": null, "enabled": true, "isAdmin": false, "lastLogon": null, "sid": null}],
+            "bitlockerStatus": [{"drive": null, "encrypted": false, "status": null}],
+        });
+        let updated = patch_settings_with(
+            serde_json::json!({"ideal": {"device": device}, "current": {"device": device}}),
+            false,
+            |_| Ok(()),
+            |_, _| {},
+        )
+        .expect("a null WMI string must not reject the probe write");
+        let disk = &updated.current.device.disks[0];
+        assert_eq!((disk.model.as_str(), disk.disk_type.as_str()), ("", ""));
+        assert!((disk.size_gb - 476.94).abs() < 0.01);
+        assert_eq!(updated.current.device.users[0].sid, "");
+        assert_eq!(updated.current.device.bitlocker_status[0].drive, "");
+        assert_eq!(updated.ideal.device.disks.len(), 1);
+    }
+
+    #[test]
+    fn probe_patch_with_unrolled_device_lists_keeps_the_single_entry() {
+        let _lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        warm_cache_with_defaults();
+        let updated = patch_settings_with(
+            serde_json::json!({"current": {"device": {
+                "disks": {"model": 7, "sizeGb": 100, "diskType": "SSD"},
+                "users": {"username": "alice", "enabled": true, "isAdmin": true, "sid": "S-1-5-21-1-2-3-1001"},
+                "bitlockerStatus": null,
+            }}}),
+            false,
+            |_| Ok(()),
+            |_, _| {},
+        )
+        .expect("a one-item PowerShell list must not reject the probe write");
+        let device = &updated.current.device;
+        assert_eq!(device.disks.len(), 1);
+        assert_eq!(device.disks[0].model, "7");
+        assert_eq!(device.users.len(), 1);
+        assert!(device.users[0].is_admin);
+        assert!(device.bitlocker_status.is_empty());
+    }
+
+    #[test]
+    fn unreadable_device_list_entries_are_dropped_not_fatal() {
+        let device: DeviceIdentifiers = serde_json::from_value(serde_json::json!({
+            "disks": ["not a disk", {"model": "Samsung SSD", "sizeGb": null}, {"model": "NVMe", "sizeGb": 1}],
+            "users": [{}],
+            "gpuDetection": {"gpuName": "RTX"},
+        }))
+        .expect("device identifiers must load");
+        assert_eq!(device.disks.len(), 1);
+        assert_eq!(device.disks[0].model, "NVMe");
+        assert_eq!(device.users.len(), 1);
+        assert!(!device.gpu_detection.unwrap().gpu_found);
+    }
+
+    #[test]
+    fn stored_settings_with_null_device_strings_still_load() {
+        let mut stored = serde_json::to_value(create_default_settings()).unwrap();
+        stored["current"]["device"]["disks"] =
+            serde_json::json!({"model": null, "sizeGb": 1, "diskType": "HDD"});
+        stored["current"]["device"]["users"] =
+            serde_json::json!([{"username": "a", "enabled": true, "isAdmin": false, "sid": null}]);
+        let loaded = parse_and_migrate_json_val(stored).expect("loading must self-heal");
+        assert_eq!(loaded.current.device.disks[0].disk_type, "HDD");
+        assert_eq!(loaded.current.device.users[0].username, "a");
     }
     // ── Decoy-mode write refusal (write_settings_internal choke point) ──
     //

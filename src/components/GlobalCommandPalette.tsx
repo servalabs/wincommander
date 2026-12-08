@@ -13,7 +13,8 @@ import {
 import { Icon } from "./ui/icon";
 import { getSidebarManifests, PANEL_MANIFESTS, type PanelId } from "../types/panels";
 import { ALL_TOGGLES } from "../registry";
-import { getToggleVisibility, resolveToggleText, type ToggleDef } from "../types/toggles";
+import { resolveToggleText, type ToggleDef } from "../types/toggles";
+import { isToggleRowVisible } from "../lib/toggleAudience";
 import useVisibility from "../hooks/useVisibility";
 import useBorrowedActive from "../hooks/useBorrowedActive";
 import { useSearchQuery } from "../context/SearchContext";
@@ -223,7 +224,7 @@ export default function GlobalCommandPalette() {
   // Settings/toggles are also undiscoverable when their parent panel is hidden.
   const settings = useMemo(() => {
     return ALL_TOGGLES
-      .filter((t) => visibility.isVisible(getToggleVisibility(t, visibility.profiles)))
+      .filter((t) => isToggleRowVisible(t, visibility))
       .filter((t) => isCommandPalettePanelVisible(DOMAIN_PANEL[t.domain], paletteVisibility))
       .map((t) => {
         const wording = resolveToggleText(t, level);

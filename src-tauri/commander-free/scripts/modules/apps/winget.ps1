@@ -550,12 +550,148 @@ function Invoke-WingetSourceUpdate {
     & $WingetCmd source update 2>$null
 }
 
-# Install selected apps via Winget (one at a time, winget source only)
-# Install selected apps via Winget (Simplified / Linear)
+# Classifies a `winget install` exit code. winget maps installer codes through
+# the manifest (Microsoft.VCRedist.2015+ declares 3010 as success), but older
+# winget builds and manifests without the mapping pass the raw MSI/Burn code
+# through, so both forms are listed.
+function Get-WingetInstallOutcome {
+    param([AllowNull()][Nullable[int]]$ExitCode)
+    switch ($ExitCode) {
+        0           { return 'installed' }
+        3010        { return 'installed-reboot-required' } # ERROR_SUCCESS_REBOOT_REQUIRED
+        1641        { return 'installed-reboot-required' } # ERROR_SUCCESS_REBOOT_INITIATED
+        -1978334967 { return 'installed-reboot-required' } # 0x8A150109 INSTALL_REBOOT_REQUIRED_TO_FINISH
+        -1978334965 { return 'installed-reboot-required' } # 0x8A15010B INSTALL_REBOOT_INITIATED
+        1638        { return 'already-installed' }         # ERROR_PRODUCT_VERSION: this or a newer version present
+        -1978334963 { return 'already-installed' }         # 0x8A15010D INSTALL_ALREADY_INSTALLED
+        -1978334962 { return 'already-installed' }         # 0x8A15010E INSTALL_DOWNGRADE: newer version present
+        -1978335135 { return 'already-installed' }         # 0x8A150061 PACKAGE_ALREADY_INSTALLED
+        -1978335189 { return 'already-installed' }         # 0x8A15002B UPDATE_NOT_APPLICABLE: installed, no newer version
+    }
+    return 'failed'
+}
+
+function Get-WingetInstallFailureReason {
+    param([AllowNull()][Nullable[int]]$ExitCode)
+    switch ($ExitCode) {
+        -1978335212 { return 'winget found no package with this ID in the winget source' }
+        -1978335215 { return "the downloaded installer does not match the manifest's hash; it was not run" }
+        -1978334974 { return 'another installation was already in progress; try again when it finishes' }
+        1618        { return 'another installation was already in progress; try again when it finishes' }
+        -1978334966 { return 'Windows must restart before this package can be installed' }
+        -1978334964 { return 'the installation was cancelled' }
+        1602        { return 'the installation was cancelled' }
+        -1978334961 { return 'organization policy blocks this installation' }
+        -1978334971 { return 'there is not enough disk space' }
+        -1978334969 { return 'the installer needs an internet connection' }
+        -1978334975 { return 'the application is running; close it and try again' }
+        -1978334973 { return 'files are in use; close the application and try again' }
+    }
+    return "winget exited with code $ExitCode"
+}
+
+# Install-state check used when an install's outcome is unknown (timed out or
+# failed with an unrecognised code): winget correlates ARP entries to IDs.
+function Test-WingetPackageInstalled {
+    param([Parameter(Mandatory)][string]$WingetPath, [Parameter(Mandatory)][string]$AppId)
+    $probe = Invoke-WcProcessWithTimeout -FilePath $WingetPath -TimeoutSeconds 120 -Arguments @(
+        'list', '--id', $AppId, '--exact', '--accept-source-agreements', '--disable-interactivity'
+    )
+    return (-not $probe.TimedOut) -and $probe.ExitCode -eq 0 -and $probe.Output.IndexOf($AppId, [StringComparison]::OrdinalIgnoreCase) -ge 0
+}
+
+# winget runs installers one at a time across processes: after the download it
+# takes the session-local named mutex "WinGetCrossProcessInstallLock"
+# (winget-cli CrossProcessInstallLock, "Waiting for another install/uninstall
+# to complete...") and holds it while the installer runs; MSIX/MSStore are
+# exempt. A probe that acquires it is released immediately, and winget polls
+# the lock every 250 ms, so probing never blocks an install.
+function Test-WingetInstallLockHeld {
+    param([string]$Name = 'WinGetCrossProcessInstallLock')
+    $mutex = $null
+    try {
+        if (-not [System.Threading.Mutex]::TryOpenExisting($Name, [ref]$mutex)) { return $false }
+        $acquired = $false
+        try { $acquired = $mutex.WaitOne(0) }
+        catch [System.Threading.AbandonedMutexException] { $acquired = $true }
+        if ($acquired) { $mutex.ReleaseMutex(); return $false }
+        return $true
+    }
+    catch { return $false }
+    finally { if ($mutex) { $mutex.Dispose() } }
+}
+
+# winget launches the installer as its own child only once it holds the lock.
+function Test-ProcessHasInstallerChild {
+    param([Parameter(Mandatory)][int]$ProcessId)
+    $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $ProcessId" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne 'conhost.exe' })
+    return $children.Count -gt 0
+}
+
+# Waiting = another process holds winget's install lock and this winget has
+# not started its installer. Unknown states count as active work.
+function Test-WingetInstallQueued {
+    param([Parameter(Mandatory)][int]$ProcessId)
+    return (Test-WingetInstallLockHeld) -and -not (Test-ProcessHasInstallerChild -ProcessId $ProcessId)
+}
+
+# Installs one package. -TimeoutSeconds bounds this app's own work (download
+# and installer); time spent queued behind another install does not count,
+# and -MaxWallSeconds keeps the total inside the backend command deadline.
+# Uncertain outcomes are verified against installed state instead of guessed.
+function Install-WingetPackage {
+    param(
+        [Parameter(Mandatory)][string]$WingetPath,
+        [Parameter(Mandatory)][string]$AppId,
+        [Parameter(Mandatory)][int]$TimeoutSeconds,
+        [int]$MaxWallSeconds = 0
+    )
+    # No --force: on an installed package it re-runs the installer (for VC++
+    # a full Burn repair against in-use runtime files). Without it winget
+    # reports UPDATE_NOT_APPLICABLE, which is classified as already installed.
+    $run = Invoke-WcProcessWithTimeout -FilePath $WingetPath -TimeoutSeconds $TimeoutSeconds -MaxWallSeconds $MaxWallSeconds `
+        -WaitingProbe { param($ProcessId) Test-WingetInstallQueued -ProcessId $ProcessId } -Arguments @(
+        'install', '--id', $AppId, '--exact', '--scope', 'machine', '--silent', '--source', 'winget',
+        '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'
+    )
+    $outcome = if ($run.TimedOut) { 'unknown' } else { Get-WingetInstallOutcome -ExitCode $run.ExitCode }
+    if ($outcome -ne 'failed' -and $outcome -ne 'unknown') {
+        return @{ id = $AppId; status = $outcome; exitCode = $run.ExitCode; waitedSeconds = $run.WaitingSeconds }
+    }
+
+    if (Test-WingetPackageInstalled -WingetPath $WingetPath -AppId $AppId) {
+        return @{ id = $AppId; status = 'installed'; exitCode = $run.ExitCode; waitedSeconds = $run.WaitingSeconds; verifiedAfter = $(if ($run.TimedOut) { 'timeout' } else { 'failure' }) }
+    }
+    $reason = if ($run.StoppedWhileWaiting) {
+        "it was still waiting for another installation to finish after $([Math]::Round($run.WaitingSeconds / 60)) minutes, so its installer never started. Try again when the other installation is done"
+    } elseif ($run.TimedOut) {
+        "its own download and installer did not finish within $([Math]::Round($TimeoutSeconds / 60)) minutes (not counting $([Math]::Round($run.WaitingSeconds / 60)) minutes queued behind other installs) and it was stopped; the package is not installed yet. Windows may still be completing it, so check the Installed list before retrying"
+    } else {
+        Get-WingetInstallFailureReason -ExitCode $run.ExitCode
+    }
+    return @{ id = $AppId; status = 'failed'; exitCode = $run.ExitCode; timedOut = [bool]$run.TimedOut; waitedSeconds = $run.WaitingSeconds; message = "Installation failed for ${AppId}: $reason." }
+}
+
+# Install selected apps via winget source. The panel calls this once per app,
+# several at a time; apps listed together in one call install in order.
 function Install-WingetApps {
-    param([string[]]$AppIds)
+    param(
+        [string[]]$AppIds,
+        [int]$BudgetSeconds = 0,
+        [int]$PerAppTimeoutSeconds = 840
+    )
 
     Assert-IsAdmin
+    # The backend passes this command's own deadline (backend.rs); stay 60 s
+    # inside it so a queued app is reported here, never cut off there.
+    $deadline = 0
+    if (-not [int]::TryParse([string]$env:WINCMD_SCRIPT_DEADLINE_SECS, [ref]$deadline) -or $deadline -lt 300) { $deadline = 1200 }
+    # Parameters are reachable from the router; never let them exceed the deadline.
+    $maxBudget = $deadline - 60
+    $BudgetSeconds = if ($BudgetSeconds -le 0) { $maxBudget } else { [Math]::Min($BudgetSeconds, $maxBudget) }
+    $PerAppTimeoutSeconds = [Math]::Min([Math]::Max($PerAppTimeoutSeconds, 60), 840)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
     # Deduce list from input (handle string vs array, and splitting combined strings)
     $list = $AppIds | ForEach-Object { $_.ToString().Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
@@ -563,15 +699,18 @@ function Install-WingetApps {
     $installEverythingCli = $list -contains 'Voidtools.Everything'
 
     $needsWinget = $list | Where-Object { $_ -ne 'ImDisk.Toolkit' }
-    $wingetCmd = $null
+    $wingetPath = $null
     if ($needsWinget) {
         $wingetCmd = Resolve-WingetPath
         if (-not $wingetCmd) {
             throw "Winget is not installed."
         }
+        # The App Execution Alias stub is launched through CreateProcess
+        # (Invoke-WcProcessWithTimeout), which resolves aliases; Start-Process does not.
+        $wingetPath = if ($wingetCmd -is [System.Management.Automation.CommandInfo]) { [string]$wingetCmd.Source } else { [string]$wingetCmd }
         # Proactively sync sources so the first install on a fresh device does
-        # not fail with -1978335138 before any package is even attempted.
-        Invoke-WingetSourceUpdate -WingetCmd $wingetCmd
+        # not fail on stale source data before any package is even attempted.
+        Invoke-WcProcessWithTimeout -FilePath $wingetPath -Arguments @('source', 'update') -TimeoutSeconds 120 | Out-Null
     }
 
     $results = @()
@@ -585,66 +724,33 @@ function Install-WingetApps {
             $results += @{ id = $appId; status = if ($depResult.success) { 'installed' } else { 'failed' }; message = $depResult.message }
             continue
         }
-        
-        # Linear, one-at-time install. No background jobs, no fancy retries.
-        # Added --force to ensure it tries even if it thinks it's there but broken.
-        # Added --disable-interactivity to prevent hanging/blocking.
-        # Use the call operator (&) instead of Start-Process: App Execution Alias
-        # stubs (Microsoft\WindowsApps\winget.exe) cannot be launched via
-        # Start-Process -FilePath and throw "The file cannot be accessed by the
-        # system" (InvalidOperationException). The & operator resolves the alias.
-        # Machine scope prevents manifests with a per-user default from placing
-        # executables and uninstall registration under the invoking profile.
-        $cmdArgs = @("install", "--id", "$appId", "--exact", "--scope", "machine", "--silent", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements", "--force", "--disable-interactivity")
 
-        & $wingetCmd @cmdArgs *>&1 | Out-Null
-        $code = $LASTEXITCODE
-        
-        if ($code -eq 0) {
-            $results += @{ id = $appId; status = 'installed' }
-        }
-        elseif ($code -eq -1978335212) {
-            # 0x8A150014: "Already installed"
-            $results += @{ id = $appId; status = 'already-installed' }
-        }
-        elseif ($code -eq -1978335231) {
-            # 0x8A150041: installer hash mismatch — winget's community manifest
-            # hasn't caught up with a newer installer binary. Retry once with
-            # --ignore-security-hash before surfacing the error; this is safe
-            # because we already ran a source update above.
-            $retryArgs = @("install", "--id", "$appId", "--exact", "--scope", "machine", "--silent", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements", "--force", "--disable-interactivity", "--ignore-security-hash")
-            & $wingetCmd @retryArgs *>&1 | Out-Null
-            $retryCode = $LASTEXITCODE
-            if ($retryCode -eq 0) {
-                $results += @{ id = $appId; status = 'installed' }
-            } elseif ($retryCode -eq -1978335212) {
-                $results += @{ id = $appId; status = 'already-installed' }
-            } else {
-                # KT: return a clean, structured failure instead of throwing —
-                # a thrown exception is caught by the generic command router
-                # (core/router.ps1), which glues the full raw PowerShell stack
-                # trace onto this message for every error in the app. This
-                # failure is already fully diagnosed; the user doesn't need
-                # "At line:69 char:17 ..." appended to a message that already
-                # tells them exactly what happened and what to do about it.
-                return @{
-                    error   = $true
-                    message = "Installer hash mismatch for $appId - winget's manifest is out of date. Try again after running 'winget source update', or install directly from the publisher."
-                    id      = $appId
-                    status  = 'failed'
-                }
-            }
-        }
-        else {
-            # Same reasoning as the hash-mismatch case above: a clean, already-
-            # diagnosed failure, not an unexpected script error — no stack trace.
+        # Leave room for the post-check (120 s) inside the overall budget.
+        $remaining = $BudgetSeconds - [int]$clock.Elapsed.TotalSeconds - 120
+        if ($remaining -lt 60) {
             return @{
                 error   = $true
-                message = "Installation failed for $appId with exit code $code"
+                message = "Installation of $appId was not started: this request ran out of time. Install it on its own."
                 id      = $appId
                 status  = 'failed'
+                results = $results
             }
         }
+        $result = Install-WingetPackage -WingetPath $wingetPath -AppId $appId -TimeoutSeconds ([Math]::Min($PerAppTimeoutSeconds, $remaining)) -MaxWallSeconds $remaining
+        if ($result.status -eq 'failed') {
+            # A clean, already-diagnosed failure, not a script error: returning
+            # (not throwing) keeps the router from appending a stack trace.
+            return @{
+                error    = $true
+                message  = $result.message
+                id       = $appId
+                status   = 'failed'
+                exitCode = $result.exitCode
+                timedOut = $result.timedOut
+                results  = $results
+            }
+        }
+        $results += $result
     }
 
     if ($installEverythingCli) {
@@ -661,7 +767,7 @@ function Install-WingetApps {
             }
         }
     }
-    
+
     return @{ status = 'success'; apps = $list; results = $results }
 }
 

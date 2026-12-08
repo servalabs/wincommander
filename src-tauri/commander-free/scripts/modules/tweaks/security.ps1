@@ -38,7 +38,7 @@ function Block-AnonymousSamEnumeration {
     Assert-IsAdmin
     try {
         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name 'RestrictAnonymousSAM' -Value 1 -Type DWord -Force
-        @{ status = 'blocked' }
+        @{ status = 'applied'; state = 'blocked' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
@@ -340,9 +340,23 @@ $script:FirefoxExtensions = @(
 )
 
 # Filters a master extension list (ChromiumExtensionsBase / FirefoxExtensions)
-# down to what the command is allowed to install. Per-user preferences are
-# encrypted in Rust and are not readable from PowerShell; absent a typed policy
-# passed by Rust, preserve the safe historical default of enabling every entry.
+# down to what the user selected. Settings are encrypted, so Rust reads
+# privacy.browserExtensions and passes it as -ExtensionPreferences (JSON) to
+# every hardening entry point; a caller-supplied value is overwritten there.
+# A slug with no saved choice counts as selected, matching the UI default.
+$script:BrowserExtensionPreferences = $null
+
+function Set-BrowserExtensionPreferences {
+    param([string]$Json)
+    $script:BrowserExtensionPreferences = $null
+    if ([string]::IsNullOrWhiteSpace($Json)) { return }
+    $parsed = $Json | ConvertFrom-Json -ErrorAction Stop
+    if ($parsed -isnot [System.Management.Automation.PSCustomObject]) {
+        throw 'Browser extension preferences must be a JSON object.'
+    }
+    $script:BrowserExtensionPreferences = $parsed
+}
+
 function Get-BrowserExtensionSettingKey {
     param(
         [string]$BrowserName,
@@ -356,7 +370,7 @@ function Get-EnabledBrowserExtensions {
         [array]$MasterList,
         [string]$BrowserName
     )
-    $toggles = $null
+    $toggles = $script:BrowserExtensionPreferences
     return @($MasterList | Where-Object {
         if (-not $_.ToggleKey) { return $true }
         if ($null -eq $toggles) { return $true }
@@ -375,7 +389,7 @@ function Get-DisabledBrowserExtensions {
         [array]$MasterList,
         [string]$BrowserName
     )
-    $toggles = $null
+    $toggles = $script:BrowserExtensionPreferences
     if ($null -eq $toggles) { return @() }
     return @($MasterList | Where-Object {
         if (-not $_.ToggleKey) { return $false }
@@ -389,7 +403,7 @@ function Get-DisabledBrowserExtensions {
 
 function Install-ChromiumExtensions {
     <#
-    .SYNOPSIS Force-install all Chromium extensions via ExtensionSettings policy.
+    .SYNOPSIS Force-install the selected Chromium extensions via ExtensionSettings policy.
     .PARAMETER PolicyPath Registry path e.g. HKLM:\SOFTWARE\Policies\Google\Chrome
     .PARAMETER UseLiteUBlock Use uBlock Origin Lite (MV3) instead of full (MV2). Required for Chrome.
     #>
@@ -1001,7 +1015,7 @@ function Clear-BraveProfileHardening {
 
 function Install-FirefoxExtensions {
     <#
-    .SYNOPSIS Force-install all Firefox extensions and enable private browsing per extension.
+    .SYNOPSIS Force-install the selected Firefox extensions and enable private browsing per extension.
     .DESCRIPTION Extensions\Install handles installation; ExtensionSettings per GUID enables
                  private browsing. The "*" wildcard does NOT support private_browsing in Firefox.
     .PARAMETER PolicyPath Registry path e.g. HKLM:\SOFTWARE\Policies\Mozilla\Firefox
@@ -1412,8 +1426,10 @@ function Install-UniversalBrowserExtensions {
     .DESCRIPTION Covers every Chromium fork (via registry policy) and every Gecko fork
                  (via registry where known + distribution/policies.json as universal fallback).
     #>
+    param([string]$ExtensionPreferences)
     Assert-IsAdmin
     try {
+        Set-BrowserExtensionPreferences -Json $ExtensionPreferences
         $browsers = Get-InstalledBrowsers
         $results = @()
 
@@ -1498,8 +1514,10 @@ function Remove-UniversalBrowserExtensions {
 # ============================================================================
 
 function Enable-FirefoxHardening {
+    param([string]$ExtensionPreferences)
     Assert-IsAdmin
     try {
+        Set-BrowserExtensionPreferences -Json $ExtensionPreferences
         $policyPath = "HKLM:\SOFTWARE\Policies\Mozilla\Firefox"
 
         # Telemetry & Data Collection
@@ -1551,8 +1569,10 @@ function Disable-FirefoxHardening {
 # ============================================================================
 
 function Enable-BraveHardening {
+    param([string]$ExtensionPreferences)
     Assert-IsAdmin
     try {
+        Set-BrowserExtensionPreferences -Json $ExtensionPreferences
         $policyPath = "HKLM:\SOFTWARE\Policies\BraveSoftware\Brave"
         $browser = (Get-InstalledBrowsers | Where-Object { $_.Name -eq "Brave" } | Select-Object -First 1)
         $profileResult = @{ written = 0; profilesFound = 0; errors = @() }
@@ -1633,11 +1653,27 @@ function Remove-CopilotAIComponents {
         # Reuse the comprehensive policy helpers shared by the granular
         # Security & Apps controls. This keeps the existing toggle as the
         # canonical core switch instead of creating a second AI-settings path.
-        try { Set-AIControlPolicies -Mode apply | Out-Null; $removed += "Windows and app AI policies disabled" } catch { $warnings += $_.Exception.Message }
-        try { Set-AIControlRegionPolicy -Mode apply | Out-Null; $removed += "Integrated service policies disabled" } catch { $warnings += $_.Exception.Message }
-        try { Set-AIControlSettingsVisibility -Mode apply | Out-Null; $removed += "AI settings pages hidden" } catch { $warnings += $_.Exception.Message }
-        try { Set-AIControlNotepadRewrite -Mode apply | Out-Null; $removed += "Notepad Rewrite disabled" } catch { $warnings += $_.Exception.Message }
-        try { Set-AIControlAppFeatures -Mode apply | Out-Null; $removed += "Photos, app actions, voice effects, and Gaming Copilot disabled" } catch { $warnings += $_.Exception.Message }
+        $policyError = $null
+        try { Set-AIControlPolicies -Mode apply | Out-Null; $removed += "Windows and app AI policies disabled" } catch { $policyError = $_.Exception.Message }
+        # The Copilot policy is the state the probe reports, so it is the one
+        # result this action must confirm. Other steps depend on the Windows
+        # build, installed apps and locked per-app files; their failures are
+        # reported without turning a confirmed change into an unexplained one.
+        if (-not (Test-CopilotPolicyDisabled)) {
+            $reason = if ($policyError) { $policyError } else { 'TurnOffWindowsCopilot was not set after the write.' }
+            return @{ error = $true; status = 'failed'; message = "Windows did not keep the Copilot policy: $reason"; actions = $removed }
+        }
+        if ($policyError) { $warnings += "AI policies: $policyError" }
+
+        $optionalSteps = [ordered]@{
+            'Integrated service policies' = { Set-AIControlRegionPolicy -Mode apply }
+            'AI settings pages' = { Set-AIControlSettingsVisibility -Mode apply }
+            'Notepad Rewrite' = { Set-AIControlNotepadRewrite -Mode apply }
+            'App AI features' = { Set-AIControlAppFeatures -Mode apply }
+        }
+        foreach ($step in $optionalSteps.GetEnumerator()) {
+            try { & $step.Value | Out-Null; $removed += "$($step.Key) disabled" } catch { $warnings += "$($step.Key): $($_.Exception.Message)" }
+        }
 
         # Remove the directly branded Copilot packages here. The existing
         # Packages & Apps item intentionally stays bounded; the full AIX/CoreAI
@@ -1668,13 +1704,21 @@ function Remove-CopilotAIComponents {
         # Keep the existing executable block as defence in depth.
         $aiExes = @("CopilotRuntime.exe", "AIXHost.exe")
         foreach ($exe in $aiExes) {
-            $path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe"
-            if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-            Set-ItemProperty -Path $path -Name "Debugger" -Value "%SystemRoot%\System32\systray.exe" -Type String -Force
-            $removed += "IFEO blocked: $exe"
+            try {
+                $path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe"
+                if (!(Test-Path $path)) { New-Item -Path $path -Force -ErrorAction Stop | Out-Null }
+                Set-ItemProperty -Path $path -Name "Debugger" -Value "%SystemRoot%\System32\systray.exe" -Type String -Force -ErrorAction Stop
+                $removed += "IFEO blocked: $exe"
+            } catch { $warnings += "Block ${exe}: $($_.Exception.Message)" }
         }
 
-        @{ status = if ($warnings.Count) { "partial" } else { "removed" }; actions = $removed; warnings = $warnings; count = $removed.Count }
+        @{
+            status = "removed"
+            actions = $removed
+            warnings = $warnings
+            count = $removed.Count
+            note = if ($warnings.Count) { "Copilot is turned off. Some optional AI cleanup did not finish: $($warnings -join '; ')" } else { $null }
+        }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
@@ -1693,7 +1737,11 @@ function Restore-CopilotAIComponents {
             $path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe"
             Remove-ItemSecure -Path $path -Name "Debugger" -ErrorAction SilentlyContinue
         }
-        @{ status = if ($warnings.Count) { "partial" } else { "restored" }; warnings = $warnings }
+        @{
+            status = if ($warnings.Count) { "partial" } else { "restored" }
+            warnings = $warnings
+            message = if ($warnings.Count) { "Some AI components were not restored: $($warnings -join '; ')" } else { $null }
+        }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
@@ -2046,8 +2094,10 @@ function Disable-NetworkProtection {
 # ============================================================================
 
 function Enable-ChromeHardening {
+    param([string]$ExtensionPreferences)
     Assert-IsAdmin
     try {
+        Set-BrowserExtensionPreferences -Json $ExtensionPreferences
         $policyPath = "HKLM:\SOFTWARE\Policies\Google\Chrome"
 
         # Telemetry & data collection
@@ -2109,8 +2159,10 @@ function Disable-ChromeHardening {
 # ============================================================================
 
 function Enable-EdgeHardening {
+    param([string]$ExtensionPreferences)
     Assert-IsAdmin
     try {
+        Set-BrowserExtensionPreferences -Json $ExtensionPreferences
         $policyPath = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
 
         # Telemetry & data collection
@@ -2274,17 +2326,22 @@ function Enable-HardenBrowserByName {
     .DESCRIPTION Dispatches to a browser-specific hardening function for known browsers,
                  or applies generic Chromium/Gecko hardening for others.
     .PARAMETER Name Browser name as returned by Get-InstalledBrowsers.
+    .PARAMETER ExtensionPreferences JSON privacy.browserExtensions map, supplied by Rust.
     #>
-    param([string]$Name)
+    param(
+        [string]$Name,
+        [string]$ExtensionPreferences
+    )
     Assert-IsAdmin
     try {
         # Named browsers get dedicated functions with full policy coverage
         switch ($Name) {
-            "Firefox"         { return Enable-FirefoxHardening }
-            "Brave"           { return Enable-BraveHardening }
-            "Google Chrome"   { return Enable-ChromeHardening }
-            "Microsoft Edge"  { return Enable-EdgeHardening }
+            "Firefox"         { return Enable-FirefoxHardening -ExtensionPreferences $ExtensionPreferences }
+            "Brave"           { return Enable-BraveHardening -ExtensionPreferences $ExtensionPreferences }
+            "Google Chrome"   { return Enable-ChromeHardening -ExtensionPreferences $ExtensionPreferences }
+            "Microsoft Edge"  { return Enable-EdgeHardening -ExtensionPreferences $ExtensionPreferences }
         }
+        Set-BrowserExtensionPreferences -Json $ExtensionPreferences
 
         # For all other browsers: look up engine and apply generic hardening
         $browsers = Get-InstalledBrowsers | Where-Object { $_.Name -eq $Name }

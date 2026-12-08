@@ -621,10 +621,10 @@ export function uiAuditBackendResponse(command: string, params: Record<string, u
         freeMB: 20480,
       };
     case "Get-BitLockerVolumes":
-      return [
+      return { volumes: [
         { mountPoint: "C:", volumeType: "OperatingSystem", volumeStatus: "FullyEncrypted", encryptionMethod: "XtsAes256", protectorTypes: ["Tpm", "RecoveryPassword"], recoveryPasswordPresent: true, backupUsed: true },
         { mountPoint: "D:", volumeType: "Data", volumeStatus: "FullyEncrypted", encryptionMethod: "XtsAes256", protectorTypes: ["Password", "RecoveryPassword"], recoveryPasswordPresent: true, backupUsed: true },
-      ];
+      ] };
     case "Get-ProductivityStatus":
       return { installed: true, running: true, details: { server: true, input: true, active: true } };
     case "Get-MeshVPNStatus":

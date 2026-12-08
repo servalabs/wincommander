@@ -325,43 +325,60 @@ function Disable-NTFSOptimizations {
 }
 
 # --- CONSUMER FEATURES ---
+# Stops Windows silently installing promoted apps for the calling user via
+# ContentDeliveryManager, which works on every edition. The
+# DisableWindowsConsumerFeatures policy is honoured only on Enterprise and
+# Education, so it is written only there. Start suggestions, tips and
+# Spotlight belong to the Windows Suggestions and telemetry items.
+function Remove-LegacyConsumerFeatureValues {
+    # Misspelled names written by earlier versions; Windows never read them.
+    $legacyNames = @('SubscribableContent-338387Enabled', 'SubscribableContent-338388Enabled', 'SubscribableContent-338389Enabled')
+    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+    $item = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
+    $found = $false
+    foreach ($name in $legacyNames) {
+        if ($null -ne $item -and $null -ne $item.PSObject.Properties[$name]) {
+            Remove-ItemProperty -Path $path -Name $name -Force -ErrorAction SilentlyContinue
+            $found = $true
+        }
+    }
+    return $found
+}
 
 function Disable-ConsumerFeatures {
     Assert-IsAdmin
-    # Using Policy key
-    $cloudPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
-    if (!(Test-Path $cloudPath)) { New-Item -Path $cloudPath -Force | Out-Null }
-    Set-ItemProperty -Path $cloudPath -Name 'DisableWindowsConsumerFeatures' -Value 1 -Type DWord -Force
-    
-    # Keeping existing CDM keys for extra coverage
-    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
-    if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-    Set-ItemProperty -Path $path -Name 'ContentDeliveryAllowed' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'OemPreInstalledAppsEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'PreInstalledAppsEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'PreInstalledAppsEverEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SilentInstalledAppsEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SubscribableContent-338387Enabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SubscribableContent-338388Enabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SubscribableContent-338389Enabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SystemPaneSuggestionsEnabled' -Value 0 -Type DWord -Force
-    
-    @{ status = 'disabled' }
+    foreach ($entry in Get-ConsumerFeatureEntries) {
+        Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Value $entry.Value | Out-Null
+    }
+    $policyWritten = $false
+    if (Test-ConsumerFeaturesPolicyEdition) {
+        $cloudPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+        if (!(Test-Path $cloudPath)) { New-Item -Path $cloudPath -Force | Out-Null }
+        Set-ItemProperty -Path $cloudPath -Name 'DisableWindowsConsumerFeatures' -Value 1 -Type DWord -Force
+        $policyWritten = $true
+    }
+    Remove-LegacyConsumerFeatureValues | Out-Null
+    if (-not (Test-ConsumerFeaturesDisabled)) {
+        return @{ error = $true; status = 'partial'; policyWritten = $policyWritten; message = 'Windows did not keep the suggested-app install settings.' }
+    }
+    @{ status = 'disabled'; policyWritten = $policyWritten }
 }
 
 function Enable-ConsumerFeatures {
     Assert-IsAdmin
-    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
-    if (Test-Path $path) {
-        Set-ItemProperty -Path $path -Name 'ContentDeliveryAllowed' -Value 1 -Type DWord -Force
-        Set-ItemProperty -Path $path -Name 'SilentInstalledAppsEnabled' -Value 1 -Type DWord -Force
+    foreach ($entry in Get-ConsumerFeatureEntries) {
+        Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Value $entry.Restore | Out-Null
     }
-    
+    # Earlier versions also turned off ContentDeliveryAllowed (Spotlight and
+    # all content delivery) and left misspelled values; their presence marks
+    # that older change, so reverse it here.
+    if (Remove-LegacyConsumerFeatureValues) {
+        Set-UserExplorerDword -SubKey 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -Name 'ContentDeliveryAllowed' -Value 1 | Out-Null
+    }
     $cloudPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
     if (Test-Path $cloudPath) {
         Invoke-7Erase -Path $cloudPath -Type RegistryProperty -Name 'DisableWindowsConsumerFeatures'
     }
-    
     @{ status = 'enabled' }
 }
 
@@ -564,7 +581,6 @@ function Get-HardeningStatus {
     $posh = [Environment]::GetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', 'Machine')
     $telemetry = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name 'AllowTelemetry' -ErrorAction SilentlyContinue
     $endTask = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings' -Name 'TaskbarEndTask' -ErrorAction SilentlyContinue
-    $bing = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' -Name 'BingSearchEnabled' -ErrorAction SilentlyContinue
     $adv = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -ErrorAction SilentlyContinue
     $maintenance = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' -Name 'MaintenanceDisabled' -ErrorAction SilentlyContinue
     $longPaths = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -ErrorAction SilentlyContinue
@@ -573,7 +589,6 @@ function Get-HardeningStatus {
     $remoteAssistancePolicy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -Name 'fAllowToGetHelp' -ErrorAction SilentlyContinue
     $anonymousSam = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name 'RestrictAnonymousSAM' -ErrorAction SilentlyContinue
 
-    $consumer = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableWindowsConsumerFeatures' -ErrorAction SilentlyContinue
     $ipv4Pref = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' -Name 'DisabledComponents' -ErrorAction SilentlyContinue
     # Gallery/Home check
     $hubMode = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' -Name 'HubMode' -ErrorAction SilentlyContinue
@@ -684,11 +699,11 @@ function Get-HardeningStatus {
         smbBandwidthThrottlingDisabled = ($smb.DisableBandwidthThrottling -eq 1)
         remoteAssistanceDisabled = (($remoteAssistance.fAllowToGetHelp -eq 0) -or ($remoteAssistancePolicy.fAllowToGetHelp -eq 0))
         anonymousSamEnumerationBlocked = ($anonymousSam.RestrictAnonymousSAM -eq 1)
-        bingSearchDisabled       = ($bing.BingSearchEnabled -eq 0)
+        bingSearchDisabled       = (Test-BingSearchDisabled)
         fileExtensionsShown      = ($adv.HideFileExt -eq 0)
         hiddenFilesShown         = ($adv.Hidden -eq 1)
         explorerOpensThisPC      = ($adv.LaunchTo -eq 1)
-        consumerFeaturesDisabled = ($consumer.DisableWindowsConsumerFeatures -eq 1)
+        consumerFeaturesDisabled = (Test-ConsumerFeaturesDisabled)
         ipv4Preferred            = ($ipv4Pref.DisabledComponents -eq 32)
         galleryHomeRemoved       = ($hubMode.HubMode -eq 1)
         detailedBSOD             = ((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -Name 'DisplayParameters' -ErrorAction SilentlyContinue).DisplayParameters -eq 1)
@@ -703,6 +718,7 @@ function Get-HardeningStatus {
         advertisingIdDisabled    = ((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo' -Name 'DisabledByGroupPolicy' -ErrorAction SilentlyContinue).DisabledByGroupPolicy -eq 1)
         tailoredExperiencesDisabled = ((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableTailoredExperiencesWithDiagnosticData' -ErrorAction SilentlyContinue).DisableTailoredExperiencesWithDiagnosticData -eq 1)
         officeLoggingDisabled    = $dashboardPrivacy.officeLoggingDisabled
+        officeInstalled          = [bool](Test-OfficeInstalled)
         diagnosticEventTracingDisabled = $diagEventTracingDisabled
         internetCommRestricted   = $dashboardPrivacy.internetCommRestricted
 
@@ -1564,7 +1580,7 @@ function Block-DevHomeOutlookAutoInstall {
             if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
             Set-ItemProperty -Path $path -Name "Debugger" -Value "%SystemRoot%\System32\systray.exe" -Type String -Force
         }
-        @{ status = "blocked" }
+        @{ status = 'applied'; state = 'blocked' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }

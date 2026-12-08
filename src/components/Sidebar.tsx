@@ -17,8 +17,8 @@ import { runQueuedDependencyInstall } from "../lib/packageOperationLock";
 import { showInfo } from "../utils/toast";
 import useVisibility from "../hooks/useVisibility";
 import useBorrowedActive from "../hooks/useBorrowedActive";
-import { DEFAULT_ALWAYS_PANELS, DEFAULT_BORROWED_EXTRAS, DEFAULT_BORROWED_PANELS } from "../lib/visibilityDefaults";
-import { canOpenFleetNavigation } from "../lib/fleetNavigationAccess";
+import { DEFAULT_BORROWED_EXTRAS } from "../lib/visibilityDefaults";
+import { isSidebarPanelShown } from "../lib/sidebarPanels";
 import { Icon, type IconName } from "./ui/icon";
 import { Spinner } from "./ui/spinner";
 import { invoke } from "@tauri-apps/api/core";
@@ -171,41 +171,16 @@ export default function Sidebar({ activePanel, onPanelChange, onPanelHover, show
   const visibleNavItems = useMemo(() => {
     if (!settingsReady) return [];
 
-    // Locked panels are only filtered while Borrowed Mode is active. On a
-    // fresh install (no lockedPanelIds set) with borrow off, every panel is
-    // visible — the defaults only apply when borrow is actually engaged.
-    const lockedIds = (borrowedActive
-      ? (appSettings?.app?.lockedPanelIds ?? DEFAULT_BORROWED_PANELS)
-      : []) as string[];
-
-    return navItems.filter(item => {
-      // Fleet is a device-administration surface.  Do not show it to a
-      // standard account (or during the short startup interval before Windows
-      // reports this process's token). Personal Secure Storage remains in the
-      // Secure group and is intentionally not affected by this filter.
-      if (item.id === "fleet" && !canOpenFleetNavigation(systemInfo?.isAdmin)) return false;
-
-      // Secret Settings is governed ONLY by the title-bar 5× brand-click
-      // reveal for this session — not Borrowed Mode, not permanently-hidden.
-      // KT: secret used to sit in DEFAULT_BORROWED_PANELS, so once Borrowed
-      // Mode was active the 5× click set secretSettingsRevealed=true but the
-      // lockedIds filter still dropped the row. That made Secret Settings
-      // unreachable (and Borrowed Mode un-exitable from the UI).
-      if (item.id === "secret") return secretSettingsRevealed;
-
-      // Server Apps, Productivity and Fleet are
-      // now governed by the Secret Settings visibility table like every other
-      // panel — no hardwired hide flags. Defaults (visibilityDefaults):
-      // productivity + server-apps + flows start "Always" hidden.
-
-      if (lockedIds.includes(item.id) && !showUnlockedPanels) return false;
-
-      // Permanently hidden panels are always filtered, regardless of lock state.
-      const permanentlyHidden = (appSettings?.app?.permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS) as string[];
-      if (permanentlyHidden.includes(item.id)) return false;
-
-      return true;
-    });
+    // Productivity, Saved Sites and Flows start "Always" hidden (see
+    // visibilityDefaults); the Secret Settings visibility table reveals them.
+    return navItems.filter(item => isSidebarPanelShown(item.id, {
+      permanentlyHiddenPanels: appSettings?.app?.permanentlyHiddenPanels,
+      lockedPanelIds: appSettings?.app?.lockedPanelIds,
+      borrowedActive,
+      showUnlockedPanels: showUnlockedPanels === true,
+      isAdmin: systemInfo?.isAdmin,
+      secretSettingsRevealed,
+    }));
   }, [
     borrowedActive,
     appSettings?.app?.lockedPanelIds,

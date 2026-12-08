@@ -45,6 +45,9 @@ mod process;
 #[path = "backend_fix_scope.rs"]
 mod fix_scope;
 
+#[path = "backend_command_params.rs"]
+mod command_params;
+
 #[path = "shield_detection_episodes.rs"]
 mod shield_detection_episodes;
 
@@ -6189,6 +6192,12 @@ async fn run_backend_script_inner(
         None
     };
     let machine_wide = effective_scope.is_some_and(|scope| scope.requires_elevation());
+    command_params::bind_native_params(
+        &command,
+        &mut params,
+        machine_wide,
+        crate::settings::read_settings,
+    )?;
     // Keep legacy command/CLI callers on the same service-owned availability
     // snapshot as the UI. A per-process PowerShell probe misses other sessions
     // and saved Fleet reservations. Failure must never mean every letter is free.
@@ -6676,19 +6685,16 @@ async fn run_backend_script_inner(
     if let Ok(exe_path) = std::env::current_exe() {
         cmd.env("WINCMD_EXE_PATH", exe_path);
     }
+    const BACKEND_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+    let deadline = timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT);
+    // Long-running scripts budget their own steps to finish inside this.
+    cmd.env("WINCMD_SCRIPT_DEADLINE_SECS", deadline.as_secs().to_string());
 
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
 
-    const BACKEND_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
-    let output = process::wait_for_script(
-        child,
-        full_script,
-        &command,
-        timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT),
-    )
-    .await?;
+    let output = process::wait_for_script(child, full_script, &command, deadline).await?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

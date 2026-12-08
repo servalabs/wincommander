@@ -8,9 +8,10 @@
 // palette, and every borrowed-mode consumer agree on the starting state.
 //
 // Semantics requested by the owner:
-//   • A new installation starts with every ordinary panel visible. The user
-//     can still hide a panel explicitly in Secret Settings. (Secret Settings
-//     itself remains hidden-until-revealed via its own 5×-click gate.)
+//   • Productivity + Saved Sites (server-apps) + Flows → hidden ALWAYS by
+//     default, for every persona and density, until revealed from the Secret
+//     Settings visibility table. Every other panel starts visible. (Secret
+//     Settings itself is hidden-until-revealed via its own 5×-click gate.)
 //   • When Borrowed Mode is active, only dashboard / tweaks / apps / system-identity
 //     remain visible; all other panels are hidden.
 //   • Borrowed Mode also conceals the dashboard's alternate views, all
@@ -37,8 +38,9 @@ export const DEFAULT_BORROWED_PANELS = [
 ] satisfies PanelId[];
 
 // An explicit persisted array, including an empty one, is always respected.
-// This is only the unconfigured first-run fallback.
-export const DEFAULT_ALWAYS_PANELS = [] satisfies PanelId[];
+// Must equal DEFAULT_PERMANENTLY_HIDDEN_PANELS in commander-free settings.rs,
+// which seeds every new profile: emptying both in 3.6.0 exposed these panels.
+export const DEFAULT_ALWAYS_PANELS = ["productivity", "server-apps", "flows"] satisfies PanelId[];
 
 // Extra surfaces hidden when borrowed. This covers the dashboard's alternate
 // views, every notification surface, and the sidebar's persona/interface

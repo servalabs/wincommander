@@ -29,7 +29,9 @@ function Reset-Mocks {
     $script:denyWrite = $false
     $script:isAdmin = $true
     $script:writeCalls = 0
+    $script:officeInstalled = $true
 }
+function Test-OfficeInstalled { $script:officeInstalled }
 function Assert-IsAdmin { if (-not $script:isAdmin) { throw 'Administrator privileges required.' } }
 function Test-Path {
     [CmdletBinding()] param([string]$LiteralPath)
@@ -135,4 +137,16 @@ Assert-Failed (Enable-OfficeLogging) 'An ignored task restore falsely reported s
 $script:ignoreTask = $false
 Assert-True ((Enable-OfficeLogging).verified -eq $true) 'Office task restoration failed to verify.'
 
+Reset-Mocks
+$script:officeInstalled = $false
+$status = Get-OfficeLoggingStatus
+Assert-True ($status.notApplicable -eq $true -and $null -eq $status.disabled) 'Office logging must be not applicable without Office.'
+$skipped = Disable-OfficeLogging
+Assert-True ($skipped.status -eq 'notApplicable' -and -not $skipped.error) 'Disable-OfficeLogging must skip a PC without Office.'
+Assert-True ($script:writeCalls -eq 0 -and $script:registry.Count -eq 0) 'Office policy keys were created on a PC without Office.'
+$script:registry[$Script:WC_OFFICE_LOGGING_KEYS[0].Path] = @{ Enablelogging = 0 }
+Assert-True ((Enable-OfficeLogging).verified -eq $true) 'Undo must still remove values older versions left without Office.'
+Assert-True (-not $script:registry[$Script:WC_OFFICE_LOGGING_KEYS[0].Path].ContainsKey('Enablelogging')) 'Legacy Office value was not removed.'
+
+Write-Output 'PASS: Office logging is not applicable and writes nothing without Office'
 Write-Output 'PASS: three privacy policies, reopen readback, access failures, partial writes/removal, and Office task verification; all mutations mocked.'

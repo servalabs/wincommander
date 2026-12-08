@@ -15,22 +15,19 @@ function Get-ActivityReductionStatus {
     $werKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
     $racKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TelemetryController\Racagent'
 
+    # Windows PowerShell 5.1 has no ?. operator; a missing value reads as null.
     @{
         auditReductionActive = ($auditpol -match 'No Auditing') -and ($auditpol -notmatch 'Success and Failure')
         bamDisabled = ((Get-ItemProperty $bamKey -Name SequenceNumber -ErrorAction SilentlyContinue) -eq $null) -or
                       ((Get-ItemProperty $bamKey -Name 'ServiceCurrentControlSet' -ErrorAction SilentlyContinue) -eq $null)
-        shimCacheDisabled = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
-                                -Name DisableShimCache -ErrorAction SilentlyContinue)?.DisableShimCache -eq 1
-        scriptBlockLoggingDisabled = (Get-ItemProperty $psLogKey -Name EnableScriptBlockLogging `
-                                          -ErrorAction SilentlyContinue)?.EnableScriptBlockLogging -eq 0
-        werDisabled = (Get-ItemProperty $werKey -Name Disabled -ErrorAction SilentlyContinue)?.Disabled -eq 1
+        shimCacheDisabled = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name DisableShimCache -ErrorAction SilentlyContinue).DisableShimCache -eq 1
+        scriptBlockLoggingDisabled = (Get-ItemProperty -Path $psLogKey -Name EnableScriptBlockLogging -ErrorAction SilentlyContinue).EnableScriptBlockLogging -eq 0
+        werDisabled = (Get-ItemProperty -Path $werKey -Name Disabled -ErrorAction SilentlyContinue).Disabled -eq 1
         telemetryRunnerDisabled = -not (Get-ScheduledTask -TaskName 'Microsoft Compatibility Appraiser' `
                                             -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })
-        reliabilityMonitorDisabled = (Get-ItemProperty $racKey -Name Start -ErrorAction SilentlyContinue)?.Start -eq 4
-        recentFilesDisabled = (Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' `
-                                   -Name Start_TrackDocs -ErrorAction SilentlyContinue)?.Start_TrackDocs -eq 0
-        ssidLoggingDisabled = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc' `
-                                   -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue)?.fBlockNetworkSsidUi -eq 1
+        reliabilityMonitorDisabled = (Get-ItemProperty -Path $racKey -Name Start -ErrorAction SilentlyContinue).Start -eq 4
+        recentFilesDisabled = (Get-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name Start_TrackDocs -ErrorAction SilentlyContinue).Start_TrackDocs -eq 0
+        ssidLoggingDisabled = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc' -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue).fBlockNetworkSsidUi -eq 1
     }
 }
 
@@ -537,7 +534,8 @@ function Enable-TelemetryRunner {
 
 function Remove-AppHistoryTraces {
     try {
-        $histPath = (Get-PSReadLineOption -ErrorAction SilentlyContinue)?.HistorySavePath
+        $readLine = Get-PSReadLineOption -ErrorAction SilentlyContinue
+        $histPath = if ($readLine) { $readLine.HistorySavePath } else { $null }
         if ($histPath -and (Test-Path $histPath)) {
             $lines = Get-Content $histPath -ErrorAction SilentlyContinue
             if ($lines) {

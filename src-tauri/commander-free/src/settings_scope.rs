@@ -263,6 +263,10 @@ pub(super) const SYSTEM_STATE_SCOPE_TABLE: &[SystemStateScopeRule] = &[
         scope: SettingsScope::Machine,
     },
     SystemStateScopeRule {
+        path: "privacy.tracking.officeInstalled",
+        scope: SettingsScope::Machine,
+    },
+    SystemStateScopeRule {
         path: "privacy.tracking.diagnosticEventTracingDisabled",
         scope: SettingsScope::Machine,
     },

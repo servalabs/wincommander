@@ -48,7 +48,10 @@ import type { AuthAnomalyTimeBasis, RansomwareAction } from "../../types/setting
 import useClipboardGuardRules from "../../hooks/useClipboardGuardRules";
 import { executeBackendCommand } from "../../hooks/useBackend";
 import { getBrowserInventory } from "../../lib/onboardingExperience";
+import { isToggleRowVisible } from "../../lib/toggleAudience";
+import { isPanelSurfaceVisible } from "../../lib/panelSurfaces";
 import { isFleetReportControlLocked } from "../../lib/fleetReportingPolicyLock";
+import { isToggleApplicable } from "../../lib/toggleAudience";
 import './index.css';
 
 export default function PrivacyPanel() {
@@ -61,14 +64,14 @@ export default function PrivacyPanel() {
     const isAdvanced = density === "expert";
     const tourActive = useTourActive();
 
-    const showPrivacyControls = visibility.isVisible({ capability: ["privacy"] });
+    const showPrivacyControls = isPanelSurfaceVisible("privacyControls", visibility);
     // Revealed during a tour as well as in Expert: the walkthrough anchors a
     // step to Browser Hardening (and, via showMonitoring below, to Privacy
     // Shield and RDP Idle), and a Guided user got a broken step where the
     // anchor never mounted (2026-07-26 fix). `isAdvanced` stays density-only,
     // so the section keeps its Guided wording — only its presence changes.
-    const showExpertPrivacy = density === "expert" || tourActive;
-    const showMonitoring = visibility.isVisible({ capability: ["monitoring"] }) || showExpertPrivacy;
+    const showExpertPrivacy = isPanelSurfaceVisible("browserHardening", visibility) || tourActive;
+    const showMonitoring = isPanelSurfaceVisible("privacyMonitor", visibility) || tourActive;
 
     const [activeTab, setActiveTab] = usePrivacySessionState("privacy.active-tab", "tracking");
 
@@ -95,7 +98,10 @@ export default function PrivacyPanel() {
         ]);
     }, [activeTab, showMonitoring]);
 
-    const privacyToggles = PRIVACY_TOGGLES;
+    const privacyToggles = useMemo(
+        () => PRIVACY_TOGGLES.filter((t) => isToggleApplicable(appSettings, t)),
+        [appSettings],
+    );
 
     const pasteMonitorEnabled = appSettings?.ideal?.privacy?.clipboard?.pasteMonitorEnabled ?? false;
     const pasteMonitorCategories = appSettings?.ideal?.privacy?.clipboard?.pasteMonitorCategories ?? null;
@@ -191,20 +197,22 @@ export default function PrivacyPanel() {
     const authAnomalyReportLocked = isFleetReportLocked("privacy.authAnomalyMonitor.reportToFleet");
     const decoyReportLocked = isFleetReportLocked("privacy.decoyMonitor.fleetAlertEnabled");
 
-    // Stats strip — counts active privacy controls and armed monitors
+    // Stats strip — counts active privacy controls and armed monitors.
+    // Only rows this user can see count, so "x/y" can reach y.
+    const statToggles = useMemo(
+        () => [...privacyToggles, ...CAPABILITY_TOGGLES].filter(t => isToggleRowVisible(t, visibility)),
+        [privacyToggles, visibility],
+    );
     const activePrivacyCount = useMemo(() => {
         if (!settingsData) return 0;
-        return [...privacyToggles, ...CAPABILITY_TOGGLES].filter(t => {
+        return statToggles.filter(t => {
             const val = getByPath(settingsData as any, t.currentPath);
             if (t.checkedWhen !== undefined) return val === t.checkedWhen;
             return Boolean(val);
         }).length;
-    }, [settingsData, privacyToggles]);
+    }, [settingsData, statToggles]);
 
-    const totalPrivacyCount = useMemo(
-        () => [...privacyToggles, ...CAPABILITY_TOGGLES].length,
-        [privacyToggles],
-    );
+    const totalPrivacyCount = statToggles.length;
 
     const configuredMonitorCount = useMemo(() => {
         let c = 0;
@@ -221,12 +229,12 @@ export default function PrivacyPanel() {
     const warningCount = useMemo(() => {
         if (!settingsData) return 0;
         return privacyToggles.filter(t => {
-            if (!t.defaultOn) return false;
+            if (!t.defaultOn || !isToggleRowVisible(t, visibility)) return false;
             const val = getByPath(settingsData as any, t.currentPath);
             if (t.checkedWhen !== undefined) return val !== t.checkedWhen;
             return !Boolean(val);
         }).length;
-    }, [settingsData, privacyToggles]);
+    }, [settingsData, privacyToggles, visibility]);
 
     const monitoringMatchesSearch = useMemo(() => {
         if (!searchQuery.trim()) return true;

@@ -9,7 +9,7 @@
 // AFTER:  One loop over ALL_TOGGLES. Score values live in the registry,
 //         this hook just sums them. Zero manual wiring.
 //
-// Privacy Score  (100 pts total) — all users
+// Privacy Score — all users
 //   4 categories: telemetry, surface, hardening, capabilities
 //   ALL categories scored uniformly from the registry via privacyScore/privacyScoreCategory.
 //   Capability toggles use checkedWhen: "Deny" for string comparison against settings.json.
@@ -17,11 +17,16 @@
 // Cleanup Score (100 pts max) — cleanup mode only
 //   3 categories: traces, memory, behavior
 //   Only persistent toggle states. Never one-shot cleaners.
+//
+// Both count only toggles the user can see and switch for their persona,
+// density, capabilities, modules and licence (see computeToggleScores).
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useAppState } from "../context/AppContext";
-import { getByPath } from "../types/toggles";
 import { ALL_TOGGLES } from "../registry";
+import { getToggleAudience, isToggleUsableBy } from "../lib/toggleAudience";
+import { computeToggleScores } from "../lib/toggleScore";
+import useEntitlements from "./useEntitlements";
 import { playSound } from "../utils/sound";
 
 export interface CategoryScore {
@@ -54,33 +59,12 @@ export interface SovereigntyScore {
 }
 
 const THRESHOLDS = [30, 50, 70, 90];
-const MAX_PROTECTION_SCORE = 95;
 
 function getColor(score: number): string {
     if (score >= 90) return "var(--color-success)";
     if (score >= 60) return "var(--color-accent)";
     if (score >= 30) return "var(--color-warning)";
     return "var(--color-danger)";
-}
-
-// ── Pre-compute max values from registry (static, never changes) ────
-const privacyMaxByCategory: Record<string, number> = { telemetry: 0, surface: 0, hardening: 0, capabilities: 0 };
-const cleanupMaxByCategory: Record<string, number> = { traces: 0, memory: 0, behavior: 0 };
-
-for (const t of ALL_TOGGLES) {
-    if (t.privacyScore && t.privacyScoreCategory) {
-        privacyMaxByCategory[t.privacyScoreCategory] = (privacyMaxByCategory[t.privacyScoreCategory] ?? 0) + t.privacyScore;
-    }
-    if (t.cleanupScore && t.cleanupScoreCategory) {
-        cleanupMaxByCategory[t.cleanupScoreCategory] = (cleanupMaxByCategory[t.cleanupScoreCategory] ?? 0) + t.cleanupScore;
-    }
-}
-
-/** Check if a toggle is active, respecting checkedWhen for capability toggles. */
-function isToggleActive(appSettings: unknown, t: { currentPath: string; checkedWhen?: string }): boolean {
-    const raw = getByPath(appSettings, t.currentPath);
-    if (t.checkedWhen !== undefined) return raw === t.checkedWhen;
-    return Boolean(raw);
 }
 
 export function useSovereigntyScore(): SovereigntyScore {
@@ -94,43 +78,14 @@ export function useSovereigntyScore(): SovereigntyScore {
 
     const isLoading = loading?.hardening || loading?.privacy || loading?.network || loading?.dashboard;
 
-    // ── Registry-driven Privacy Score ───────────────────────────────────
-    // One loop: for each toggle with privacyScore, check its currentPath
-    // in appSettings. If active → add points. Capabilities use checkedWhen
-    // to compare "Deny" strings. No manual signal list.
-    const privacyByCategory: Record<string, number> = { telemetry: 0, surface: 0, hardening: 0, capabilities: 0 };
-
-    for (const t of ALL_TOGGLES) {
-        if (!t.privacyScore || !t.privacyScoreCategory) continue;
-        if (isToggleActive(appSettings, t)) {
-            privacyByCategory[t.privacyScoreCategory] = (privacyByCategory[t.privacyScoreCategory] ?? 0) + t.privacyScore;
-        }
-    }
-
-    const score_telemetry = privacyByCategory.telemetry;
-    const score_surface = privacyByCategory.surface;
-    const score_hardening = privacyByCategory.hardening;
-    const score_caps = privacyByCategory.capabilities;
-
-    const raw = score_telemetry + score_surface + score_hardening + score_caps;
-    // KT: Keep protection score shy of 100 by product rule.
-    const total = Math.min(MAX_PROTECTION_SCORE, Math.max(0, raw));
+    const { canUse } = useEntitlements();
+    const scores = useMemo(() => {
+        const audience = getToggleAudience(appSettings, { canUse });
+        return computeToggleScores(appSettings, ALL_TOGGLES, ALL_TOGGLES.filter((t) => isToggleUsableBy(audience, t)));
+    }, [appSettings, canUse]);
+    const { total, byCategory: privacyByCategory, maxByCategory: privacyMaxByCategory, cleanupTotal, cleanupByCategory, cleanupMaxByCategory } = scores;
     const isArmed = total >= 80;
-
-    // ── Registry-driven Cleanup Score ──────────────────────────────────
     const cleanupEnabled = appSettings?.app?.privacyCleanEnabled ?? false;
-    const cleanupByCategory: Record<string, number> = { traces: 0, memory: 0, behavior: 0 };
-
-    for (const t of ALL_TOGGLES) {
-        if (!t.cleanupScore || !t.cleanupScoreCategory) continue;
-        if (isToggleActive(appSettings, t)) {
-            cleanupByCategory[t.cleanupScoreCategory] = (cleanupByCategory[t.cleanupScoreCategory] ?? 0) + t.cleanupScore;
-        }
-    }
-
-    const cleanupTotal = Math.min(100, Math.max(0,
-        cleanupByCategory.traces + cleanupByCategory.memory + cleanupByCategory.behavior
-    ));
 
     // Threshold sound — fires once per upward crossing, silent on cold load
     useEffect(() => {
@@ -156,10 +111,10 @@ export function useSovereigntyScore(): SovereigntyScore {
         isArmed,
         color: getColor(total),
         breakdown: {
-            telemetry:    { score: score_telemetry, max: privacyMaxByCategory.telemetry, label: "Core Telemetry" },
-            surface:      { score: score_surface,   max: privacyMaxByCategory.surface,   label: "Surface Tracking" },
-            hardening:    { score: score_hardening,  max: privacyMaxByCategory.hardening, label: "Active Hardening" },
-            capabilities: { score: score_caps,       max: privacyMaxByCategory.capabilities, label: "App Capabilities" },
+            telemetry:    { score: privacyByCategory.telemetry,    max: privacyMaxByCategory.telemetry,    label: "Core Telemetry" },
+            surface:      { score: privacyByCategory.surface,      max: privacyMaxByCategory.surface,      label: "Surface Tracking" },
+            hardening:    { score: privacyByCategory.hardening,    max: privacyMaxByCategory.hardening,    label: "Active Hardening" },
+            capabilities: { score: privacyByCategory.capabilities, max: privacyMaxByCategory.capabilities, label: "App Capabilities" },
         },
         cleanupTotal,
         cleanupEnabled,

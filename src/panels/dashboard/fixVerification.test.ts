@@ -134,3 +134,32 @@ test("action notifications omit PowerShell details and boolean-only failures", (
   expect(dashboardFixFailure("Windows denied this write. Command: Disable-Test At line:1 char:1")).toBe("Windows denied this write.");
   expect(dashboardFixFailure("true")).toBe("The change could not be confirmed. Refresh its status and retry.");
 });
+
+test("Copilot and System Traces receipts confirm applied changes and name real failures", async () => {
+  const unusedReadback = () => Promise.reject(new Error("readback is not part of these toggles"));
+  await verifyDashboardToggleFix("copilotAI", true, { success: true, data: {
+    status: "removed", warnings: ["App AI features: Unable to load app settings file"], note: "Copilot is turned off. Some optional AI cleanup did not finish: App AI features: Unable to load app settings file",
+  } }, unusedReadback);
+  await verifyDashboardToggleFix("diagTracing", true, { success: true, data: {
+    status: "disabled", error: false, requiresReboot: true, activeSessions: ["Diagtrack-Listener"], effectiveState: { disabled: true },
+  } }, unusedReadback);
+  const copilot = "Windows did not keep the Copilot policy: Requested registry access is not allowed.";
+  await expectRejection(verifyDashboardToggleFix("copilotAI", true, { success: false, error: copilot }, unusedReadback), copilot);
+  const traces = "Diagnostic tracing was not fully disabled. WdiContextLog autologger: Expected Start=0, read back 1.";
+  expect(dashboardFixFailure(new Error(traces))).toBe(traces);
+});
+
+test("hardening block receipts count as applied, not as a refused change", () => {
+  for (const data of [
+    { status: "applied", state: "blocked" },
+    { scope: "machine", status: "applied", operationStatus: "applied", state: "blocked", requiresRestart: true },
+  ]) {
+    expect(assertDashboardFixSucceeded({ success: true, data })).toBeUndefined();
+  }
+});
+
+test("statuses that mean nothing changed are never confirmed as fixed", async () => {
+  for (const status of ["blocked", "unsupported", "skipped", "no-gpu", "unverified", "rolled_back", "cancelled", "pending_restart"]) {
+    await expectRejection(Promise.resolve().then(() => assertDashboardFixSucceeded({ success: true, data: { status, message: `reason ${status}` } })), `reason ${status}`);
+  }
+});

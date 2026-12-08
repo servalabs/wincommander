@@ -33,11 +33,12 @@ import { claimFreeAppUpdates, clearAppUpdatesQueued } from "../../lib/appUpdateQ
 import { requestDestructiveCapability } from "../../hooks/destructiveAuthz";
 import { runQueuedDependencyInstall, runQueuedPackageOperation } from "../../lib/packageOperationLock";
 import { getRadarDriftToggles, getToggleById } from "../../registry";
-import { getByPath, getToggleVisibility, resolveToggleText } from "../../types/toggles";
+import { getByPath, resolveToggleText } from "../../types/toggles";
 import { getToggleDrift } from "../../lib/toggleDrift";
 import { getDisplayBranding } from "../../lib/branding";
 import { isPrivilegedWriteBlocked, MACHINE_SCOPE_ELEVATION_MESSAGE } from "../../lib/machineScopeElevation";
 import { automaticFixAllCandidates, automaticFixAllFingerprint } from "../../lib/automaticFixAll";
+import { getToggleAudience, isFindingOfferedTo, isToggleOfferedTo } from "../../lib/toggleAudience";
 import { ensureForensicTraceSchedules } from "../cleanup/forensicSchedulePolicy";
 import { invalidateDiskCleanupScheduleStatus } from "../maintenance/diskCleanupScheduleState";
 import {
@@ -153,7 +154,16 @@ export default function DashboardPanel() {
   const score = useSovereigntyScore();
   const radar = useDashboardRadar({
     scheduledWipesEnabled: hasPaid && pro.isInstalled && !isInvestigator,
+    canUse,
   });
+  // One gate for every toggle this dashboard lists or applies; rebuilt on any
+  // persona, density, capability, module or licence change.
+  const toggleAudience = useMemo(
+    () => getToggleAudience(appSettings, { canUse, dependencies: visibility.dependencies }),
+    [appSettings, canUse, visibility.dependencies],
+  );
+  const toggleAudienceRef = useRef(toggleAudience);
+  toggleAudienceRef.current = toggleAudience;
   const { tasks: activeTasks } = useTaskStatus();
   const isAppUpdateTaskRunning = activeTasks.some(
     (t) => t.status === "running" && /^Update \d+ Apps?$/.test(t.label)
@@ -402,10 +412,9 @@ export default function DashboardPanel() {
   }, [canUpdatePro, pro.manifest?.sha256, pro.manifestError, pro.status]);
   const registryDriftFindings = useMemo<ScanFinding[]>(() => {
     if (!appSettings) return [];
-    const level = visibility.density === "expert" ? "advanced" : "standard";
+    const level = toggleAudience.density === "expert" ? "advanced" : "standard";
     return getRadarDriftToggles()
-      .filter((toggle) => canUse(toggle.tier))
-      .filter((toggle) => visibility.isVisible(getToggleVisibility(toggle, visibility.profiles)))
+      .filter((toggle) => isToggleOfferedTo(toggleAudience, toggle))
       .map((toggle): ScanFinding | null => {
         const drift = getToggleDrift(appSettings, toggle);
         if (!drift) return null;
@@ -424,7 +433,7 @@ export default function DashboardPanel() {
         };
       })
       .filter((finding): finding is ScanFinding => finding !== null);
-  }, [appSettings, canUse, visibility]);
+  }, [appSettings, toggleAudience]);
   const allFindings = useMemo(
     () => {
       const seenFindingIds = new Set<string>();
@@ -437,6 +446,8 @@ export default function DashboardPanel() {
         ...(combinedUpdateFinding ? [combinedUpdateFinding] : []),
         ...(proFinding ? [proFinding] : []),
       ], fixAttempts).filter((finding) => {
+        // Also drops a retained failed attempt once a persona/density switch hides its toggle.
+        if (!isFindingOfferedTo(toggleAudience, finding.id)) return false;
         if (seenFindingIds.has(finding.id)) return false;
         seenFindingIds.add(finding.id);
         const toggleId = finding.id.startsWith("drift:")
@@ -449,7 +460,7 @@ export default function DashboardPanel() {
         return true;
       });
     },
-    [radar.report?.findings, registryDriftFindings, missingEngineFindings, pendingUpdateFindings, combinedUpdateFinding, proFinding, fixAttempts]
+    [radar.report?.findings, registryDriftFindings, missingEngineFindings, pendingUpdateFindings, combinedUpdateFinding, proFinding, fixAttempts, toggleAudience]
   );
   const activeFindings = allFindings.filter((f) => {
     if (ignoredFindingIds.includes(f.id)) return false;
@@ -491,8 +502,8 @@ export default function DashboardPanel() {
     [registryDriftFindings],
   );
   const automaticFixCandidates = useMemo(
-    () => automaticFixAllCandidates(activeFindings, ignoredFindingIds),
-    [activeFindings, ignoredFindingIds],
+    () => automaticFixAllCandidates(activeFindings, ignoredFindingIds, toggleAudience),
+    [activeFindings, ignoredFindingIds, toggleAudience],
   );
   const automaticFixFingerprint = automaticFixAllFingerprint(automaticFixCandidates);
   // A failed automatic operation must not retry forever. A changed finding set
@@ -714,9 +725,11 @@ export default function DashboardPanel() {
     const firstStepIndex = progress.reserve(opSteps.map(step => step.label));
     let queueNoticeShown = false;
     const operation = runDashboardFixes(opSteps, async (step, index) => {
+      // Re-checked when the step starts: a persona or density switch during a
+      // running Fix All must not apply a toggle the user can no longer see.
       const execute = () => progress.runReserved([{
         index: firstStepIndex < 0 ? -1 : firstStepIndex + index,
-        fn: step.fn,
+        fn: isFindingOfferedTo(toggleAudienceRef.current, step.id) ? step.fn : async () => undefined,
       }]);
       // Cleanup and service changes must also avoid installers from other screens.
       if (isDashboardPackageFinding(step.id) || step.id === 'disk-cleanup' || step.id === 'services-profile') {

@@ -54,7 +54,10 @@ $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefiniti
 Invoke-Expression $fn.Extent.Text
 function Read-LocationRegistryValue { param($Hive,$Path,$Name)
   if ($script:failure -and $Path -like $script:failure) { throw 'fixture read denied' }
-  if ($Path -like '*lfsvc*') { return @{ present=(-not $script:missingMaster); value=$script:master } }
+  if ($Path -like '*lfsvc*') {
+    if ($Path -ne 'SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration' -or $Name -ne 'Status') { throw 'master read from a location Windows does not use' }
+    return @{ present=(-not $script:missingMaster); value=$script:master }
+  }
   if ($Name -eq 'SensorPermissionState' -and $null -ne $script:sensor) { return @{ present=$true; value=$script:sensor } }
   if ($script:blocked -and $Path -like '*LocationAndSensors*') { return @{ present=$true; value=1 } }
   return @{ present=$false; value=$null }
@@ -67,7 +70,7 @@ $script:master=1; $script:sensor=0; $r=Get-LocationTrackingStatus; if ($r.error 
 $script:sensor=$null; $script:blocked=$true; $r=Get-LocationTrackingStatus; if ($r.error -or $r.disabled -ne $true) { throw 'policy deny was missed' }
 $script:failure='*AppPrivacy*'; $r=Get-LocationTrackingStatus; if ($r.error -ne $true -or $null -ne $r.disabled) { throw 'denied read became known' }
 $script:failure=$null; $script:serviceFailure=$true; $r=Get-LocationTrackingStatus; if ($r.error -ne $true -or $null -ne $r.disabled) { throw 'failed service became known' }
-$script:serviceFailure=$false; $script:missingMaster=$true; $r=Get-LocationTrackingStatus; if ($r.error -ne $true -or $null -ne $r.disabled) { throw 'missing master became known' }
+$script:serviceFailure=$false; $script:blocked=$false; $script:missingMaster=$true; $r=Get-LocationTrackingStatus; if ($r.error -or $r.disabled -ne $false) { throw 'clean install without a master value must read as on, not unknown' }
 $script:missingMaster=$false; $script:serviceStart='Disabled'; $r=Get-LocationTrackingStatus; if ($r.error -or $r.disabled -ne $true) { throw 'disabled service was missed' }
 $script:serviceStart='Manual'; $script:master='invalid'; $r=Get-LocationTrackingStatus; if ($r.error -ne $true -or $null -ne $r.disabled) { throw 'malformed master became known' }
 `;
@@ -78,6 +81,36 @@ $script:serviceStart='Manual'; $script:master='invalid'; $r=Get-LocationTracking
 }, 15_000);
 
 
+
+test("location master switch is written where lfsvc reads it and the legacy subkey is cleaned up", async () => {
+  const script = String.raw`
+$ProgressPreference = 'SilentlyContinue'
+$path = Join-Path (Get-Location) 'src-tauri/commander-free/scripts/modules/privacy/telemetry.ps1'
+$tokens=$null; $errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
+$fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-LocationServiceMaster'},$true)
+Invoke-Expression $fn.Extent.Text
+$script:keys=@{ 'HKLM:\SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration\Status'=$true }; $script:writes=@(); $script:removed=@()
+function Test-Path { param($Path) $script:keys.ContainsKey($Path) }
+function New-Item { param($Path,[switch]$Force) $script:keys[$Path]=$true }
+function Set-ItemProperty { param($Path,$Name,$Value,$Type,[switch]$Force) $script:writes += "$Path|$Name|$Value" }
+function Remove-Item { param($Path,[switch]$Force,$ErrorAction) $script:removed += $Path; $script:keys.Remove($Path) }
+function Get-Service { param($Name,$ErrorAction) @{ StartType='Manual' } }
+function Set-Service {}
+function Restart-Service {}
+foreach ($access in @('Deny','Allow')) {
+  $script:writes=@()
+  Set-LocationServiceMaster -Access $access
+  $expected = 'HKLM:\SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration|Status|' + $(if ($access -eq 'Deny') { 0 } else { 1 })
+  if ($script:writes.Count -ne 1 -or $script:writes[0] -ne $expected) { throw "unexpected master write: $($script:writes -join ';')" }
+}
+if ($script:removed.Count -ne 1 -or $script:removed[0] -notlike '*\Configuration\Status') { throw 'legacy Status subkey was not removed exactly once' }
+`;
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  const process = Bun.spawn([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { stdout: "pipe", stderr: "pipe" });
+  const stderr = await new Response(process.stderr).text();
+  expect({ code: await process.exited, stderr }).toEqual({ code: 0, stderr: "" });
+}, 15_000);
 
 test("actual location probe branches preserve known, unknown, and migration semantics", async () => {
   const script = String.raw`
