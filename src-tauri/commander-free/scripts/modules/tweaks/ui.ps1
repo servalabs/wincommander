@@ -678,12 +678,19 @@ function Disable-FullPathInTitleBar {
 }
 
 # --- Taskbar Debloat: hide the Widgets, Search, Chat, Task View, People and Meet Now buttons ---
+function Test-TeamsDeprovisioned {
+    $base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned'
+    return [bool]((Test-Path "$base\MSTeams_8wekyb3d8bbwe") -or (Test-Path "$base\MicrosoftTeams_8wekyb3d8bbwe"))
+}
+
 # Per-user values only: the Settings switches stay usable and Widgets itself is
 # not removed. -AllUsers is set only by the native side for the all-users Fix
 # All scope; otherwise only the calling user's taskbar changes.
 function Remove-LegacyTaskbarMachinePolicies {
     if (-not (Test-IsAdmin)) { return }
     foreach ($policy in Get-LegacyTaskbarMachinePolicies) {
+        # Remove Teams writes this same value to stop Teams reinstalling.
+        if ($policy.Name -eq 'ChatIcon' -and (Test-TeamsDeprovisioned)) { continue }
         $item = Get-ItemProperty -Path $policy.Path -Name $policy.Name -ErrorAction SilentlyContinue
         if ($null -ne $item -and $item.($policy.Name) -eq $policy.Value) {
             # The same value set by a domain GPO is the organization's, not a
