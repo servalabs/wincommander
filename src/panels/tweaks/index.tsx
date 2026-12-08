@@ -18,6 +18,7 @@ import VmSandboxSection from "./VmSandboxSection";
 import ContextMenuIntegrationCard from "../../components/tweaks/ContextMenuIntegrationCard";
 import { TWEAKS_SECTIONS, TWEAKS_TOGGLES } from "../../registry/tweaks.toggles";
 import GlobalSearchNoResults from "../../components/shared/GlobalSearchNoResults";
+import { isPanelSurfaceVisible } from "../../lib/panelSurfaces";
 import { resolveToggleText } from "../../types/toggles";
 import type { ToggleDef } from "../../types/toggles";
 import { showError } from "../../utils/toast";
@@ -98,7 +99,7 @@ export default function TweaksPanel() {
     }, [searchQuery, isServerSku, processElevation]);
 
     const isAdvanced = visibility.density === "expert";
-    const showExpertSpeed = visibility.isVisible({ minDensity: "expert" });
+    const showExpertSpeed = isPanelSurfaceVisible("tweaksExpert", visibility);
     const noSearch = !searchQuery.trim();
 
     const tabOrder = useMemo<TweaksTab[]>(() => {
@@ -138,7 +139,7 @@ export default function TweaksPanel() {
                     return showExpertSpeed && (sectionHasMatch("os", q) || sectionHasMatch("boot", q) ||
                         (isServerSku && sectionHasMatch("server", q)));
                 case "security":
-                    return (showExpertSpeed && sectionHasMatch("security", q)) || "windows update scheduled restart signed in".includes(q);
+                    return sectionHasMatch("ai", q) || (showExpertSpeed && sectionHasMatch("security", q)) || "windows update scheduled restart signed in".includes(q);
                 case "exploit-protection":
                     return showExpertSpeed && sectionHasMatch("exploitProtection", q);
                 case "windows-server":
@@ -399,6 +400,13 @@ function SecurityAppsTab({ showExpertSpeed, isServerSku, platformKnown, noSearch
             {noSearch && platformKnown && !isServerSku && <VmSandboxSection />}
             {noSearch && <LocalPasswordExpiryCard />}
             {(noSearch || "windows update scheduled restart signed in".includes(searchQuery.toLowerCase().trim())) && <UpdateRestartCard />}
+
+            <ToggleSection
+                section={TWEAKS_SECTIONS[9]}
+                toggles={TWEAKS_TOGGLES}
+                onToggled={handlePostToggle}
+                searchQuery={searchQuery}
+            />
 
             {/* Security & Apps + AI actions + Defender Auditor (expert) */}
             {showExpertSpeed && (

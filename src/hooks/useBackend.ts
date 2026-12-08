@@ -20,6 +20,7 @@ import type { PersonalVaultSyncEnrollment, VaultSyncRecoveryAction } from "../li
 import type { VaultSyncAction, VaultSyncManagementResult } from "../types/generated/ipc";
 import type { VaultCloudBackupRequest, VaultCloudBackupResult } from "../types/generated/ipc";
 import { cleanupScanFailure } from "../panels/cleanup/cleanupScanFailure";
+import { readBitLockerVolumes } from "../lib/cryptoEraseTargets";
 
 // Types for backend responses
 export interface BackendResponse<T = unknown> {
@@ -539,6 +540,7 @@ export interface HardeningStatus {
   advertisingIdDisabled?: boolean;
   tailoredExperiencesDisabled?: boolean;
   officeLoggingDisabled?: boolean | null;
+  officeInstalled?: boolean | null;
   diagnosticEventTracingDisabled?: boolean;
   // Phase E — hide-recent MRU surfaces (HKCU reads)
   hideQuickAccessRecent?: boolean;
@@ -2151,8 +2153,12 @@ export function useBackend(retainCleanupScanErrors = false) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     },
-    getBitLockerVolumes: () =>
-      execute<BitLockerVolume[]>("Get-BitLockerVolumes"),
+    getBitLockerVolumes: async (): Promise<BackendResponse<BitLockerVolume[]>> => {
+      const res = await execute<unknown>("Get-BitLockerVolumes");
+      if (!res.success) return { success: false, error: res.error };
+      const volumes = readBitLockerVolumes(res.data);
+      return volumes ? { success: true, data: volumes } : { success: false, error: "Windows did not return a BitLocker volume list." };
+    },
     eraseEncryptedContainer: async (input: EraseInput): Promise<BackendResponse<EraseReceipt>> => {
       try {
         const capabilityToken = await requestDestructiveCapability({

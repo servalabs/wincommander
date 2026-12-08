@@ -45,6 +45,152 @@ lists only a selection of those changes.
 - Privacy Shield: the card no longer says "100% on-device". Video and
   screenshots leave the device only if you turn on "Send incident captures to
   Fleet", and the card now says so.
+- Browser Hardening (Edge, Chrome, Brave, Firefox and others) is no longer in
+  Needs Attention or Fix All. It writes managed browser policies (sync off,
+  third-party cookies blocked, "managed by your organization") and installs
+  extensions, so it is now applied only from its Privacy card.
+- Turning an extension off in Browser Hardening now removes it, and hardening
+  installs only the extensions that are switched on. Since v3.5.2 every
+  extension was installed and the switches had no effect.
+- Taskbar Debloat no longer moves Start and the taskbar to the left, and no
+  longer writes the Widgets, Feeds and Chat machine policies that removed
+  Widgets for every user and greyed out the Settings switches. It now hides
+  the buttons for the current user only (all user profiles only when Fix All
+  runs for all users), and removes those machine policies when they still hold
+  the value an earlier version wrote. End Task on Taskbar follows the same
+  scope. If Windows refuses to hide the Widgets button, the fix reports which
+  value was refused instead of reporting success.
+- Disable Bing Search also sets the per-user `DisableSearchBoxSuggestions`
+  policy, which Windows 11 needs to hide web results; this also hides recent
+  searches in File Explorer. It is reported as fixed only when both values
+  are set, and undoing it keeps the policy while Remove Copilot & AI is on.
+- Disable Consumer Features now works on Home and Pro: it turns off silent and
+  preinstalled app installs for the current user, writes the
+  `DisableWindowsConsumerFeatures` policy only on Enterprise and Education
+  (the only editions that honour it), and is reported as fixed only when one
+  of these is in effect. It no longer turns off all content delivery
+  (Spotlight) or writes misspelled `SubscribableContent-*` values; undo
+  removes those values and restores content delivery left off by an earlier
+  version.
+- Block Anonymous SAM Enumeration, Block WDigest Credentials, Block Legacy
+  NTLM and the Dev Home/Outlook auto-install block no longer report "Windows
+  did not apply this change" after succeeding. They returned the status
+  `blocked`, which the dashboard, Fix All, Auto Heal and saved settings all
+  read as a refused change, so the state was not saved and Auto Heal retried
+  them forever. They now report `applied`. Receipt statuses are classified by
+  one shared contract (`backend_status_contract.json`) used by the dashboard,
+  Fix All and the flow/settings checks; a test fails when a script returns a
+  status the contract does not list. Results that mean nothing changed
+  (`unsupported`, `skipped`, `no-gpu`, `unverified`, `rolled_back`,
+  `cancelled`) are no longer saved as applied.
+- The selective crypto-erase picker and the self-destruct BitLocker target
+  list now load BitLocker volumes. `Get-BitLockerVolumes` returned a JSON text
+  that was encoded a second time, so the picker showed "Windows did not return
+  a BitLocker volume list" and the target list stayed empty.
+- The Activity Reduction switches (BAM, ShimCache, error reporting,
+  Reliability Monitor and the others in that module) and Remove App History
+  Traces work again. The module used the PowerShell 7
+  `?.` operator, so Windows PowerShell 5.1, which runs the backend, rejected
+  the whole file. A test now parses every backend script with Windows
+  PowerShell 5.1.
+- Productivity, Saved Sites and Flows are hidden again on a new install, for
+  both personas (Casual and Secure) and both interfaces (Guided and Expert),
+  until you set them to "No" under Secret Settings > Borrowed Mode > Panel &
+  feature visibility. Since 3.6.0 the default list of always-hidden panels was
+  empty, so new installs showed them, and that empty list was saved as if it
+  were your own choice, so reinstalling did not hide them either. On upgrade
+  they are hidden once more. Any other panel you hid stays hidden, and a panel
+  you reveal after the upgrade stays visible.
+- Disable Remote Assistance, Disable clipboard history and Block Low-Level
+  Disk/Memory Access Tools are now shown only with the Secure persona and the
+  Expert interface. Casual users no longer see them in Windows Settings, search,
+  Needs Attention or Fix All, and Auto Heal no longer applies them for Casual
+  users. Disable Remote Assistance is never part of Needs Attention or Fix All;
+  it stays a manual switch.
+  Needs Attention, Fix All, automatic Fix All, drift repair and Auto Heal now
+  offer only settings you can see in the panels with your current persona,
+  interface (Guided or Expert), selected feature areas and licence. Guided users
+  no longer get Expert-only Windows Settings (for example Security & Apps,
+  OS & boot, Exploit protection and Windows Server rows) or Browser Hardening.
+  Remove Copilot & AI now has its own card in Windows Settings > Security & apps
+  that every interface shows, so Guided users still see it and Fix All still
+  offers it. Privacy rows appear only when Privacy controls are selected, and paid rows
+  only with a licence. Switching from Secure to Casual or from Expert to Guided
+  removes hidden items at once, including from a Fix All that is already
+  running. A setting your organisation locks under managed policy is still
+  repaired. The privacy and cleanup scores now count only settings you can
+  use, so switching on everything you can see reaches the top score.
+- Fix "Settings failed: Failed to apply patch: invalid type: string ...,
+  expected a sequence" and the matching Auto Heal warning on PCs with exactly
+  one connected network adapter, or only a tunnel adapter (WireGuard,
+  Tailscale) connected. The system probe now always reports MAC addresses as a
+  list and leaves out tunnel adapters' empty addresses, and settings accept a
+  single address written by an earlier version instead of rejecting the write.
+- System probe: a disk, account or BitLocker volume that Windows reports with
+  a blank name, or a single disk or account, no longer makes every probe and
+  first-run settings write fail. Accounts in the local Administrators group are
+  now shown as admins on every Windows language, NVMe and other SSDs are no
+  longer reported as HDD (disks Windows cannot classify show as Unknown), and
+  last sign-in times are stored in UTC as labelled.
+- "Show Recycle Bin on Desktop" no longer appears in Needs Attention on a new
+  Windows profile, where the Recycle Bin is shown by default. Desktop icons
+  hidden outside WinCommander are now reported as hidden instead of keeping
+  their last shown state.
+- The dashboard system information always returns its disks as a list, also
+  on PCs with a single fixed drive.
+- Block Telemetry no longer sets Microsoft Defender's cloud-protection policy
+  (`SpyNetReporting`, `SubmitSamplesConsent`). Through v3.6.9 it did, which
+  turned off Cloud-delivered protection and Automatic sample submission and
+  locked both switches in Windows Security as "managed by your administrator".
+  Turning Block Telemetry off still deletes those values. Updating removes
+  them once when they match exactly what WinCommander wrote (the same values in
+  a user hive, which Group Policy never writes, plus MRT reporting off); any
+  other Defender policy is left unchanged, and on a domain PC so is a value a
+  Group Policy Object owns.
+- Block Telemetry (part of Fix All) now changes only telemetry. It no longer
+  turns off Office connected experiences (Designer, Editor, Translator, online
+  pictures and templates) or makes Office show "managed by your organization",
+  no longer sets the Advertising ID policy, "most used apps" tracking,
+  Tailored Experiences or Start suggestions and silent app installs (each has
+  its own toggle), and no longer disables the troubleshooting, error reporting,
+  device management push, media sharing or Visual Studio diagnostics services
+  or the startup-app and compatibility-database tasks. It still sets the
+  diagnostic data policy, stops DiagTrack, turns off CEIP and compatibility
+  telemetry tasks, error-report upload, Office telemetry and feedback, and
+  PowerShell telemetry. Turning it off removes exactly those values, plus the
+  ones earlier versions wrote that no other toggle uses; values, tasks and
+  services another toggle that is still on shares are left in place, and the
+  troubleshooting and error reporting services earlier versions disabled are
+  set back to Manual.
+- Disable Office Logging is hidden and not offered by Needs Attention or Fix
+  All on PCs without Microsoft Office, and no longer creates Office policy
+  keys there.
+- Location now reads and writes the Location services master switch where
+  Windows keeps it (the `Status` value of the Geolocation service
+  configuration). A clean Windows install no longer shows location as unknown.
+- Packages & Apps: REMOVE EDGE now unlocks Edge's own uninstaller the way
+  current Edge builds require, checks afterwards whether Edge is really gone
+  and reports the reason when it is not (it used to report success and hide
+  the button whatever happened). WebView2 is never touched. App installs
+  still run in parallel (four at a time), but an app waiting for another
+  app's installer to finish no longer uses up its own time: each app gets 14
+  minutes for its own download and install, not counting the wait, so a large
+  batch no longer reports "timed out" for apps that were only queued. Visual
+  C++ "newer version already installed" and "restart required" results count
+  as installed, an install that runs out of time is checked against what
+  Windows has installed before it is reported, a "no package found" result is
+  no longer shown as "already installed", and the summary counts already
+  installed apps separately from new installs. Installers are no longer re-run
+  for packages that are already installed, and an installer hash mismatch is
+  no longer retried with the hash check turned off.
+- Fix All: "Remove Copilot & AI" no longer fails with "Windows did not apply
+  this change" when the Copilot policy was applied but an optional step (for
+  example a locked Photos settings file) did not finish; those steps are listed
+  as warnings, and a real policy failure names the Windows reason. "Disable
+  System Traces" is confirmed from its boot-time trace and task settings, so a
+  trace session that its Windows service keeps running (Diagtrack-Listener) no
+  longer leaves it unconfirmable; still-running sessions are reported, and a
+  failed write names the logger or task instead of "could not be confirmed".
 
 - Fleet: camera availability is reported on its own whenever it changes, so a
   device with no camera (or used over Remote Desktop) no longer shows "Not

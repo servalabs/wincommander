@@ -6,7 +6,8 @@ import ConflictToggleDialog from "./ConflictToggleDialog";
 import PinEntryDialog from "./PinEntryDialog";
 import { executeBackendCommand } from "../../hooks/useBackend";
 import { showError, showSuccess } from "../../utils/toast";
-import { getByPath, getToggleVisibility, buildToggleCommandParams } from "../../types/toggles";
+import { getByPath, buildToggleCommandParams } from "../../types/toggles";
+import { isToggleRowVisible } from "../../lib/toggleAudience";
 import { useSettingsQuery } from "../../hooks/queries/useSettingsQuery";
 import { useAppState } from "../../context/AppContext";
 import useVisibility from "../../hooks/useVisibility";
@@ -15,6 +16,7 @@ import { resolveToggleText } from "../../types/toggles";
 import { ALL_TOGGLES } from "../../registry";
 import { resolveToggleIcon } from "../../registry/toggleIcons";
 import { useManagedPolicy, isToggleLocked } from "../../hooks/useManagedPolicy";
+import { isToggleApplicable } from "../../lib/toggleAudience";
 import { isPrivilegedWriteBlocked, MACHINE_SCOPE_ELEVATION_MESSAGE } from "../../lib/machineScopeElevation";
 import type { ExperienceLevel } from "../../types/settings";
 import type { ToggleDef, SectionDef } from "../../types/toggles";
@@ -117,10 +119,12 @@ export default function ToggleSection({
   const visibleSectionToggles = toggles.filter((t) => {
     const isInSection = t.section === section.id;
     if (!isInSection) return false;
+    if (!isToggleApplicable(appSettings, t)) return false;
     // KT: selected capability bundles are needed to classify legacy
     // minExperience:"standard" rows. Without this, safeguards-only rows
     // can leak into Guided profiles that never asked for safeguards.
-    if (!visibility.isVisible(getToggleVisibility(t, visibility.profiles))) return false;
+    // Same rule as Needs Attention / Fix All (src/lib/toggleAudience.ts).
+    if (!isToggleRowVisible(t, visibility)) return false;
     if (!searchQuery.trim()) return true;
 
     const q = searchQuery.toLowerCase().trim();

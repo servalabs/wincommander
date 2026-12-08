@@ -5,6 +5,7 @@ import { getToggleVisibility, type ToggleDef } from "../types/toggles";
 
 const baseCtx: VisibilityCtx = {
   density: "guided",
+  persona: "casual",
   profiles: new Set(),
   dependencies: new Set(),
 };

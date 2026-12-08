@@ -40,6 +40,10 @@ the backend and private component before execution.
   elevation; mixed or application-defined actions retain their actual scope.
   Failed or pending changes remain actionable. Kernel DMA Protection requires
   confirmed Windows hardware status, not just a saved policy preference.
+- Needs Attention, Fix All, automatic Fix All, drift repair, Auto Heal and the
+  privacy/cleanup scores cover only settings shown in the panels for the
+  current persona, Guided/Expert interface, selected feature areas and licence;
+  a setting locked by managed organisation policy is still repaired.
 - Safety metadata for administrative, security-reducing, and destructive
   operations.
 - Optional policies to hide the Start recommended section and Settings Home

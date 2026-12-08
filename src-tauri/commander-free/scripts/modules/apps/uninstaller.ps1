@@ -3,26 +3,143 @@
 # Specialized uninstallation routines for integrated Windows apps
 # ============================================================================
 
-# Remove Microsoft Edge using the official installer (force)
-function Invoke-RemoveEdge {
-    Assert-IsAdmin
-    Write-Host "Unlocking The Official Edge Uninstaller And Removing Microsoft Edge..."
-    try {
-        $installer = Get-ChildItem "C:\Program Files (x86)\Microsoft\Edge\Application\*\Installer\setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($installer) {
-            $Path = $installer.FullName
-            # Dummy file to trick Windows (Edge sometimes checks for this)
-            New-Item "C:\Windows\SystemApps\Microsoft.MicrosoftEdge_8wekyb3d8bbwe\MicrosoftEdge.exe" -Force -ErrorAction SilentlyContinue | Out-Null
-            
-            Start-Process $Path -ArgumentList '--uninstall --system-level --force-uninstall --delete-profile' -Wait -NoNewWindow
-            return @{ status = 'removed' }
-        }
-        else {
-            return @{ error = $true; message = "Edge installer not found." }
+# Edge Stable only. WebView2 lives under Microsoft\EdgeWebView and other apps
+# (WinCommander included) depend on it, so it is never searched or targeted.
+function Get-EdgeBrowserInstallation {
+    param([string[]]$Roots = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application",
+        "$env:ProgramFiles\Microsoft\Edge\Application"
+    ))
+    foreach ($root in @($Roots | Where-Object { $_ } | Select-Object -Unique)) {
+        $executable = Join-Path $root 'msedge.exe'
+        if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { continue }
+        $setup = @(Get-ChildItem -Path (Join-Path $root '*\Installer\setup.exe') -ErrorAction SilentlyContinue |
+            Sort-Object { $v = $null; if ([version]::TryParse($_.Directory.Parent.Name, [ref]$v)) { $v } else { [version]'0.0' } } -Descending) |
+            Select-Object -First 1
+        return [pscustomobject]@{
+            Root       = $root
+            Executable = $executable
+            Setup      = if ($setup) { $setup.FullName } else { $null }
         }
     }
+    return $null
+}
+
+# Edge's setup.exe refuses --force-uninstall unless Windows considers Edge
+# uninstallable. The EdgeUpdateDev AllowUninstall value and a legacy-Edge stub
+# executable are the two switches current setup builds honour; the experiment
+# label can pin the "not uninstallable" decision. Records exactly what it
+# created so Restore-EdgeUninstallOverride never deletes pre-existing state
+# (on Windows 10 the SystemApps folder holds the real legacy Edge).
+function Enable-EdgeUninstallOverride {
+    param(
+        [string]$DevKeyPath = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdateDev',
+        [string]$ClientStateKeyPath = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\ClientState\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}',
+        [string]$StubDirectory = "$env:SystemRoot\SystemApps\Microsoft.MicrosoftEdge_8wekyb3d8bbwe"
+    )
+    $state = [ordered]@{
+        DevKeyPath = $DevKeyPath; CreatedDevKey = $false; SetAllowUninstall = $false
+        ClientStateKeyPath = $ClientStateKeyPath; ExperimentLabels = $null
+        StubDirectory = $StubDirectory; CreatedStubDirectory = $false; CreatedStubFile = $false
+    }
+    if (-not (Test-Path -LiteralPath $DevKeyPath)) {
+        New-Item -Path $DevKeyPath -Force | Out-Null
+        $state.CreatedDevKey = $true
+    }
+    if ($null -eq (Get-ItemProperty -LiteralPath $DevKeyPath -Name 'AllowUninstall' -ErrorAction SilentlyContinue)) {
+        New-ItemProperty -LiteralPath $DevKeyPath -Name 'AllowUninstall' -Value '' -PropertyType String -Force | Out-Null
+        $state.SetAllowUninstall = $true
+    }
+    $labels = Get-ItemProperty -LiteralPath $ClientStateKeyPath -Name 'experiment_control_labels' -ErrorAction SilentlyContinue
+    if ($null -ne $labels) {
+        $state.ExperimentLabels = [string]$labels.experiment_control_labels
+        Remove-ItemProperty -LiteralPath $ClientStateKeyPath -Name 'experiment_control_labels' -ErrorAction Stop
+    }
+    $stubFile = Join-Path $StubDirectory 'MicrosoftEdge.exe'
+    if (-not (Test-Path -LiteralPath $StubDirectory)) {
+        New-Item -ItemType Directory -Path $StubDirectory -Force | Out-Null
+        $state.CreatedStubDirectory = $true
+    }
+    if (-not (Test-Path -LiteralPath $stubFile)) {
+        New-Item -ItemType File -Path $stubFile | Out-Null
+        $state.CreatedStubFile = $true
+    }
+    return [pscustomobject]$state
+}
+
+function Restore-EdgeUninstallOverride {
+    param([Parameter(Mandatory)]$State)
+    if ($State.CreatedStubFile) {
+        Remove-Item -LiteralPath (Join-Path $State.StubDirectory 'MicrosoftEdge.exe') -Force -ErrorAction SilentlyContinue
+    }
+    if ($State.CreatedStubDirectory -and -not (Get-ChildItem -LiteralPath $State.StubDirectory -Force -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath $State.StubDirectory -Force -ErrorAction SilentlyContinue
+    }
+    if ($State.CreatedDevKey) {
+        Remove-Item -LiteralPath $State.DevKeyPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    elseif ($State.SetAllowUninstall) {
+        Remove-ItemProperty -LiteralPath $State.DevKeyPath -Name 'AllowUninstall' -ErrorAction SilentlyContinue
+    }
+    # Only restore the label when Edge survived; a removed Edge drops this key.
+    if ($null -ne $State.ExperimentLabels -and (Test-Path -LiteralPath $State.ClientStateKeyPath)) {
+        New-ItemProperty -LiteralPath $State.ClientStateKeyPath -Name 'experiment_control_labels' -Value $State.ExperimentLabels -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null
+    }
+}
+
+# Chromium installer statuses that Edge's setup.exe returns as its exit code.
+function Get-EdgeUninstallFailureReason {
+    param([AllowNull()][Nullable[int]]$ExitCode, [switch]$TimedOut)
+    if ($TimedOut) { return 'the Edge uninstaller did not finish within 10 minutes and was stopped' }
+    switch ($ExitCode) {
+        14 { return 'the Edge uninstaller reported insufficient rights' }
+        16 { return 'Edge was still running; close every Edge window and try again' }
+        20 { return 'the Edge uninstaller reported that the uninstall failed' }
+        21 { return 'the Edge uninstaller cancelled the uninstall' }
+    }
+    return "the Edge uninstaller exited with code $ExitCode without removing Edge; Windows may be blocking Edge removal on this edition or region"
+}
+
+# Remove Microsoft Edge (Stable, system-level) and report what Windows shows
+# afterwards. Success means msedge.exe is gone, not that setup.exe returned.
+function Invoke-RemoveEdge {
+    param([int]$SettleSeconds = 15)
+    Assert-IsAdmin
+    try {
+        $edge = Get-EdgeBrowserInstallation
+        if ($null -eq $edge) {
+            return @{ status = 'not-installed'; installed = $false }
+        }
+        if (-not $edge.Setup) {
+            return @{ error = $true; installed = $true; message = "Microsoft Edge is installed, but its uninstaller (setup.exe) was not found under $($edge.Root)." }
+        }
+
+        # Exact name: msedgewebview2 processes belong to WebView2 hosts and stay.
+        Get-Process -Name 'msedge' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+        $override = Enable-EdgeUninstallOverride
+        try {
+            $run = Invoke-WcProcessWithTimeout -FilePath $edge.Setup -TimeoutSeconds 600 -Arguments @(
+                '--uninstall', '--msedge', '--channel=stable', '--system-level',
+                '--verbose-logging', '--force-uninstall', '--delete-profile'
+            )
+        }
+        finally {
+            Restore-EdgeUninstallOverride -State $override
+        }
+
+        # setup.exe can exit while its file deletion is still finishing.
+        $deadline = (Get-Date).AddSeconds([Math]::Min([Math]::Max($SettleSeconds, 0), 15))
+        while ((Get-EdgeBrowserInstallation) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+
+        if ($null -eq (Get-EdgeBrowserInstallation)) {
+            return @{ status = 'removed'; installed = $false; exitCode = $run.ExitCode }
+        }
+        $reason = Get-EdgeUninstallFailureReason -ExitCode $run.ExitCode -TimedOut:$run.TimedOut
+        return @{ error = $true; installed = $true; exitCode = $run.ExitCode; message = "Microsoft Edge is still installed: $reason." }
+    }
     catch {
-        return @{ error = $true; message = $_.Exception.Message }
+        return @{ error = $true; message = "Microsoft Edge could not be removed: $($_.Exception.Message)" }
     }
 }
 
@@ -79,8 +196,7 @@ function Invoke-RemoveOneDrive {
 
 # Check if Microsoft Edge is installed
 function Test-EdgeInstalled {
-    $installer = Get-ChildItem "C:\Program Files (x86)\Microsoft\Edge\Application\*\Installer\setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-    return @{ installed = $null -ne $installer }
+    return @{ installed = $null -ne (Get-EdgeBrowserInstallation) }
 }
 
 # Check if Microsoft OneDrive is installed

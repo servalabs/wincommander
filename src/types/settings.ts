@@ -1022,6 +1022,8 @@ export interface TrackingSettings {
   tailoredExperiencesDisabled: boolean | null;
   /** Office Click-to-Run logging/telemetry disabled */
   officeLoggingDisabled: boolean | null;
+  /** Microsoft Office is installed (probe only; false hides Office-only toggles) */
+  officeInstalled?: boolean | null;
   /** Diagnostic Event Tracing (AutoLogger/DiagTrack) disabled */
   diagnosticEventTracingDisabled: boolean | null;
   /** Auto-disconnect RDP sessions on mouse/keyboard inactivity */

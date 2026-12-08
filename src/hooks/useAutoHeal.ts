@@ -23,7 +23,7 @@ export default function useAutoHeal() {
   const run = useMemo(() => createAutoHealer({
     getSettings: () => !mounted.current || latest.current.mode === "decoy" ? undefined : latest.current.appSettings ?? undefined,
     toggles: getRadarDriftToggles(),
-    canUse: toggle => latest.current.canUse(toggle.tier),
+    canUse: tier => latest.current.canUse(tier),
     probe: async () => {
       const mayRun = () => mounted.current && latest.current.mode !== "decoy" && isAutoHealEnabled(latest.current.appSettings ?? undefined);
       const [base, privacy] = await Promise.all([

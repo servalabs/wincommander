@@ -34,6 +34,8 @@ export const TWEAKS_SECTIONS: SectionDef[] = [
   { id: "exploitProtection", title: "Exploit Protection", icon: "shield",   columns: 3 },
   // Index 8 — Windows Server. Rendered explicitly in src/panels/tweaks/index.tsx.
   { id: "server",      title: "Windows Server",         icon: "database",    columns: 3 },
+  // Index 9 — Copilot & AI. Rendered in Security & apps for every interface.
+  { id: "ai",          title: "Copilot & AI",           icon: "clean",       columns: 2 },
 ];
 
 // ── Toggle Definitions ───────────────────────────────────────────────
@@ -179,8 +181,8 @@ export const TWEAKS_TOGGLES: ToggleDef[] = [
     label: "Disable Bing Search",
     description: "Remove web results from Start",
     modeText: {
-      simple: { label: "Disable Start Menu Search", description: "Stops the Start menu from showing web results from Bing." },
-      advanced: { label: "Disable Bing Search", description: "Stop Start menu web search integration" },
+      simple: { label: "Disable Start Menu Search", description: "Stops the Start menu from showing web results from Bing. File Explorer also stops listing your recent searches." },
+      advanced: { label: "Disable Bing Search", description: "Stop Start menu web search integration (also hides File Explorer recent searches)" },
     },
     impact: "Start Menu queries go through Bing servers",
     section: "ui",
@@ -442,7 +444,7 @@ export const TWEAKS_TOGGLES: ToggleDef[] = [
     proOnly: false,
     id: "taskbarDebloat",
     label: "Taskbar Debloated",
-    description: "Hide Widgets, Search, Chat, Task View, Feeds",
+    description: "Hide the Widgets, Search, Chat and Task View buttons",
     impact: "Widgets / Search / Chat / News taskbar items phone home and consume RAM",
     section: "ui",
     domain: "tweaks",
@@ -636,10 +638,11 @@ export const TWEAKS_TOGGLES: ToggleDef[] = [
     disableCmd: "Enable-RemoteAssistance",
     statusCmd: "Get-HardeningStatus",
     minExperience: "advanced",
+    minPersona: "secure",
+    // Blocking Remote Assistance cuts off legitimate remote support, so it is
+    // a deliberate per-user choice, never a bulk Fix All recommendation.
+    excludeFromFixAll: true,
     impact: "A remote helper can be invited to view or control this PC",
-    radar: true,
-    radarCategory: "privacy",
-    radarSeverity: "info",
   },
   {
     tier: "free",
@@ -824,7 +827,7 @@ export const TWEAKS_TOGGLES: ToggleDef[] = [
     description: "Disable Copilot, Recall, app AI, services, and shell integrations",
     impact: "Copilot and bundled AI features add background services, prompts, local model access, and cloud-connected surfaces",
     icon: "clean",
-    section: "security",
+    section: "ai",
     domain: "security",
     settingsPath: "ideal.tweaks.security.copilotAiRemoved",
     currentPath: "current.tweaks.security.copilotAiRemoved",
@@ -937,7 +940,8 @@ export const TWEAKS_TOGGLES: ToggleDef[] = [
     enableCmd: "Disable-ClipboardHistory",
     disableCmd: "Enable-ClipboardHistory",
     statusCmd: "Get-HardeningStatus",
-    minExperience: "standard",
+    minExperience: "advanced",
+    minPersona: "secure",
     radar: true,
     radarCategory: "privacy",
     radarSeverity: "warning",
@@ -1043,6 +1047,7 @@ export const TWEAKS_TOGGLES: ToggleDef[] = [
     disableCmd: "Disable-ForensicToolBlock",
     statusCmd: "Get-HardeningStatus",
     minExperience: "advanced",
+    minPersona: "secure",
     radar: true,
     radarCategory: "privacy",
     radarSeverity: "warning",

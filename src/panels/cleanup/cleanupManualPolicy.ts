@@ -1,4 +1,5 @@
 import type { CleanupCategory } from "./cleanupCategories";
+import { isUnconfirmedFixStatus } from "@/lib/backendStatusContract";
 
 export const DEFAULT_BULK_CLEAR_EXCLUDES = [
   'wlanProfiles', 'browserFootprints', 'notepadState', 'wslData',
@@ -66,7 +67,7 @@ export function getCleanupManualConfirmation(
 
 export function isCleanupCommandSuccessful(response: { success?: boolean; data?: unknown }): boolean {
   const receipt = response.data as { ok?: boolean; error?: boolean; partial?: boolean; complete?: boolean; status?: string; stdout?: string } | undefined;
-  return response.success === true && receipt?.ok !== false && receipt?.error !== true && receipt?.partial !== true && receipt?.complete !== false && !['partial', 'failed', 'error', 'blocked'].includes(receipt?.status ?? '') && !/^fail:/im.test(receipt?.stdout ?? '');
+  return response.success === true && receipt?.ok !== false && receipt?.error !== true && receipt?.partial !== true && receipt?.complete !== false && !isUnconfirmedFixStatus(receipt?.status) && !/^fail:/im.test(receipt?.stdout ?? '');
 }
 
 export function getCleanupAutoScheduleConfirmation(categories: readonly CleanupCategory[]) {
