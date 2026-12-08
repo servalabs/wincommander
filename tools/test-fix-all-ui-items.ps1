@@ -105,8 +105,7 @@ function global:Set-AllUserExplorerDword {
 function global:Restart-Explorer { param([switch]$AllUsers) @{ status = 'refresh_requested'; allUsers = [bool]$AllUsers } }
 function global:Test-ExplorerShellAvailable { $true }
 function global:Test-IsAdmin { $true }
-$script:teamsRemoved = $false
-function global:Test-TeamsDeprovisioned { $script:teamsRemoved }
+function global:Test-TeamsDeprovisioned { [bool]$script:teamsRemoved }
 function global:Assert-IsAdmin {}
 function global:Invoke-7Erase { param([string]$Path, [string]$Type, [string]$Name) Remove-ItemProperty -Path $Path -Name $Name }
 function global:Remove-ChromiumExtensionForcelistEntries { param([string]$PolicyPath, [string[]]$ExtensionIds) $script:removedForcelist += $ExtensionIds }
@@ -316,10 +315,5 @@ Reset-Registry
 $result = Enable-HardenBrowserByName -Name 'Microsoft Edge' -ExtensionPreferences '[true]'
 Assert-True ($result.error -and -not (Test-RegHas $edgePolicy 'ExtensionSettings')) 'Malformed preferences installed extensions.'
 Write-Output 'PASS: malformed extension preferences stop before anything is installed'
-
-Reset-Registry @{ 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat|ChatIcon' = 3 }
-$script:teamsRemoved = $true
-$result = Set-TaskbarDebloated
-$script:teamsRemoved = $false
-Assert-True ((Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat' 'ChatIcon') -eq 3) 'Taskbar Debloat removed the policy that keeps removed Teams from reinstalling.'
-Write-Output 'PASS: Taskbar Debloat keeps the Chat policy when Teams was removed'
+Reset-Registry @{ 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat|ChatIcon' = 3 }; $script:teamsRemoved = $true; $null = Set-TaskbarDebloated
+Assert-True ((Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat' 'ChatIcon') -eq 3) 'Debloat removed the policy that stops removed Teams reinstalling.'; Write-Output 'PASS: Taskbar Debloat keeps the Chat policy when Teams was removed'

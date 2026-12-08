@@ -207,6 +207,7 @@ mod tests {
             .join("tweaks")
             .join("system.ps1");
         for command in ["Get-DefenderStatus", "Get-UpdateStatus"] {
+            // ps-quoting: allow(test only: this crate's own script path and literal command names)
             let script = format!(
                 "$source = [IO.File]::ReadAllText('{}', [Text.UTF8Encoding]::new($false)); \
                  $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null); \

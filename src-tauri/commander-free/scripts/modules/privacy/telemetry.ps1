@@ -1001,7 +1001,7 @@ function Set-LocationServiceMaster {
     # create it until the switch is first changed.
     Set-ItemProperty -Path $configuration -Name "Status" -Value ($(if ($Access -eq 'Deny') { 0 } else { 1 })) -Type DWord -Force
     # Older versions wrote a Configuration\Status subkey that lfsvc never reads.
-    $legacyStatusKey = Join-Path $configuration 'Status'
+    $legacyStatusKey = "$configuration\Status"
     if (Test-Path $legacyStatusKey) { Remove-Item -Path $legacyStatusKey -Force -ErrorAction SilentlyContinue }
 
     # The Service Manager tweak's "Recommended profile" (service-manager.ps1,
