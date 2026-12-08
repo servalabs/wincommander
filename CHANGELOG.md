@@ -26,6 +26,26 @@ lists only a selection of those changes.
   a domain (it used to hold the workgroup name), and local accounts in the
   Administrators group are now marked as administrators (the check compared
   names that never matched).
+- Faster throughout. Actions that run through Windows PowerShell start in
+  about a third of the time, the dashboard no longer starts PowerShell every
+  ten seconds for its Defender and Windows Update readings, and saving a
+  setting no longer repeats a quarter-second key derivation. Background checks
+  that find nothing new no longer redraw the interface. Measurements and their
+  limits are in [PERFORMANCE.md](PERFORMANCE.md).
+- After three minutes without input the app pauses background refresh and
+  shows a small notice; the page you are on stays visible and resumes when
+  you move the mouse. Status readings also stop while the window is hidden in
+  the tray. Protection features that work in the background are unaffected.
+- File search shows icons for common document, image, media and archive
+  types without starting a process per file. The USB monitor does far less
+  work while nothing is plugged in or removed. Opening the service and
+  scheduled-task lists no longer freezes the window while Windows answers.
+- The startup animation now lasts under a second (it used to hold for about
+  2.5 seconds, longer with a long custom company name).
+- A machine-wide fix now stops if the PowerShell process is not elevated when
+  it starts. The check existed but did not stop the script.
+- The app no longer saves the last opened panel; it always opens on the
+  dashboard, as before.
 - Scheduled erase no longer includes event log clearing, shadow copy deletion
   or NTFS change journal reset (category ids `eventLogs`, `shadowCopies`,
   `ntfsJournals`). A saved schedule that names one is skipped with a log line

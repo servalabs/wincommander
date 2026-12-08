@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { ScanReport, ScanFinding } from "@/lib/scanFindings";
 import "./SovereigntyRadar.css";
@@ -71,7 +71,7 @@ function statusFor(findings: ScanFinding[]): DomainStatus {
   return findings.some((f) => f.severity === "critical") ? "danger" : "warn";
 }
 
-export default function SovereigntyRadar({
+function SovereigntyRadar({
   phase,
   report,
   score,
@@ -254,3 +254,5 @@ export default function SovereigntyRadar({
     </div>
   );
 }
+
+export default memo(SovereigntyRadar);

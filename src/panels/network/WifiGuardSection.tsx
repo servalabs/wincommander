@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useDeviceStateRefresh from '@/hooks/useDeviceStateRefresh';
+import useVisiblePolling from '@/hooks/useVisiblePolling';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Button, Switch, Tag } from '@/components/ui/bp';
@@ -51,9 +52,9 @@ export default function WifiGuardSection({ embedded = false }: { expanded?: bool
     let disposed = false;
     const subscription = listen<WifiGuardHit>('wifi-guard-detected', () => { if (!disposed) void refresh(); });
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10_000);
-    return () => { disposed = true; mounted.current = false; window.clearInterval(timer); void subscription.then((unlisten) => unlisten()).catch(() => undefined); };
+    return () => { disposed = true; mounted.current = false; void subscription.then((unlisten) => unlisten()).catch(() => undefined); };
   }, [refresh]);
+  useVisiblePolling(refresh, 10_000, { immediate: false });
 
   const mutate = async (operation: () => Promise<void>) => {
     if (needsElevation) { setError(MACHINE_SCOPE_ELEVATION_MESSAGE); return; }

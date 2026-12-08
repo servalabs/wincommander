@@ -23,6 +23,7 @@
 import { Switch, Icon, Button, Tag } from "@/components/ui/bp";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { showError, showSuccess } from "../../utils/toast";
 import SectionCard from "../../components/shared/SectionCard";
 import { useAppConfirm } from "../../components/shared/AppConfirmDialog";
@@ -143,12 +144,12 @@ export default function RemoteAccessMonitorSection({
       return;
     }
     refreshRecent();
-    const id = setInterval(() => {
-      refreshRecent();
-      refreshStatus();
-    }, expanded ? 5_000 : 30_000);
-    return () => clearInterval(id);
   }, [enabled, expanded, refreshRecent, refreshStatus]);
+
+  useVisiblePolling(() => {
+    refreshRecent();
+    refreshStatus();
+  }, expanded ? 5_000 : 30_000, { enabled, immediate: false });
 
   if (searchQuery.trim()) return null;
 

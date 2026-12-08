@@ -8,6 +8,7 @@
 import { Switch, Button, Tag } from "@/components/ui/bp";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
+import useVisiblePolling from "../../hooks/useVisiblePolling";
 import { clearGlassesMonitorRecent, getGlassesMonitorRecent, getGlassesMonitorStatus, type GlassesDetection, type GlassesMonitorStatus } from "../../hooks/useGlassesMonitor";
 import SectionCard from "../../components/shared/SectionCard";
 import PrivacyEventTable from "./PrivacyEventTable";
@@ -61,13 +62,13 @@ export default function GlassesMonitorSection({ enabled, onPatch }: Props) {
   useEffect(() => {
     void refresh();
     if (!enabled) return;
-    const timer = setInterval(() => void refresh(), 10_000);
     const unlisten = listen("glasses-detected", () => void refresh());
     return () => {
-      clearInterval(timer);
       void unlisten.then((stop) => stop());
     };
   }, [enabled, refresh]);
+
+  useVisiblePolling(refresh, 10_000, { enabled, immediate: false });
 
   const clearRecent = async () => {
     await clearGlassesMonitorRecent().catch(() => undefined);

@@ -12,11 +12,12 @@
 // Free wrappers: commander-free/src/argus.rs (start_argus_print_usb etc.)
 // Fleet wire: fleet_push.rs drains argus_signals::take_pending() each heartbeat.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import useDeviceStateRefresh from '@/hooks/useDeviceStateRefresh';
 import { Button, Icon, Spinner, Switch, Tag } from '@/components/ui/bp';
 import useEntitlements from '@/hooks/useEntitlements';
 import { argus, type ArgusCollectorStatus, type ArgusSignalEntry } from '@/hooks/useArgus';
+import useVisiblePolling from '@/hooks/useVisiblePolling';
 import SectionCard from '../../components/shared/SectionCard';
 import ArgusSignalTable from './ArgusSignalTable';
 
@@ -89,11 +90,7 @@ export default function ArgusPrintUsbSection() {
 
   useDeviceStateRefresh(refreshStatus);
 
-  useEffect(() => {
-    void refreshStatus();
-    const id = setInterval(() => void refreshStatus(), isRunning ? 10_000 : 30_000);
-    return () => clearInterval(id);
-  }, [isRunning, refreshStatus]);
+  useVisiblePolling(refreshStatus, isRunning ? 10_000 : 30_000);
 
   // ── Collector actions ──────────────────────────────────────────────────
 

@@ -1,18 +1,9 @@
 // Remote Support: one click opens a 59-minute SSH session through a temporary
 // tunnel and shows the address as a QR code. Pro owns the sshd and tunnel work.
 import { useCallback, useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { Button, Switch } from '@/components/ui/bp';
 import SectionCard from '../../components/shared/SectionCard';
-
-interface SupportState {
-  running: boolean;
-  url?: string;
-  user?: string;
-  secondsLeft?: number;
-  qrSvg?: string;
-  sshCommand?: string;
-}
+import { getRemoteSupportStatus, startRemoteSupport, stopRemoteSupport, type RemoteSupportState } from '../../hooks/useRemoteSupport';
 
 function mmss(total: number): string {
   const m = Math.floor(total / 60);
@@ -21,7 +12,7 @@ function mmss(total: number): string {
 }
 
 export default function RemoteSupportSection() {
-  const [state, setState] = useState<SupportState>({ running: false });
+  const [state, setState] = useState<RemoteSupportState>({ running: false });
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +20,7 @@ export default function RemoteSupportSection() {
 
   const refresh = useCallback(async () => {
     try {
-      const s = await invoke<SupportState>('remote_support_status');
+      const s = await getRemoteSupportStatus();
       setState(s);
       setLeft(s.secondsLeft ?? 0);
     } catch {
@@ -54,7 +45,7 @@ export default function RemoteSupportSection() {
     setBusy(true);
     setError(null);
     try {
-      const s = await invoke<SupportState>('start_remote_support');
+      const s = await startRemoteSupport();
       setState(s);
       setLeft(59 * 60);
     } catch (e) {
@@ -68,7 +59,7 @@ export default function RemoteSupportSection() {
     setBusy(true);
     setError(null);
     try {
-      await invoke('stop_remote_support');
+      await stopRemoteSupport();
       setState({ running: false });
       setConsent(false);
     } catch (e) {

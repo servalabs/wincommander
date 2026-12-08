@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useEffect,
   useState,
@@ -39,10 +40,7 @@ import { shortcutWarningsAfterReconciliation, summarizeStartupShortcutWarnings, 
 import { getCalculatorGateGeneration } from "./hooks/startupWindow";
 import { FlowSettingsRecovery } from "./components/startup/FlowSettingsRecovery";
 import { AuthModeProvider, useAuthMode, type AuthMode } from "./context/AuthModeContext";
-import ShredConfirmationDialog from "./components/ShredConfirmationDialog";
 import UsbHidApprovalDialog from "./components/shared/UsbHidApprovalDialog";
-import RdpIdleWarningDialog from "./components/RdpIdleWarningDialog";
-import useRdpIdleDisconnect from "./hooks/useRdpIdleDisconnect";
 import useRdpIncomingDismount from "./hooks/useRdpIncomingDismount";
 import useRdpIncomingIdleSignout from "./hooks/useRdpIncomingIdleSignout";
 import usePasteMonitor, {
@@ -84,7 +82,6 @@ import useEntitlements from "./hooks/useEntitlements";
 import { useInvalidateLicense, useLicenseQuery } from "./hooks/queries/useLicenseQuery";
 import LicenseGate from "./components/LicenseGate";
 import LicenseCelebrationListener from "./components/shared/LicenseCelebrationListener";
-import InstallProDialog from "./components/InstallProDialog";
 import useProInstall, { isProVersionCompatible, getCachedFreeVersion } from "./hooks/useProInstall";
 import { AppProvider, useAppState } from "./context/AppContext";
 import { LiveMetricsProvider } from "./context/LiveMetricsContext";
@@ -93,14 +90,17 @@ import { OperationOverlay } from "./context/OperationContext";
 import { useStartupSound } from "./hooks/useStartupSound";
 import { useActivePanelPoller } from "./hooks/useActivePanelPoller";
 import { useNetworkTrafficListener } from "./hooks/useNetworkTraffic";
-import { useHasActiveWork } from "./hooks/useHasActiveWork";
+import IdlePauseMonitor from "./components/IdlePauseMonitor";
+import IdlePauseNotice from "./components/IdlePauseNotice";
+import RdpIdleMonitor from "./components/RdpIdleMonitor";
+import { setPollingSuspended } from "./lib/visiblePolling";
+import { markPanelPrioritized } from "./lib/panelEntryRefresh";
 import PanelSkeleton from "./components/shared/PanelSkeleton";
 import FleetSkeleton from "./components/shared/FleetSkeleton";
 import PanelErrorBoundary from "./components/PanelErrorBoundary";
 import AppToaster from "./components/AppToaster";
 import FlowActivityLogger from "./components/FlowActivityLogger";
-import GuideHost from "./components/guide/GuideHost";
-import UpdateFlowDialog from "./components/UpdateFlowDialog";
+import useOpenLatch from "./hooks/useOpenLatch";
 import { startUpdaterListener, useUpdater } from "./hooks/updaterStore";
 import useAutomaticUpdate from "./hooks/useAutomaticUpdate";
 import useAutomaticAppUpdates from "./hooks/useAutomaticAppUpdates";
@@ -144,6 +144,14 @@ function compareVersionStrings(a: string | null | undefined, b: string | null | 
   return 0;
 }
 
+// Overlays that show nothing until opened are kept out of the chunk the
+// dashboard waits for. Each needs its own Suspense boundary: a shared one would
+// hide an already open overlay while another loads.
+const ShredConfirmationDialog = lazy(importPanelWithRetry(() => import("./components/ShredConfirmationDialog")));
+const InstallProDialog = lazy(importPanelWithRetry(() => import("./components/InstallProDialog")));
+const UpdateFlowDialog = lazy(importPanelWithRetry(() => import("./components/UpdateFlowDialog")));
+const GuideHost = lazy(importPanelWithRetry(() => import("./components/guide/GuideHost")));
+
 // ═══════════════════════════════════════════════════════════════════════
 // MANIFEST-DRIVEN PANEL LOADING
 // ═══════════════════════════════════════════════════════════════════════
@@ -182,17 +190,34 @@ function getLazyPanel(
   return component;
 }
 
-function PanelRoute({
+function FlowsPanelRoute({ recoveryGeneration }: { recoveryGeneration: number }) {
+  const { personalSettingsStatus } = useAppState();
+  if (personalSettingsStatus && (personalSettingsStatus.recoveryRequired || !personalSettingsStatus.canSave)) {
+    return <FlowSettingsRecovery recoveryRequired={personalSettingsStatus.recoveryRequired} />;
+  }
+  return <LoadedPanelRoute panelId="flows" recoveryGeneration={recoveryGeneration} />;
+}
+
+// Memoized and free of context reads: the active panel re-renders for its own
+// subscriptions, not for every render of the app root.
+const PanelRoute = memo(function PanelRoute({
   panelId,
   recoveryGeneration,
 }: {
   panelId: PanelId;
   recoveryGeneration: number;
 }) {
-  const { personalSettingsStatus } = useAppState();
-  if (panelId === "flows" && personalSettingsStatus && (personalSettingsStatus.recoveryRequired || !personalSettingsStatus.canSave)) {
-    return <FlowSettingsRecovery recoveryRequired={personalSettingsStatus.recoveryRequired} />;
-  }
+  if (panelId === "flows") return <FlowsPanelRoute recoveryGeneration={recoveryGeneration} />;
+  return <LoadedPanelRoute panelId={panelId} recoveryGeneration={recoveryGeneration} />;
+});
+
+function LoadedPanelRoute({
+  panelId,
+  recoveryGeneration,
+}: {
+  panelId: PanelId;
+  recoveryGeneration: number;
+}) {
   const manifest = PANEL_MANIFESTS.find((candidate) => candidate.id === panelId)
     ?? PANEL_MANIFESTS.find((candidate) => candidate.id === "dashboard");
   // KT: Dashboard is the initial, always-visible surface. Keeping it out of the
@@ -256,6 +281,10 @@ function AppContent({ splashDone, onSplashComplete }: {
   // lockHiddenPanels) so the borrowed-panel redirect can read lockedPanelIds.
   const appState = useAppState();
   const { productivityStatus, appSettings, patchAppSettings, startupComplete, startupError, retryStartup, startupDataState, runStartupJob, systemInfo } = appState;
+  // Navigation handlers read the latest values through this ref. Depending on
+  // them directly gave the handlers a new identity on every context change,
+  // which re-registered every listener that takes one.
+  const navigationStateRef = useRef({ appState, activePanel, canUseDevTools, isIdlePaused: false });
   const panelPrefetchRef = useRef<PanelPrefetchQueue | null>(null);
   const automaticUpdatesEnabled = appSettings?.app?.autoUpdate ?? true;
   const [processElevated, setProcessElevated] = useState<boolean | null>(null);
@@ -375,7 +404,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     return () => window.removeEventListener("license-updated", handler);
   }, [invalidateLicense]);
   const [isIdlePaused, setIsIdlePaused] = useState(false);
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  navigationStateRef.current = { appState, activePanel, canUseDevTools, isIdlePaused };
 
   const { data: licenseStatus, isLoading: isLicenseLoading } = useLicenseQuery();
   const licenseChecked = !isLicenseLoading;
@@ -493,7 +522,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     }
     // Wait for the shared store's install-status probe to land before
     // deciding anything (it fetches on mount from useProInstall() itself,
-    // possibly already in flight via the always-mounted UpdateFlowDialog).
+    // possibly already in flight for the dashboard's update finding).
     const s = proInstall.status;
     if (!s) return;
     const manifest = proInstall.manifest;
@@ -584,36 +613,9 @@ function AppContent({ splashDone, onSplashComplete }: {
     processElevated,
   ]);
 
-  // RDP idle disconnect (Idle Session Monitor) -- runs globally so the
-  // warning dialog appears on any panel. Paid feature: gated by
-  // useEntitlements so a free user with the toggle persisted from a
-  // prior trial doesn't keep getting auto-disconnected.
-  const rdpIdleEnabledIdeal = appSettings?.ideal?.privacy?.tracking?.rdpIdleDisconnectEnabled ?? false;
-  const rdpIdleEnabled   = hasPaid && rdpIdleEnabledIdeal;
-  const rdpIdleTimeout   = appSettings?.ideal?.privacy?.tracking?.rdpIdleDisconnectTimeout ?? 120;
-  const rdpIdleWarningSeconds = Math.max(5, appSettings?.ideal?.privacy?.tracking?.rdpIdleWarningSeconds ?? 5);
-  const rdpClearCache    = appSettings?.ideal?.privacy?.tracking?.rdpClearCacheOnDisconnect ?? true;
-  const rdpRemoveCreds   = appSettings?.ideal?.privacy?.tracking?.rdpRemoveCredsOnDisconnect ?? false;
-  const rdpDismountVaultsCfg = appSettings?.ideal?.privacy?.tracking?.rdpDismountVaultsOnDisconnect ?? false;
+  // RDP idle disconnect (Idle Session Monitor) lives in <RdpIdleMonitor />.
   const rdpIncomingDismountCfg = appSettings?.ideal?.tweaks?.rdp?.incomingDismountOnEmpty ?? false;
   const rdpIncomingSignOffOnDisconnectCfg = appSettings?.ideal?.tweaks?.rdp?.incomingSignOffOnDisconnect ?? false;
-  const rdpIdleDisabledReason = !rdpIdleEnabledIdeal
-    ? "toggle off"
-    : entitlementLoading
-      ? "waiting for entitlement check"
-      : !hasPaid
-        ? "paid entitlement missing"
-        : "disabled";
-  const rdpIdle = useRdpIdleDisconnect(
-    rdpIdleEnabled,
-    rdpIdleTimeout,
-    rdpIdleWarningSeconds,
-    rdpClearCache,
-    rdpRemoveCreds,
-    false,
-    rdpDismountVaultsCfg,
-    rdpIdleDisabledReason,
-  );
   // RDP Incoming idle sign-out — app-side enforcement. Watches each incoming
   // session's idle time and signs it off at the configured threshold (the
   // Group Policy set on enable only enforces at ~1-min resolution).
@@ -626,17 +628,6 @@ function AppContent({ splashDone, onSplashComplete }: {
     rdpIncomingSignOffOnDisconnectCfg,
   );
   useRdpIncomingIdleSignout(hasPaid && rdpIncomingIdleEnabledCfg, rdpIncomingIdleSeconds, rdpIncomingDismountCfg);
-
-  useEffect(() => {
-    console.log("[RdpIdle] Gate", {
-      enabled: rdpIdleEnabled,
-      toggle: rdpIdleEnabledIdeal,
-      hasPaid,
-      entitlementLoading,
-      timeoutSeconds: rdpIdleTimeout,
-      reason: rdpIdleEnabled ? "started" : rdpIdleDisabledReason,
-    });
-  }, [rdpIdleEnabled, rdpIdleEnabledIdeal, hasPaid, entitlementLoading, rdpIdleTimeout, rdpIdleDisabledReason]);
 
   // This launch-only aggregate deliberately follows real privileged rearm
   // completions below. Settings hydration, listeners, and inactive controls
@@ -1039,66 +1030,21 @@ function AppContent({ splashDone, onSplashComplete }: {
   // idle — that PowerShell spawn is the dominant cost on a constrained or heavily
   // shared box, so switching off animations alone would not deliver what the user
   // asked for when they enabled it.
-  useActivePanelPoller({ activePanel, paused: isIdlePaused || lowPerformance.active });
+  //
+  // Idle stops only the panel refresh (panelPollsPaused): the Rust-native CPU/RAM
+  // gauges are cheap and keep moving for someone watching a second monitor.
+  useActivePanelPoller({ activePanel, paused: lowPerformance.active, panelPollsPaused: isIdlePaused });
+  // Every useVisiblePolling caller elsewhere follows the same two reasons.
+  useEffect(() => {
+    setPollingSuspended("idle", isIdlePaused);
+    setPollingSuspended("low-performance", lowPerformance.active);
+  }, [isIdlePaused, lowPerformance.active]);
+  useEffect(() => () => {
+    setPollingSuspended("idle", false);
+    setPollingSuspended("low-performance", false);
+  }, []);
   useNetworkTrafficListener();
 
-  // Pause must NOT engage while a task is running (app install, applying
-  // toggles, self-destruct, etc). hasActiveWork combines TaskStatusContext
-  // running operations with in-flight run_backend_script invokes; either
-  // signal blocks pause arming and immediately un-pauses if work starts
-  // while the app is already idle-paused.
-  const hasActiveWork = useHasActiveWork();
-
-  const armIdleTimer = useCallback(() => {
-    if (idleTimerRef.current) {
-      clearTimeout(idleTimerRef.current);
-    }
-    if (hasActiveWork) return; // never arm while busy
-    idleTimerRef.current = setTimeout(() => {
-      setIsIdlePaused(true);
-    }, IDLE_PAUSE_MS);
-  }, [hasActiveWork]);
-
-  // If work begins while we're already paused, resume immediately so the
-  // user-triggered task isn't running behind the "Resource pause" overlay.
-  useEffect(() => {
-    if (hasActiveWork && isIdlePaused) {
-      setIsIdlePaused(false);
-    }
-  }, [hasActiveWork, isIdlePaused]);
-
-  useEffect(() => {
-    const onActivity = () => {
-      if (isIdlePaused) {
-        setIsIdlePaused(false);
-      }
-      armIdleTimer();
-    };
-
-    const activityEvents: Array<keyof WindowEventMap> = [
-      "mousemove",
-      "mousedown",
-      "keydown",
-      "wheel",
-      "touchstart",
-      "pointerdown",
-    ];
-
-    activityEvents.forEach((eventName) => {
-      window.addEventListener(eventName, onActivity, { passive: true });
-    });
-
-    armIdleTimer();
-
-    return () => {
-      activityEvents.forEach((eventName) => {
-        window.removeEventListener(eventName, onActivity as EventListener);
-      });
-      if (idleTimerRef.current) {
-        clearTimeout(idleTimerRef.current);
-      }
-    };
-  }, [armIdleTimer, isIdlePaused]);
 
   // Removed 2026-05: the `flow-key-press` Tauri-event bridge was the
   // KeySequenceTrigger's only data source. It had two crippling bugs:
@@ -1133,22 +1079,6 @@ function AppContent({ splashDone, onSplashComplete }: {
     return () => window.cancelAnimationFrame(frame);
   }, [appSettings, isLoading]);
 
-  // Restore last active panel from settings.json — DISABLED
-  // The user wants the app to always start on 'System Info' (Dashboard).
-  /*
-  const hasSeededPanel = useRef(false);
-  useEffect(() => {
-    if (!hasSeededPanel.current && appSettings?.app?.lastPanel) {
-      const restored = appSettings.app.lastPanel as PanelId;
-      const moduleId = getModuleForPanel(restored);
-      if (!moduleId || isModuleEnabled(appSettings?.app?.modules, moduleId)) {
-        setActivePanel(restored);
-      }
-      hasSeededPanel.current = true;
-    }
-  }, [appSettings?.app?.lastPanel, appSettings?.app?.modules]);
-  */
-
   useEffect(() => {
     const moduleId = getModuleForPanel(activePanel);
     if (moduleId && !isModuleEnabled(appSettings?.app?.modules, moduleId) && !tourActive) {
@@ -1166,10 +1096,13 @@ function AppContent({ splashDone, onSplashComplete }: {
     panelPrefetchRef.current?.keepRelevant(panel);
     panelPrefetchRef.current?.enqueueIntent(manifest.id, manifest.importFn);
     if (manifest.refreshKey) {
-      const refreshFn = (appState as unknown as Record<string, unknown>)[manifest.refreshKey];
-      if (typeof refreshFn === "function") void (refreshFn as (force: boolean) => unknown)(true);
+      const refreshFn = (navigationStateRef.current.appState as unknown as Record<string, unknown>)[manifest.refreshKey];
+      if (typeof refreshFn === "function") {
+        markPanelPrioritized(panel, Date.now());
+        void (refreshFn as (force: boolean) => unknown)(true);
+      }
     }
-  }, [appState]);
+  }, []);
 
   const preloadDiskCleanup = useCallback((priority: "background" | "idle") => {
     void runStartupJob({
@@ -1251,10 +1184,12 @@ function AppContent({ splashDone, onSplashComplete }: {
   }, []);
 
   const handlePanelChange = useCallback((panel: PanelId) => {
+    const { appState: latest, activePanel, canUseDevTools } = navigationStateRef.current;
+    const modules = latest.appSettings?.app?.modules;
     // The rail and command palette both omit Fleet for a standard user. Keep
     // the route guard as the enforcement backstop for a stale dev URL or a
     // custom `navigate-panel` event. This must not gate Secure Storage.
-    if (panel === "fleet" && !canOpenFleetNavigation(systemInfo?.isAdmin)) {
+    if (panel === "fleet" && !canOpenFleetNavigation(latest.systemInfo?.isAdmin)) {
       if (activePanel !== "dashboard") setActivePanel("dashboard");
       return;
     }
@@ -1268,7 +1203,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     // All step's `navigate-panel` was dropped here and its anchor never
     // mounted, breaking the tour from that step on (2026-07-26 fix). Only
     // navigation is relaxed — the module stays off.
-    if (moduleId && !isModuleEnabled(appSettings?.app?.modules, moduleId) && !isTourActive()) {
+    if (moduleId && !isModuleEnabled(modules, moduleId) && !isTourActive()) {
       return;
     }
     // Sidebar Dashboard always returns to the dashboard overview rather than
@@ -1286,9 +1221,7 @@ function AppContent({ splashDone, onSplashComplete }: {
       preloadDiskCleanup("background");
     }
     setActivePanel(panel);
-    // KT: Persist to settings.json so next session resumes on the same panel
-    patchAppSettings({ app: { lastPanel: panel } }).catch(reportSettingsWriteFailure);
-  }, [activePanel, patchAppSettings, appSettings?.app?.modules, canUseDevTools, preloadDiskCleanup, prioritizePanel, systemInfo?.isAdmin]);
+  }, [preloadDiskCleanup, prioritizePanel]);
 
   useEffect(() => {
     if (activePanel === "flows" && !canUseDevTools) setActivePanel("dashboard");
@@ -1342,17 +1275,16 @@ function AppContent({ splashDone, onSplashComplete }: {
         return;
       }
       setActivePanel("dashboard");
-      patchAppSettings({ app: { lastPanel: "dashboard" } }).catch(reportSettingsWriteFailure);
     };
     window.addEventListener("navigate-dashboard-view", handleDashboardViewNavigation as EventListener);
     return () => window.removeEventListener("navigate-dashboard-view", handleDashboardViewNavigation as EventListener);
-  }, [activePanel, patchAppSettings]);
+  }, [activePanel]);
 
   // KT: Sidebar hover prefetch — silently pre-fetches data when user hovers a nav item.
   // 300ms debounce (handled in Sidebar) prevents spam on quick mouse passes.
   // Manifest-driven: reads refreshKey from each panel's manifest.
   const handlePanelHover = useCallback((panel: PanelId) => {
-    if (isIdlePaused) return;
+    if (navigationStateRef.current.isIdlePaused) return;
     const manifest = PANEL_MANIFESTS.find((m) => m.id === panel);
     if (!manifest) return;
     void runStartupJob({
@@ -1369,10 +1301,10 @@ function AppContent({ splashDone, onSplashComplete }: {
     }
     if (manifest.refreshKey) {
       // Look up the refresh function on the AppContext by its key.
-      const refreshFn = (appState as unknown as Record<string, unknown>)[manifest.refreshKey];
+      const refreshFn = (navigationStateRef.current.appState as unknown as Record<string, unknown>)[manifest.refreshKey];
       if (typeof refreshFn === "function") void (refreshFn as (force: boolean) => unknown)(true);
     }
-  }, [appState, isIdlePaused, preloadDiskCleanup, runStartupJob]);
+  }, [preloadDiskCleanup, runStartupJob]);
   const handleShredRequest = useCallback((payload: string | string[]) => {
     const incoming = Array.isArray(payload) ? payload : [payload];
     setShredPaths(prev => {
@@ -1403,6 +1335,10 @@ function AppContent({ splashDone, onSplashComplete }: {
   useEffect(() => {
     setSoundEnabled(appSettings?.app?.sounds?.enabled ?? true);
   }, [appSettings?.app?.sounds?.enabled]);
+
+  const shredDialogMounted = useOpenLatch(isShredDialogOpen);
+  const proInstallMounted = useOpenLatch(proInstallOpen);
+  const updateFlowMounted = useOpenLatch(updateFlowOpen);
 
   return (
     <MotionConfig reducedMotion={motionPref === "reduced" ? "always" : "user"}>
@@ -1452,23 +1388,18 @@ function AppContent({ splashDone, onSplashComplete }: {
               animate="animate"
               transition={panelTransition}
             >
-              {isIdlePaused ? (
-                <div className="h-full w-full flex items-center justify-center px-6">
-                  <div className="font-mono text-[11px] tracking-[1px] uppercase text-[var(--color-text-muted)] border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-4 py-3">
-                    Resource pause mode active due to inactivity. Move mouse or press any key to resume.
-                  </div>
-                </div>
-              ) : (
-                <PanelRoute
-                  panelId={activePanel}
-                  recoveryGeneration={panelRecoveryGeneration}
-                />
-              )}
+              <PanelRoute
+                panelId={activePanel}
+                recoveryGeneration={panelRecoveryGeneration}
+              />
             </motion.div>
           </Suspense>
           </PanelErrorBoundary>
         </AppShell>
       </div>
+
+      <IdlePauseMonitor idleMs={IDLE_PAUSE_MS} onIdlePausedChange={setIsIdlePaused} />
+      {isIdlePaused && <IdlePauseNotice />}
 
       {/* Background pollers — no UI, purely side effects */}
       <BackgroundPollers
@@ -1480,20 +1411,15 @@ function AppContent({ splashDone, onSplashComplete }: {
       <DeviceStateBridge />
       <UsbHidApprovalDialog />
 
-      <RdpIdleWarningDialog
-        isOpen={rdpIdle.warningActive}
-        secondsLeft={rdpIdle.warningSecondsLeft}
-        idleSeconds={rdpIdle.secondsSinceActivity}
-        timeoutSeconds={rdpIdleTimeout}
-        warningWindowSeconds={rdpIdleWarningSeconds}
-        onDismiss={rdpIdle.snooze}
-      />
+      <RdpIdleMonitor />
 
-      <ShredConfirmationDialog
-        isOpen={isShredDialogOpen}
-        paths={shredPaths}
-        onClose={() => setIsShredDialogOpen(false)}
-      />
+      <Suspense fallback={null}>
+        {shredDialogMounted && <ShredConfirmationDialog
+          isOpen={isShredDialogOpen}
+          paths={shredPaths}
+          onClose={() => setIsShredDialogOpen(false)}
+        />}
+      </Suspense>
 
       {/* License Gate — self-contained: verification, activation, gating */}
       <LicenseGate />
@@ -1508,16 +1434,18 @@ function AppContent({ splashDone, onSplashComplete }: {
           LicenseQuickPanel sidebar button).
           onNotNow: only fires from the startup-nag path; persists the
           dismissed flag so the nag won't repeat on subsequent launches. */}
-      <InstallProDialog
-        isOpen={proInstallOpen}
-        onClose={() => setProInstallOpen(false)}
-        onNotNow={proInstallIsStartupNagRef.current
-          ? () => {
-              setProInstallOpen(false);
-              patchAppSettings({ app: { proInstallPromptDismissed: true } }).catch(reportSettingsWriteFailure);
-            }
-          : undefined}
-      />
+      <Suspense fallback={null}>
+        {proInstallMounted && <InstallProDialog
+          isOpen={proInstallOpen}
+          onClose={() => setProInstallOpen(false)}
+          onNotNow={proInstallIsStartupNagRef.current
+            ? () => {
+                setProInstallOpen(false);
+                patchAppSettings({ app: { proInstallPromptDismissed: true } }).catch(reportSettingsWriteFailure);
+              }
+            : undefined}
+        />}
+      </Suspense>
 
       {/* Task status moved into NotificationsMenu (title-bar bell) — the
           floating bottom-right card is gone; in-flight operations now live
@@ -1527,7 +1455,9 @@ function AppContent({ splashDone, onSplashComplete }: {
       {/* Flow/automation activity → DevTools console (detectors + engine decisions). */}
       <FlowActivityLogger />
       {/* In-app guide: first-launch setup + spotlight tour (sole help/onboarding surface). */}
-      <GuideHost />
+      <Suspense fallback={null}>
+        <GuideHost />
+      </Suspense>
       {/* Universal Operation Overlay — multi-step task list (self-destruct, volume create, shred, etc.) */}
       <OperationOverlay />
       {/* Combined update flow — Free check/install, then (if paid) Pro
@@ -1535,7 +1465,8 @@ function AppContent({ splashDone, onSplashComplete }: {
           Auto-opens per the effect above; onNotNow only applies to the
           Pro-not-installed startup nag so "Not now" there persists the
           dismissed flag exactly like the old standalone nag did. */}
-      <UpdateFlowDialog
+      <Suspense fallback={null}>
+      {updateFlowMounted && <UpdateFlowDialog
         isOpen={updateFlowOpen}
         onClose={() => setUpdateFlowOpen(false)}
         hasPaid={hasPaid}
@@ -1550,7 +1481,8 @@ function AppContent({ splashDone, onSplashComplete }: {
               patchAppSettings({ app: { proInstallPromptDismissed: true } }).catch(reportSettingsWriteFailure);
             }
           : undefined}
-      />
+      />}
+      </Suspense>
     </>
     </SearchProvider>
     </MotionConfig>

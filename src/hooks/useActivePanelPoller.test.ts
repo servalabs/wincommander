@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { getAutoPollRefreshKey, getDashboardPanelRefreshKeys, shouldAutoPollPanel } from "./useActivePanelPoller";
+import { getAutoPollRefreshKey, getDashboardPanelRefreshKeys, resolvePollingPause, shouldAutoPollPanel } from "./useActivePanelPoller";
 
 describe("active panel polling policy", () => {
   test("keeps heavy panels out of automatic polling", () => {
@@ -19,4 +19,25 @@ describe("active panel polling policy", () => {
     expect(getDashboardPanelRefreshKeys()).not.toContain("refreshNetwork");
   });
 
+});
+
+describe("polling pause policy", () => {
+  const running = { externallyPaused: false, panelPollsPaused: false, startupComplete: true, visible: true };
+
+  test("idle pauses panel refresh but not live metrics", () => {
+    expect(resolvePollingPause({ ...running, panelPollsPaused: true })).toEqual({ paused: false, panelPaused: true });
+  });
+
+  test("low-performance mode pauses live metrics and panel refresh", () => {
+    expect(resolvePollingPause({ ...running, externallyPaused: true })).toEqual({ paused: true, panelPaused: true });
+  });
+
+  test("startup and a hidden window pause both", () => {
+    expect(resolvePollingPause({ ...running, startupComplete: false }).paused).toBe(true);
+    expect(resolvePollingPause({ ...running, visible: false }).panelPaused).toBe(true);
+  });
+
+  test("nothing is paused while running normally", () => {
+    expect(resolvePollingPause(running)).toEqual({ paused: false, panelPaused: false });
+  });
 });

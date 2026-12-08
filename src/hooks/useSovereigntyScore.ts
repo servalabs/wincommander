@@ -28,6 +28,8 @@ import { getToggleAudience, isToggleUsableBy } from "../lib/toggleAudience";
 import { computeToggleScores } from "../lib/toggleScore";
 import useEntitlements from "./useEntitlements";
 import { playSound } from "../utils/sound";
+import type { AppSettings } from "../types/settings";
+import type { Tier } from "../types/toggles";
 
 export interface CategoryScore {
     score: number;
@@ -77,15 +79,12 @@ export function useSovereigntyScore(): SovereigntyScore {
     const isInitialLoad = useRef(true);
 
     const isLoading = loading?.hardening || loading?.privacy || loading?.network || loading?.dashboard;
-
     const { canUse } = useEntitlements();
-    const scores = useMemo(() => {
-        const audience = getToggleAudience(appSettings, { canUse });
-        return computeToggleScores(appSettings, ALL_TOGGLES, ALL_TOGGLES.filter((t) => isToggleUsableBy(audience, t)));
-    }, [appSettings, canUse]);
-    const { total, byCategory: privacyByCategory, maxByCategory: privacyMaxByCategory, cleanupTotal, cleanupByCategory, cleanupMaxByCategory } = scores;
-    const isArmed = total >= 80;
-    const cleanupEnabled = appSettings?.app?.privacyCleanEnabled ?? false;
+    // Mounted in the sidebar, title bar and dashboard: recompute only when the
+    // settings or licence change, and hand the same result object to memoized
+    // children.
+    const score = useMemo(() => computeSovereigntyScore(appSettings, canUse), [appSettings, canUse]);
+    const { total } = score;
 
     // Threshold sound — fires once per upward crossing, silent on cold load
     useEffect(() => {
@@ -105,6 +104,25 @@ export function useSovereigntyScore(): SovereigntyScore {
             lastThresholdRef.current = highest;
         }
     }, [total, isLoading]);
+
+    return score;
+}
+
+export function computeSovereigntyScore(
+    appSettings: AppSettings | null | undefined,
+    canUse: (tier: Tier) => boolean,
+): SovereigntyScore {
+    const audience = getToggleAudience(appSettings, { canUse });
+    const {
+        total,
+        byCategory: privacyByCategory,
+        maxByCategory: privacyMaxByCategory,
+        cleanupTotal,
+        cleanupByCategory,
+        cleanupMaxByCategory,
+    } = computeToggleScores(appSettings, ALL_TOGGLES, ALL_TOGGLES.filter((t) => isToggleUsableBy(audience, t)));
+    const isArmed = total >= 80;
+    const cleanupEnabled = appSettings?.app?.privacyCleanEnabled ?? false;
 
     return {
         total,

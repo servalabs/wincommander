@@ -1283,7 +1283,7 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
     // The monitor is global, while the editor only mounts when the Privacy
     // panel is opened. Activate the encrypted per-user rules here so a saved
     // local phrase works immediately after every application launch.
-    if let Err(error) = crate::local_clipboard_rules::load_local_clipboard_guard_rules() {
+    if let Err(error) = crate::local_clipboard_rules::load_rules() {
         crate::log_message(
             "warn",
             &format!("[PasteMonitor] saved local rules were not activated: {error}"),

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { shouldAutomaticallyReplacePro } from "./proUpdateDecision";
+import { shouldAutomaticallyReplacePro, updateFlowProbePolicy } from "./proUpdateDecision";
 
 describe("automatic Pro replacement", () => {
   const installed = { installed: true, local_version: "3.6.4", local_sha256: "local-paired-build" };
@@ -38,5 +38,21 @@ describe("automatic Pro replacement", () => {
     expect(shouldAutomaticallyReplacePro(null, manifest)).toBe(false);
     expect(shouldAutomaticallyReplacePro(installed, null)).toBe(false);
     expect(shouldAutomaticallyReplacePro(installed, { ...manifest, sha256: "" })).toBe(false);
+  });
+});
+
+describe("update flow probes", () => {
+  test("the background flow never starts a Defender probe", () => {
+    expect(updateFlowProbePolicy(true, false)).toEqual({ status: true, manifest: true, defender: false });
+  });
+
+  test("the visible flow reads Defender before offering an exclusion", () => {
+    expect(updateFlowProbePolicy(true, null).defender).toBe(true);
+    expect(updateFlowProbePolicy(true, true).defender).toBe(true);
+  });
+
+  test("nothing is probed without a Pro update entitlement", () => {
+    expect(updateFlowProbePolicy(false, null)).toEqual({ status: false, manifest: false, defender: false });
+    expect(updateFlowProbePolicy(false, false)).toEqual({ status: false, manifest: false, defender: false });
   });
 });

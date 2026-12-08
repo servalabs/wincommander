@@ -1,7 +1,6 @@
 import { readVaultLetterCleanup, type VaultLetterCleanup } from "@/lib/vaultLetterCleanup";
 import { invoke } from "@tauri-apps/api/core";
 import { useState, useCallback, useMemo } from "react";
-import { trackBackendWork } from "../lib/activityStore";
 import { createSearchMaintenanceClient } from "../lib/searchMaintenanceClient";
 import { createBackendRequestTracker } from "../lib/backendRequestTracker";
 import { requestDestructiveCapability } from "./destructiveAuthz";
@@ -1468,24 +1467,22 @@ async function runBackendScriptTracked<T>(
 ): Promise<T> {
   const serializedParams = serializeBackendParams(params);
   const requestKey = getBackendRequestKey(command, serializedParams);
-  return runTrackedRequest(command, requestKey, () => trackBackendWork(
-    invoke<T>("run_backend_script", {
-      command,
-      params: serializedParams,
-    })
-  ));
+  return runTrackedRequest(command, requestKey, () => invoke<T>("run_backend_script", {
+    command,
+    params: serializedParams,
+  }));
 }
 
 // Hook for executing backend commands
 export function useBackend(retainCleanupScanErrors = false) {
-  const [loading, setLoading] = useState(false);
+  // No per-call "loading" state here: nothing read it, and setting it made
+  // every component that uses this hook render twice for each backend call.
   const [error, setError] = useState<string | null>(null);
 
   const execute = useCallback(async <T>(
     command: string,
     params: Record<string, string | boolean | number> = {}
   ): Promise<BackendResponse<T>> => {
-    setLoading(true);
     setError(null);
 
     try {
@@ -1514,8 +1511,6 @@ export function useBackend(retainCleanupScanErrors = false) {
       const errorMsg = await normalizeBackendError(err);
       setError(errorMsg);
       return { success: false, error: errorMsg };
-    } finally {
-      setLoading(false);
     }
   }, [retainCleanupScanErrors]);
 
@@ -2787,11 +2782,7 @@ export function useBackend(retainCleanupScanErrors = false) {
     execute,
   }), [execute]);
 
-  return {
-    ...backend,
-    loading,
-    error,
-  };
+  return useMemo(() => ({ ...backend, error }), [backend, error]);
 }
 
 

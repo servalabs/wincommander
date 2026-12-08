@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import useVaultAccess, { FLEET_VAULTS_CHANGED_EVENT } from "@/hooks/useVaultAccess";
 import useBackend from "@/hooks/useBackend";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { selectableDriveLetters, vaultOperationError } from "@/lib/vaultOperationFeedback";
 import { notifyPolicyMountSyncWarning } from "@/lib/vaultSyncWarning";
 import VaultCloudBackupButton from "@/components/shared/VaultCloudBackupButton";
@@ -502,10 +503,7 @@ export default function VaultAccessTab({ isAdmin, directory, onVisibilityChange 
     });
   }, [mountingEntryId, refresh, unmountingEntryId]);
 
-  useEffect(() => {
-    const interval = window.setInterval(refreshObservedVaultState, 20_000);
-    return () => window.clearInterval(interval);
-  }, [refreshObservedVaultState]);
+  useVisiblePolling(refreshObservedVaultState, 20_000, { immediate: false });
 
   useEffect(() => {
     const refreshOnFocus = () => {

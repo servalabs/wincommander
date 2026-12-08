@@ -33,7 +33,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useUpdater } from "./updaterStore";
 import useProInstall, { isProVersionCompatible, getCachedFreeVersion } from "./useProInstall";
-import { shouldAutomaticallyReplacePro } from "../lib/proUpdateDecision";
+import { shouldAutomaticallyReplacePro, updateFlowProbePolicy } from "../lib/proUpdateDecision";
 import { handoffFreeUpdate } from "../lib/pendingProUpdate";
 import type { ProInstallStatus } from "./useProInstall";
 
@@ -64,11 +64,7 @@ interface DohUpdateInfo {
  */
 export function useUpdateFlow(canUpdatePro: boolean, automaticProInstallConsent: boolean | null = null) {
     const updater = useUpdater();
-    const pro = useProInstall({
-        status: canUpdatePro,
-        manifest: canUpdatePro,
-        defender: canUpdatePro,
-    });
+    const pro = useProInstall(updateFlowProbePolicy(canUpdatePro, automaticProInstallConsent));
     const { refreshForFreeVersion, reset: resetProInstall } = pro;
     const [phase, setPhase] = useState<UpdateFlowPhase>("idle");
     const [freeOutcome, setFreeOutcome] = useState<"updated" | "up-to-date" | null>(null);

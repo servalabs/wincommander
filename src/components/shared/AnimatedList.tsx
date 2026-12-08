@@ -32,6 +32,8 @@ interface AnimatedRowProps {
    * (slow exits feel like the UI is hanging).
    */
   entranceDelay?: number;
+  /** Skip per-row layout/layoutId measuring (long, filterable lists). Default false. */
+  noLayout?: boolean;
 }
 
 interface AnimatedListProps {
@@ -102,7 +104,7 @@ export function AnimatedRow({ layoutId, children, className, entranceDelay = 0 }
   );
 }
 
-export function AnimatedTableRow({ layoutId, children, className, entranceDelay = 0 }: AnimatedRowProps) {
+export function AnimatedTableRow({ layoutId, children, className, entranceDelay = 0, noLayout = false }: AnimatedRowProps) {
   const rowVariants = {
     initial: { opacity: 0, y: 3 },
     animate: {
@@ -119,8 +121,8 @@ export function AnimatedTableRow({ layoutId, children, className, entranceDelay 
 
   return (
     <motion.div
-      layout
-      layoutId={layoutId}
+      layout={noLayout ? undefined : true}
+      layoutId={noLayout ? undefined : layoutId}
       variants={rowVariants}
       initial="initial"
       animate="animate"

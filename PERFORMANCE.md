@@ -20,6 +20,84 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   receipts normally remain visible for 30 seconds, with keyboard-scrollable
   removal kinds and early Dismiss. The notification host waits for a verified
   hide after presentation or its bounded 45-second delivery deadline.
+- Free commands run in Windows PowerShell as one script block read from
+  stdin. The earlier `-Command -` host treated stdin as typed input and parsed
+  each module bundle statement by statement. A bundle that cannot be compiled
+  as one block is reported before any statement runs and falls back to that
+  earlier host; see ARCHITECTURE.md. A test parses every backend module with
+  the Windows PowerShell parser, because one syntax error now stops a whole
+  bundle from starting as a block.
+- The dashboard's Defender and Windows Update readings come from the service
+  control manager and the registry in-process, not from a PowerShell start
+  every ten seconds. The CPU temperature probe asks again after 30 minutes,
+  not 30 seconds, once Windows has answered that the machine exposes no sensor.
+- A key derived from install material alone is kept for the life of the
+  process, keyed by the hash of that material, so settings reads and writes
+  stop repeating the Argon2id derivation. The material is still read,
+  unprotected and verified on each write, and a key derived from a passphrase
+  is never kept. Release builds compile the key derivation and cipher crates
+  for speed; the rest of the workspace stays size-optimised.
+- Settings reads and writes keep unchanged subtrees at their previous object
+  identity, probe results are stored only when they differ, and the dashboard
+  and network polls skip their settings write when the stored values already
+  match. A poll that found nothing new therefore re-renders nothing. Navigation
+  handlers are stable, so a state change no longer re-registers the native
+  event listeners or re-arms the startup one-shots (driver scan, RAM disk and
+  Privacy Shield autostart), which now run once per session.
+- The inactivity countdown, the two-second metrics sample and the managed
+  policy read each have one small subscriber. The app root, the panel route,
+  the sidebar, the title bar and the action rail no longer re-render when a
+  backend call starts or ends. Switching panels writes no setting.
+- With the USB monitor on, the device snapshot still runs every three seconds,
+  but the volume query runs only on the first poll, after a failed query, and
+  when the device identities or the logical-drive mask change. A missed tick
+  is delayed, not replayed in a burst.
+- An elevated launch no longer waits on a child copy of the app to store the
+  hide-recovery shortcut when hide mode is off, the stored shortcut already
+  matches and no autorun value of ours exists. With the session-guard feature
+  off, launch reads the Task Scheduler registry tree and starts the cleanup
+  process only if one of its three tasks may exist; a non-elevated launch
+  cannot read that tree and behaves as before.
+- Service and scheduled-task enumeration, the runtime scan and the runtime
+  visibility state read run on the blocking pool, not the window thread. The
+  hide and restore commands stay synchronous so their order is preserved.
+- File icons for a fixed list of plain data types are extracted once per
+  extension and reused. The search privacy check runs before any cache
+  lookup; executables, shortcuts, folders and every other type are still
+  extracted per file. A cached icon stays until restart.
+- After three minutes without input, and with no operation running, the app
+  stops the active panel's refresh and every on-screen status poll. The panel
+  stays on screen with a small notice and the native CPU and memory gauges
+  keep updating; any input resumes with one refresh. The countdown follows
+  user input only: it used to restart on every backend call, so it never
+  engaged while a panel polled, and when it did it replaced the panel with a
+  message. Low-performance mode still pauses everything, gauges included.
+- Status readings that only feed what is on screen (Privacy monitor sections,
+  Wi-Fi and port guard status, mesh and VPN kill-switch status, Fleet vault
+  state, the dashboard's public IP and policy banner) run through one helper
+  that stops while the window is hidden or the app is idle, never overlaps a
+  slow read with itself, and spreads the first reads after a restore over up
+  to 1.5 seconds. Monitors that enforce or record something from the tray
+  (Privacy Shield status and quota, the guard monitors, lockdown countdowns,
+  Fleet enrolment) keep their own timers.
+- Toggle rows, the rows of the service, scheduled-task and local-user
+  managers, and the dashboard's radar, findings list and side cards are
+  memoized with stable props. A toggle click re-renders its own row, and a
+  filter keystroke in a manager no longer re-measures every row.
+- The RDP idle monitor ticks in its own leaf, and navigation and the panel
+  poller no longer both refresh a panel on entry.
+- The update, Pro install, shred and RDP idle dialogs load when first opened;
+  the guide host and command palette load beside the dashboard chunk. A closed
+  update dialog used to probe Pro status, the manifest and Defender on every
+  launch for paid users; the background update flow never requests the
+  Defender probe, and the install dialog reads its three Defender fields with
+  one process.
+- The radar's danger pulse fades a second glow layer in and out with
+  `opacity`. It used to animate `box-shadow`, which restyled and repainted on
+  the main thread every frame while the dashboard was open.
+- The splash stays for 840 ms after the window is visible (600 ms for the
+  brand to resolve, then a 240 ms hold), whatever the brand length, and 150 ms
+  with reduced motion. It used to hold 240 ms per brand letter plus 400 ms.
 - A small startup entry mounts the actual animated splash before loading the
   application modules. The application updates that same animation instance;
   there is no separate text loading screen. A bounded saved-theme read selects
@@ -199,6 +277,29 @@ or a performance budget pass; inspect `unmeasuredScenarios` and the counts.
 establish. `generatedAt` is report time; `metadata.capturedAt` is capture time.
 Synthetic test fixtures verify the helper, not startup speed or installed
 Windows behavior. Preserve original captures beside generated reports.
+
+## Measured on one machine (2026-12-07)
+
+These figures come from one development machine (12th-gen Core i5-1240P,
+Windows Server 2025, Windows PowerShell 5.1, Defender real-time protection
+off, so antimalware scan cost is not included). They are not a device-class
+baseline and no installed-application launch was timed.
+
+| Measurement | Before | After |
+| --- | --- | --- |
+| 15 read-only backend commands, run one after another | 50.0 s | 20.5 s |
+| `Get-DefenderStatus` bundle (166 KB), warm | 0.84–0.86 s | 0.29–0.33 s |
+| `Get-VirtualMemoryStatus` bundle (564 KB) | 1.96 s | 0.44 s |
+| Minimum splash, default brand | 2.56 s | 0.84 s |
+| Three Defender preference probes for the install dialog | 2.3 s (three processes) | one process |
+| Argon2id derivation, release profile, best of 7 | 247 ms | 190 ms, then reused |
+| JavaScript loaded before the dashboard | 1,602,579 bytes | 1,551,675 bytes |
+| Main-thread work, dashboard open and idle for 30 s (development build, mocked backend, headless Chrome, two runs) | 9.0–10.9 s | 1.7–1.9 s |
+| Backend calls from the dashboard in 20 s while the window is hidden (same harness; 26 of the remaining calls are a licence check that only repeats against the harness's mock data) | not measured | 71 visible, 27 hidden |
+
+The command comparison ran each real module bundle through both hosts and
+compared the JSON; results were identical apart from line numbers inside error
+detail text.
 
 ## Public measurement status
 

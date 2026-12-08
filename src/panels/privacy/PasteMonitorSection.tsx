@@ -24,6 +24,7 @@
 import { Switch, Icon, Button, Tag, CheckboxControl } from "@/components/ui/bp";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { PasteMonitorIntro } from "./MonitorIntros";
 import {
   resolveCategories,
@@ -164,12 +165,12 @@ export default function PasteMonitorSection({
     if (!expanded) return;
     refreshSnooze();
     refreshRecent();
-    const id = setInterval(() => {
-      refreshSnooze();
-      refreshRecent();
-    }, 5000);
-    return () => clearInterval(id);
   }, [expanded, refreshSnooze, refreshRecent]);
+
+  useVisiblePolling(() => {
+    refreshSnooze();
+    refreshRecent();
+  }, 5000, { enabled: expanded, immediate: false });
 
   // Always keep the "caught N" count fresh-ish even when collapsed, so
   // the badge isn't stale when the panel re-mounts.
@@ -179,9 +180,9 @@ export default function PasteMonitorSection({
       return;
     }
     refreshRecent();
-    const id = setInterval(refreshRecent, 30_000);
-    return () => clearInterval(id);
   }, [enabled, refreshRecent]);
+
+  useVisiblePolling(refreshRecent, 30_000, { enabled, immediate: false });
 
   const onToggleCategory = (key: keyof PasteMonitorRustCategories, val: boolean) => {
     onPatchClipboard({ pasteMonitorCategories: { [key]: val } });

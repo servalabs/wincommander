@@ -1,5 +1,5 @@
 import { type PanelId, getSidebarManifests, NAV_GROUP_ORDER, navGroupFor } from "../types/panels";
-import { lazy, Suspense, useEffect, useMemo, useState, useRef, useCallback } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { useAuthMode } from "../context/AuthModeContext";
 import { motion } from "framer-motion";
 import { SPRING } from "./shared/motion";
@@ -76,7 +76,7 @@ interface SidebarProps {
   showUnlockedPanels?: boolean;
 }
 
-export default function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels }: SidebarProps) {
+function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels }: SidebarProps) {
   const visibility = useVisibility();
   const score = useSovereigntyScore();
   const isDevBuild = useIsDevBuild();
@@ -400,3 +400,5 @@ export default function Sidebar({ activePanel, onPanelChange, onPanelHover, show
     </nav>
   );
 }
+
+export default memo(Sidebar);

@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAppState } from "../../context/AppContext";
 import { useCameraPresence } from "../../hooks/useCameraPresence";
 import { reportSettingsWriteFailure } from "../../lib/settingsWriteRecovery";
-import { useLiveMetrics } from "../../context/LiveMetricsContext";
 import useVisibility from "../../hooks/useVisibility";
 import { executeBackendCommand, useBackend } from "../../hooks/useBackend";
 import { useServiceChanges } from "../../hooks/useServiceChanges";
@@ -15,13 +14,13 @@ import type { ScanFinding } from "@/lib/scanFindings";
 import { useDashboardRadar } from "../../hooks/useDashboardRadar";
 import { AnimatePresence, motion } from "framer-motion";
 import PrivacyTogglesCard from "../../components/dashboard/PrivacyTogglesCard";
-import HardwareSpecsCard from "../../components/dashboard/HardwareSpecsCard";
-import StorageOverviewCard from "../../components/dashboard/StorageOverviewCard";
+import LiveSystemCards from "./LiveSystemCards";
 import RecentDownloadsCard from "../../components/dashboard/RecentDownloadsCard";
 import NetworkTrafficCard from "../../components/dashboard/NetworkTrafficCard";
 import TierGate from "../../components/shared/TierGate";
 import UpdaterStatus from "../../components/UpdaterStatus";
-import UpdateFlowDialog from "../../components/UpdateFlowDialog";
+import useOpenLatch from "../../hooks/useOpenLatch";
+import { importPanelWithRetry } from "../../lib/panelLoading";
 import { useUpdater } from "../../hooks/updaterStore";
 import AppsUpdateButton from "../../components/AppsUpdateButton";
 import { useSovereigntyScore } from "../../hooks/useSovereigntyScore";
@@ -59,6 +58,7 @@ import { DEFAULT_BORROWED_EXTRAS } from "../../lib/visibilityDefaults";
 import { DURATION_S, EASE } from "../../components/shared/motion";
 import './index.css';
 
+const UpdateFlowDialog = lazy(importPanelWithRetry(() => import("../../components/UpdateFlowDialog")));
 const SovereigntyRiskMatrix = lazy(() => import("../../components/SovereigntyRiskMatrix"));
 const MoreProductsView = lazy(() => import("../../components/dashboard/MoreProductsView"));
 
@@ -106,25 +106,6 @@ export default function DashboardPanel() {
     patchAppSettings,
     dependencyStatus,
   } = useAppState();
-  const { metrics: liveMetrics, status: liveMetricsStatus } = useLiveMetrics();
-  const dashboardSystemInfo = useMemo(() => {
-    if (!liveMetrics) return systemInfo;
-    const staticInfo = systemInfo ?? {
-      osName: '', osVersion: '', buildNumber: '', hostname: '',
-      isAdmin: false, cpu: '', cpuUsage: 0, cpuTemp: 0, ram: `${liveMetrics.ramTotalGb} GB`,
-      ramUsage: 0, gpu: '', disks: [], uptime: { days: 0, hours: 0, minutes: 0 },
-    };
-    const healthByDisk = new Map(staticInfo.disks.map((disk) => [disk.id, disk.healthPercent]));
-    return {
-      ...staticInfo,
-      ...liveMetrics,
-      cpuTemp: liveMetrics.cpuTemp ?? 0,
-      disks: liveMetrics.disks.map((disk) => ({
-        ...disk,
-        healthPercent: healthByDisk.get(disk.id) ?? null,
-      })),
-    };
-  }, [systemInfo, liveMetrics]);
   const needsElevation = isPrivilegedWriteBlocked(true, systemInfo?.isAdmin);
 
   const {
@@ -151,6 +132,9 @@ export default function DashboardPanel() {
   });
   const updater = useUpdater();
   const [updateFlowOpen, setUpdateFlowOpen] = useState(false);
+  // A mounted update dialog probes Pro and Defender state; keep that for the
+  // moment the user opens it, not every dashboard visit.
+  const updateFlowMounted = useOpenLatch(updateFlowOpen);
   const score = useSovereigntyScore();
   const radar = useDashboardRadar({
     scheduledWipesEnabled: hasPaid && pro.isInstalled && !isInvestigator,
@@ -462,7 +446,7 @@ export default function DashboardPanel() {
     },
     [radar.report?.findings, registryDriftFindings, missingEngineFindings, pendingUpdateFindings, combinedUpdateFinding, proFinding, fixAttempts, toggleAudience]
   );
-  const activeFindings = allFindings.filter((f) => {
+  const activeFindings = useMemo(() => allFindings.filter((f) => {
     if (ignoredFindingIds.includes(f.id)) return false;
     // An app-update item must drop out of Needs Attention / Fix All the instant
     // it's claimed by an in-flight upgrade — whether that upgrade was queued
@@ -478,7 +462,11 @@ export default function DashboardPanel() {
       }
     }
     return true;
-  });
+  }), [allFindings, ignoredFindingIds, queuedAppUpdateIds, isAppUpdateTaskRunning, fixAllInProgress]);
+  const radarReport = useMemo(
+    () => (radar.report ? { ...radar.report, findings: activeFindings } : null),
+    [radar.report, activeFindings],
+  );
   const handleRestoreIgnoredFinding = useCallback((id: string) => {
     // Do not wait for the settings round-trip: the recommendation should
     // return to Fix All immediately. A later Ignore click wins by removing
@@ -537,6 +525,7 @@ export default function DashboardPanel() {
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   // Category filter set by clicking a radar node; null = show all.
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  const handleClearCategoryFilter = useCallback(() => setCategoryFilter(null), []);
 
   // Map a single finding → an executable op (registry-driven), mirroring the
   // Rust resolution. Returns null when the finding has no actionable command.
@@ -914,11 +903,11 @@ export default function DashboardPanel() {
 
   // Cleanup is intentionally absent here: its recursive scan is started only
   // after explicit Maintenance/Cleanup intent, never by the launch dashboard.
-  const fixFooterActions = pendingAppUpdateCount > 0 ? (
+  const fixFooterActions = useMemo(() => pendingAppUpdateCount > 0 ? (
     <div className="na-footer-actions">
       {pendingAppUpdateCount > 0 && <AppsUpdateButton compact />}
     </div>
-  ) : null;
+  ) : null, [pendingAppUpdateCount]);
 
   return (
     <div
@@ -946,7 +935,7 @@ export default function DashboardPanel() {
             one would overlap the next. Now a real flex-column in the scaler row.
             Collapses to w-0 on non-map views so the center takes full width.
             On small screens, constrains to max-w-[20vw] to preserve center space. */}
-        <div className={`dashboard-top-bar transition-all duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[260px] opacity-100"}`}>
+        <div className={`dashboard-top-bar transition-[width,opacity] duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[260px] opacity-100"}`}>
           <RecentDownloadsCard />
           <div data-tour="dashboard-privacy-toggles">
             <PrivacyTogglesCard
@@ -1023,7 +1012,7 @@ export default function DashboardPanel() {
                       core via <AnimatedNumber> (visible, layout-safe). */}
                   <SovereigntyRadar
                     phase={radar.phase}
-                    report={radar.report ? { ...radar.report, findings: activeFindings } : null}
+                    report={radarReport}
                     score={radar.phase === 'complete' ? finalScore : displayScore}
                     scoreColor={score.color}
                     pendingAppUpdates={updateFindingCount}
@@ -1070,7 +1059,7 @@ export default function DashboardPanel() {
                         knownFindings={allFindings}
                         onRestoreIgnored={handleRestoreIgnoredFinding}
                         categoryFilter={categoryFilter}
-                        onClearFilter={() => setCategoryFilter(null)}
+                        onClearFilter={handleClearCategoryFilter}
                         expanded={needsAttentionExpanded}
                         onExpandedChange={setNeedsAttentionExpanded}
                         expandedFooter={naExpandedWithFindings ? fixFooterActions : undefined}
@@ -1091,27 +1080,18 @@ export default function DashboardPanel() {
             KT: Was position:absolute (same problem as left sidebar above).
             Now a real flex-column sibling; collapses to w-0 on non-map views.
             On small screens, constrains to max-w-[22vw] to preserve center space. */}
-        <div className={`dashboard-right-bar transition-all duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[320px] opacity-100"}`}>
-          <div data-tour="dashboard-hardware-specs">
-            <HardwareSpecsCard
-              isLoading={isLoading}
-              systemInfo={dashboardSystemInfo}
-              metricsStatus={liveMetricsStatus}
-              expanded={isCardOpen("system")}
-              onToggle={() => toggleCard("system")}
-              alertOpen={openAlertDrawer === "system"}
-              onAlertOpenChange={(open) => setAlertDrawerOpen("system", open)}
-            />
-          </div>
-          {isExpert && (
-            <StorageOverviewCard
-              isLoading={isLoading}
-              readingsStatus={liveMetricsStatus === 'stale' ? 'stale' : liveMetrics?.disksStatus ?? 'loading'}
-              systemInfo={dashboardSystemInfo}
-              expanded={isCardOpen("storage")}
-              onToggle={() => toggleCard("storage")}
-            />
-          )}
+        <div className={`dashboard-right-bar transition-[width,opacity] duration-300 ${effectiveViewMode !== "dashboard" ? "w-0 opacity-0 pointer-events-none" : "w-[320px] opacity-100"}`}>
+          <LiveSystemCards
+            isLoading={isLoading}
+            systemInfo={systemInfo}
+            showStorage={isExpert}
+            systemExpanded={isCardOpen("system")}
+            onToggleSystem={() => toggleCard("system")}
+            systemAlertOpen={openAlertDrawer === "system"}
+            onSystemAlertOpenChange={(open) => setAlertDrawerOpen("system", open)}
+            storageExpanded={isCardOpen("storage")}
+            onToggleStorage={() => toggleCard("storage")}
+          />
           <TierGate tier="paid" featureLabel="Network Traffic Monitor">
             <NetworkTrafficCard
               expanded={isCardOpen("network")}
@@ -1130,13 +1110,15 @@ export default function DashboardPanel() {
           here since this dialog only opens when combinedUpdateFinding already
           exists (Free phase available/staged/ready or a Pro upgrade). */}
       {serviceChangeDialog}
-      <UpdateFlowDialog
-        isOpen={updateFlowOpen}
-        onClose={() => setUpdateFlowOpen(false)}
-        hasPaid={hasPaid}
-        canUpdatePro={canUpdatePro}
-        updateAvailable
-      />
+      <Suspense fallback={null}>
+        {updateFlowMounted && <UpdateFlowDialog
+          isOpen={updateFlowOpen}
+          onClose={() => setUpdateFlowOpen(false)}
+          hasPaid={hasPaid}
+          canUpdatePro={canUpdatePro}
+          updateAvailable
+        />}
+      </Suspense>
     </div>
   );
 }

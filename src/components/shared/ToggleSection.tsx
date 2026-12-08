@@ -1,5 +1,7 @@
-import { useState, useCallback, useMemo } from "react";
+import { memo, useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { deriveToggleRowProps } from "./toggleRowProps";
 import UniversalToggle from "./UniversalToggle";
+import type { UniversalToggleProps } from "./UniversalToggle";
 import LockedToggle from "./LockedToggle";
 import SectionCard from "./SectionCard";
 import ConflictToggleDialog from "./ConflictToggleDialog";
@@ -63,6 +65,41 @@ export function orderTogglesForDisplay(
   return [...toggles];
 }
 
+interface ToggleRowProps {
+  toggle: ToggleDef;
+  label: string;
+  baseDescription: string;
+  checked: boolean;
+  pending: boolean;
+  orgLocked: boolean;
+  needsElevation: boolean;
+  extraDisabled: boolean;
+  isAdmin: boolean;
+  error?: string;
+  onToggle: (toggle: ToggleDef, checked: boolean) => void;
+}
+
+// Memoized so a row only re-renders when its own primitives change, not when a sibling's does.
+const ToggleRow = memo(function ToggleRow({ toggle, error, onToggle, ...inputs }: ToggleRowProps) {
+  const derived = deriveToggleRowProps({ toggle, ...inputs });
+  const handleChange = useCallback((checked: boolean) => onToggle(toggle, checked), [onToggle, toggle]);
+  return (
+    <div>
+      <UniversalToggle
+        {...derived}
+        onChange={handleChange}
+        requiresRestart={toggle.requiresRestart}
+        icon={resolveToggleIcon(toggle)}
+        severity={toggle.severity}
+        domain={toggle.domain as UniversalToggleProps["domain"]}
+        size="compact"
+      />
+      {inputs.needsElevation && <p role="alert" className="mt-1 text-xs text-[var(--warn)]">{MACHINE_SCOPE_ELEVATION_MESSAGE}</p>}
+      {error && <p role="alert" className="mt-2 rounded-md border border-red-300 bg-red-50 p-2 text-xs text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">{error}</p>}
+    </div>
+  );
+});
+
 export default function ToggleSection({
   section,
   toggles,
@@ -116,7 +153,7 @@ export default function ToggleSection({
   const [operationErrors, setOperationErrors] = useState<Record<string, string>>({});
 
   // Filter toggles belonging to THIS section AND matching search query
-  const visibleSectionToggles = toggles.filter((t) => {
+  const visibleSectionToggles = useMemo(() => toggles.filter((t) => {
     const isInSection = t.section === section.id;
     if (!isInSection) return false;
     if (!isToggleApplicable(appSettings, t)) return false;
@@ -136,7 +173,7 @@ export default function ToggleSection({
       t.description.toLowerCase().includes(q) ||
       (t.keywords && t.keywords.some((k: string) => k.toLowerCase().includes(q)))
     );
-  });
+  }), [toggles, section.id, appSettings, visibility, searchQuery, currentLevel]);
 
   /**
    * Get the real "checked" value for a toggle from appSettings.
@@ -282,6 +319,16 @@ export default function ToggleSection({
     [applyToggle, getConflictingToggles, getChecked, getExternalActiveConflicts]
   );
 
+  // Rows get a stable callback that always calls the latest handleToggle (fresh settings,
+  // conflicts, entitlements); the ref is refreshed after every commit, before any click.
+  const handleToggleRef = useRef(handleToggle);
+  useEffect(() => {
+    handleToggleRef.current = handleToggle;
+  });
+  const onRowToggle = useCallback((toggle: ToggleDef, checked: boolean) => {
+    void handleToggleRef.current(toggle, checked);
+  }, []);
+
   // ── PIN entry: toggle awaiting a PIN before its enable command fires ──
   const [pendingPinToggle, setPendingPinToggle] = useState<ToggleDef | null>(null);
 
@@ -365,40 +412,20 @@ export default function ToggleSection({
         const needsElevation = isPrivilegedWriteBlocked(toggle.needsAdmin, systemInfo?.isAdmin);
 
         return (
-          <div key={toggle.id}>
-            <UniversalToggle
-              label={wording.label}
-              description={needsElevation ? `${wording.description} Requires an administrator.` : toggle.capabilityKey && systemInfo?.isAdmin !== true ? `${wording.description} Current Windows account only; administrator policies still apply.` : wording.description}
-              checked={getChecked(toggle)}
-              onChange={(checked) => handleToggle(toggle, checked)}
-              loading={pendingMap[toggle.id]}
-              disabled={
-                pendingMap[toggle.id] ||
-                orgLocked ||
-                needsElevation ||
-                (resolveDisabled ? resolveDisabled(toggle) : false)
-              }
-              managedByOrg={orgLocked}
-              riskLevel={
-                toggle.irreversible || toggle.reducesSecurity || toggle.proOnly
-                  ? "high"
-                  : "low"
-              }
-              requiresRestart={toggle.requiresRestart}
-              icon={resolveToggleIcon(toggle)}
-              severity={toggle.severity}
-              domain={toggle.domain as any}
-              size="compact"
-              riskFlags={{
-                needsAdmin: toggle.needsAdmin,
-                irreversible: toggle.irreversible,
-                reducesSecurity: toggle.reducesSecurity,
-                proOnly: toggle.proOnly,
-              }}
-            />
-            {needsElevation && <p role="alert" className="mt-1 text-xs text-[var(--warn)]">{MACHINE_SCOPE_ELEVATION_MESSAGE}</p>}
-            {operationErrors[toggle.id] && <p role="alert" className="mt-2 rounded-md border border-red-300 bg-red-50 p-2 text-xs text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">{operationErrors[toggle.id]}</p>}
-          </div>
+          <ToggleRow
+            key={toggle.id}
+            toggle={toggle}
+            label={wording.label}
+            baseDescription={wording.description}
+            checked={getChecked(toggle)}
+            pending={Boolean(pendingMap[toggle.id])}
+            orgLocked={orgLocked}
+            needsElevation={needsElevation}
+            extraDisabled={resolveDisabled ? resolveDisabled(toggle) : false}
+            isAdmin={systemInfo?.isAdmin === true}
+            error={operationErrors[toggle.id]}
+            onToggle={onRowToggle}
+          />
         );
       })}
     </div>

@@ -221,23 +221,33 @@
     background: var(--danger);
     box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent),
         0 0 14px color-mix(in srgb, var(--danger) 45%, transparent);
-    /* Keep the staggered entrance AND the danger box-shadow pulse. */
-    animation: sov-node-pop calc(500ms * var(--motion)) var(--ease) backwards,
-        sov-pulse-node calc(1600ms * var(--motion, 1)) infinite;
-    animation-delay: var(--d, 0s), 0s;
+}
+
+/* The danger pulse fades a second, wider glow in and out over the resting
+   one. Animating box-shadow itself restyled and repainted on the main thread
+   every frame for as long as the dashboard was open; opacity on its own layer
+   is left to the compositor. */
+.sov-radar__node.danger::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--danger) 8%, transparent),
+        0 0 20px color-mix(in srgb, var(--danger) 55%, transparent);
+    opacity: 0;
+    animation: sov-pulse-node calc(1600ms * var(--motion, 1)) infinite;
 }
 
 @keyframes sov-pulse-node {
 
     0%,
     100% {
-        box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent),
-            0 0 14px color-mix(in srgb, var(--danger) 45%, transparent);
+        opacity: 0;
     }
 
     50% {
-        box-shadow: 0 0 0 8px color-mix(in srgb, var(--danger) 8%, transparent),
-            0 0 20px color-mix(in srgb, var(--danger) 55%, transparent);
+        opacity: 1;
     }
 }
 
@@ -385,6 +395,7 @@
 
     html:not(.wc-motion-enabled) .sov-radar__node,
     html:not(.wc-motion-enabled) .sov-radar__node.danger,
+    html:not(.wc-motion-enabled) .sov-radar__node.danger::after,
     html:not(.wc-motion-enabled) .sov-radar__node.fixed-pulse,
     html:not(.wc-motion-enabled) .sov-radar__node.warn .ping,
     html:not(.wc-motion-enabled) .sov-radar__node.danger .ping,
@@ -424,6 +435,10 @@ html.wc-no-motion .sov-radar__node.fixed-pulse {
     transform: translate(-50%, -50%) scale(1);
 }
 
+html.wc-no-motion .sov-radar__node.danger::after {
+    animation: none !important;
+}
+
 html.wc-no-motion .sov-radar__node.warn .ping,
 html.wc-no-motion .sov-radar__node.danger .ping {
     display: none !important;
@@ -443,6 +458,7 @@ html.wc-no-motion .sov-radar__svg .ring.spin {
 html[data-page-hidden] .sov-radar__sweep,
 html[data-page-hidden] .sov-radar__svg .ring.spin,
 html[data-page-hidden] .sov-radar__node,
+html[data-page-hidden] .sov-radar__node.danger::after,
 html[data-page-hidden] .sov-radar__node .ping {
     animation-play-state: paused !important;
 }

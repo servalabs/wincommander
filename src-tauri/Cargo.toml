@@ -73,6 +73,31 @@ strip = true
 # and strip. Revert once upstream ships a fix.
 codegen-units = 16
 
+# The settings store derives its key with Argon2id (64 MiB) and seals with
+# AES-GCM. At the workspace's size-optimised level one derivation measured
+# 247 ms on a 12th-gen laptop CPU and 190 ms at opt-level 3. Dependency-only;
+# the size cost is a few kilobytes.
+[profile.release.package.argon2]
+opt-level = 3
+
+[profile.release.package.blake2]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.aes-gcm]
+opt-level = 3
+
+[profile.release.package.ghash]
+opt-level = 3
+
+[profile.release.package.polyval]
+opt-level = 3
+
 [profile.release.build-override]
 # Build scripts + proc-macros only — never shipped. opt-level=0 + more codegen
 # units compiles them fast; the LTO'd release binary is byte-unaffected.
