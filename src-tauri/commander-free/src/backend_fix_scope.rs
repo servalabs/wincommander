@@ -8,6 +8,8 @@ pub(super) enum Scope {
     Machine,
     Mixed,
     Native,
+    /// HKCU values written to every user profile plus the Default profile.
+    UserProfiles,
 }
 
 impl Scope {
@@ -20,6 +22,7 @@ impl Scope {
             Self::Machine => "machine",
             Self::Mixed => "machine-and-current-user",
             Self::Native => "application-defined",
+            Self::UserProfiles => "all-user-profiles",
         }
     }
 }
@@ -60,6 +63,7 @@ pub(super) fn resolve(command: &str, machine_policy: bool) -> Option<Scope> {
         "Disable-SleepPassword" | "Enable-SleepPassword" => Scope::Mixed,
         // The package/browser operation retains its own scope and authorization.
         "Install-Dependency" | "Enable-HardenBrowserByName" => Scope::Native,
+        command if super::command_params::is_per_profile_command(command) => Scope::UserProfiles,
         _ => return None,
     })
 }
@@ -75,23 +79,20 @@ pub(super) fn annotate(command: &str, scope: Scope, value: Value) -> Value {
                 .as_array()
                 .is_some_and(|failures| !failures.is_empty())
         });
+    let tier = super::receipt::status_tier(Some(state));
     let status = if error
         || service_failures
         || value["ok"] == false
         || value["success"] == false
-        || matches!(
-            state,
-            "failed" | "error" | "blocked" | "unsupported" | "partial"
-        ) {
+        || tier == super::receipt::StatusTier::NotApplied
+    {
         if state == "blocked" {
             "blocked"
         } else {
             "failed"
         }
-    } else if matches!(
-        state,
-        "preference_set_reboot_needed" | "pending" | "reboot_required"
-    ) || (command == "Enable-KernelDMAProtection" && value["actuallyActive"] != true)
+    } else if tier == super::receipt::StatusTier::Pending
+        || (command == "Enable-KernelDMAProtection" && value["actuallyActive"] != true)
     {
         "pending"
     } else {
@@ -133,6 +134,23 @@ mod tests {
             assert_eq!(
                 annotate(command, scope, json!({"success":true}))["scope"],
                 "current-user"
+            );
+        }
+    }
+    #[test]
+    fn taskbar_preferences_cover_every_profile_only_in_all_users_scope() {
+        for command in [
+            "Set-TaskbarDebloated",
+            "Reset-TaskbarDebloated",
+            "Enable-EndTaskOnTaskbar",
+            "Disable-EndTaskOnTaskbar",
+        ] {
+            let scope = resolve(command, false).unwrap();
+            assert_eq!(scope, Scope::UserProfiles);
+            assert!(scope.requires_elevation());
+            assert_eq!(
+                annotate(command, scope, json!({"status":"debloated"}))["scope"],
+                "all-user-profiles"
             );
         }
     }

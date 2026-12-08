@@ -19,6 +19,8 @@ import { staggerDelay } from "../../../components/shared/AnimatedList";
 import { DURATION_S, EASE } from "../../../components/shared/motion";
 import SuccessFill from "../../../components/shared/SuccessFill";
 import { collectUnifiedPackageUpdates } from "../packageUpdateDisplay";
+import { formatInstallSummary, readInstallResultStatus, startInstallPool, type InstallPool } from "../installQueue";
+import { resolveRemovalOutcome } from "../removalOutcome";
 import { getPackageUpdateInventorySnapshot, subscribeToPackageUpdateInventory } from "../../../lib/packageUpdateInventoryStore";
 import './AppInstallerPanel.css';
 
@@ -72,6 +74,7 @@ const pendingInstallIds: PendingInstall[] = [];
 const activeInstallActivityIds = new Set<string>();
 let installWorkerRunning = false;
 let activeInstallOperation: ReturnType<typeof beginOperation> | null = null;
+let activeInstallPool: InstallPool | null = null;
 
 const CATEGORY_TABS = [
   { id: "all", label: "All" },
@@ -371,34 +374,46 @@ function AppInstallerPanel({
     if (needsElevation) { showError(MACHINE_SCOPE_ELEVATION_MESSAGE); return; }
     const name = key === "removeEdge" ? "Edge" : key === "removeTeams" ? "Teams" : "OneDrive";
     setLocalLoadingMap(prev => ({ ...prev, [key]: true }));
+    const request: { error: string | null } = { error: null };
     try {
+      // runOperation resolves (it never rejects) when a step fails, so the
+      // outcome is read from `request` and the presence probe below.
       await runOperation(`Remove ${name}`, [
         {
           label: `Removing ${name}...`,
           fn: async () => {
             const res = await fn();
-            if (!res.success) throw new Error(`Failed to remove ${name}.`);
+            if (!res.success) {
+              const message: string = res.error || `Failed to remove ${name}.`;
+              request.error = message;
+              throw new Error(message);
+            }
           }
         }
       ], { mode: 'sequential', accent: 'neutral' });
-      if (key === "removeEdge") {
-        setEdgeInstalled(false);
-        patchAppSettings({ ideal: { apps: { edgeRemoved: true } } }).catch(reportSettingsWriteFailure);
+      // Only Edge's probe tracks the removed payload (msedge.exe); the
+      // OneDrive probe sees the System32 setup stub that outlives an uninstall.
+      const probe = key === "removeEdge" ? await testEdgeInstalled() : null;
+      const outcome = resolveRemovalOutcome(name, request.error, probe?.success ? (probe.data?.installed ?? false) : null);
+      if (key === "removeEdge") setEdgeInstalled(outcome.stillInstalled);
+      if (key === "removeOneDrive") setOneDriveInstalled(outcome.stillInstalled);
+      if (key === "removeTeams") setTeamsInstalled(outcome.stillInstalled);
+      if (outcome.failureMessage) {
+        void showError(outcome.failureMessage);
+        return;
       }
-      if (key === "removeOneDrive") {
-        setOneDriveInstalled(false);
-        patchAppSettings({ ideal: { apps: { onedriveRemoved: true } } }).catch(reportSettingsWriteFailure);
-      }
-      if (key === "removeTeams") {
-        setTeamsInstalled(false);
-        patchAppSettings({ ideal: { apps: { teamsRemoved: true } } }).catch(reportSettingsWriteFailure);
-      }
+      const removedFlag = key === "removeEdge" ? { edgeRemoved: true }
+        : key === "removeTeams" ? { teamsRemoved: true }
+        : { onedriveRemoved: true };
+      patchAppSettings({ ideal: { apps: removedFlag } }).catch(reportSettingsWriteFailure);
+      void showSuccess(`${name} removed.`, 4000, { kind: "notification" });
       // Reconcile the catalog with Windows after a successful removal. This
       // moves a removed curated package back to Not Installed without
-      // touching the durable package activity queue/history.
-      await runAppInventoryScan(true);
-    } catch {
-      // error shown in status bar by runOperation
+      // touching the durable package activity queue/history. A failed
+      // refresh is not a failed removal.
+      await runAppInventoryScan(true).catch(() => undefined);
+    } catch (err) {
+      void showError(`Could not remove ${name}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setLocalLoadingMap(prev => ({ ...prev, [key]: false }));
     }
@@ -687,6 +702,8 @@ function AppInstallerPanel({
         const base = activeInstallOperation.reserve(queued.map(({ packageId }) => `Installing ${apps.find(app => app.id === packageId)?.name || packageId}`));
         if (base >= 0) queued.forEach((item, index) => { item.operationStepIndex = base + index; });
       }
+      // Use free worker slots now instead of waiting for a busy one.
+      activeInstallPool?.topUp();
       void showInfo(`Added ${requestedNames.join(", ")} to the running install queue.`, 4000, { kind: "notification" });
       return;
     }
@@ -713,31 +730,32 @@ function AppInstallerPanel({
     if (initialBase >= 0) {
       pendingInstallIds.forEach((item, index) => { item.operationStepIndex = initialBase + index; });
     }
+    // installedIds: every app that ended up present (moves its card).
+    // The summary counts fresh installs and already-present apps separately.
     const installedIds = new Set<string>();
+    const freshlyInstalledIds: string[] = [];
+    let alreadyInstalledCount = 0;
+    let rebootRequiredCount = 0;
     const installErrors: Array<{ name: string; message: string }> = [];
     let installBatchFinished = false;
     try {
       // ── Pre-flight (sequential) — package manager must be present
-      // before we can spawn any parallel install workers.
+      // before any install step starts.
       const ready = await ensureWinget();
       if (!ready) throw new Error("Package manager is not available.");
 
-      // ── Install steps run in PARALLEL. winget's internal store lock
-      // still serializes on the OS side, but multiple concurrent
-      // `winget install --id X` invocations queue cooperatively and
-      // the operation bar shows all rows progressing at once instead
-      // of one-at-a-time. Per-id loading flag flips off as each app
-      // finishes so its card stops spinning while siblings continue.
-      // The loop re-checks the pending list after every batch, so apps added
-      // mid-run are installed by this same worker under this same row.
+      // ── Install steps run in PARALLEL through a bounded pool (see
+      // installQueue.ts). Each app is its own backend call, so one app's
+      // failure or timeout only fails its own row. The pool drains the live
+      // pending list, so apps added mid-run join the running workers; the
+      // outer loop catches any added after the last worker finished.
       while (pendingInstallIds.length > 0) {
-        const batch = pendingInstallIds.splice(0);
-        if (batch.length === 1) {
-          void showInfo(`Installing ${packageName(batch[0].packageId)}…`, 4000, { kind: "notification" });
+        if (pendingInstallIds.length === 1) {
+          void showInfo(`Installing ${packageName(pendingInstallIds[0].packageId)}…`, 4000, { kind: "notification" });
         } else if (installedIds.size === 0) {
-          void showInfo(`Installing ${batch.length} apps…`, 4000, { kind: "notification" });
+          void showInfo(`Installing ${pendingInstallIds.length} apps…`, 4000, { kind: "notification" });
         }
-        await op.runReserved(batch.map(({ packageId, activityId, operationStepIndex }) => ({
+        const pool = startInstallPool(pendingInstallIds, ({ packageId, activityId, operationStepIndex }) => op.runReserved([{
           index: operationStepIndex ?? -1,
           fn: async () => {
             setPackageActivityStatus(activityId, "running");
@@ -749,6 +767,10 @@ function AppInstallerPanel({
               activeInstallActivityIds.delete(activityId);
               throw new Error(message);
             }
+            const resultStatus = readInstallResultStatus(response.data, packageId);
+            if (resultStatus === "already-installed") alreadyInstalledCount += 1;
+            else freshlyInstalledIds.push(packageId);
+            if (resultStatus === "installed-reboot-required") rebootRequiredCount += 1;
             setPackageActivityStatus(activityId, "completed");
             activeInstallActivityIds.delete(activityId);
             installedIds.add(packageId);
@@ -783,18 +805,21 @@ function AppInstallerPanel({
               });
             }, 600);
           },
-        })));
+        }]));
+        activeInstallPool = pool;
+        await pool.done;
+        activeInstallPool = null;
       }
       installBatchFinished = true;
 
       // Refresh both the packages list and the engine dependency status so the
       // Engines section reflects newly installed CLI tools (e.g. es.exe for search).
       await Promise.all([runAppInventoryScan(true), forceRefreshDeps()]);
-      if (installedIds.size === 1) {
-        void showSuccess(`${packageName([...installedIds][0])} installed successfully.`, 4000, { kind: "notification" });
-      } else if (installedIds.size > 1) {
-        void showSuccess(`${installedIds.size} apps installed successfully.`, 4000, { kind: "notification" });
-      }
+      const summary = formatInstallSummary(
+        { installed: freshlyInstalledIds.length, alreadyInstalled: alreadyInstalledCount, rebootRequired: rebootRequiredCount },
+        freshlyInstalledIds.length === 1 ? packageName(freshlyInstalledIds[0]) : undefined,
+      );
+      if (summary) void showSuccess(summary, 4000, { kind: "notification" });
       if (installErrors.length === 1) {
         void showError(`Could not install ${installErrors[0].name}: ${installErrors[0].message}`);
       } else if (installErrors.length > 1) {
@@ -830,6 +855,7 @@ function AppInstallerPanel({
     } finally {
       op.finish();
       activeInstallOperation = null;
+      activeInstallPool = null;
       installWorkerRunning = false;
       pendingInstallIds.length = 0;
       coveredInstallIds.clear();

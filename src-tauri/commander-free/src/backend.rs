@@ -41,8 +41,14 @@ pub(crate) fn check_flow_command_receipt(result: serde_json::Value) -> Result<()
 #[path = "backend_process.rs"]
 mod process;
 
+#[path = "backend_icon_cache.rs"]
+mod icon_cache;
+
 #[path = "backend_fix_scope.rs"]
 mod fix_scope;
+
+#[path = "backend_command_params.rs"]
+mod command_params;
 
 #[path = "shield_detection_episodes.rs"]
 mod shield_detection_episodes;
@@ -670,7 +676,50 @@ mod powershell_host_tests;
 const POWERSHELL_UTF8_OUTPUT: &str =
     "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n";
 
+/// Exit code and stderr marker of a block host whose script could not be
+/// compiled. Nothing in the script has run when a host reports this pair.
+const POWERSHELL_BLOCK_NOT_STARTED_EXIT: i32 = 222;
+const POWERSHELL_BLOCK_NOT_STARTED_MARKER: &str = "WINCMD_SCRIPT_NOT_STARTED";
+
+// `-Command -` makes the host treat stdin as typed input: it parses and runs a
+// module bundle statement by statement, which costs 0.5 to 2.5 seconds a call.
+// This bootstrap reads stdin once, as UTF-8, and runs it as one script block.
+// The first, guarded invocation only compiles the block (its leading statement
+// returns at once), so a script that fails to parse or is refused by the
+// antimalware scan is reported before any of it has run.
+const POWERSHELL_BLOCK_BOOTSTRAP: &str = concat!(
+    "$wcSource = [IO.StreamReader]::new([Console]::OpenStandardInput(), ",
+    "[Text.UTF8Encoding]::new($false)).ReadToEnd(); ",
+    "$wcProbe = $true; ",
+    "try { $wcBlock = [scriptblock]::Create('if ($wcProbe) { return }; ' + $wcSource); . $wcBlock } ",
+    "catch { [Console]::Error.Write('WINCMD_SCRIPT_NOT_STARTED'); exit 222 }; ",
+    "$wcProbe = $false; . $wcBlock"
+);
+
+/// Commands whose bundle a block host refused; they keep the earlier host for
+/// the rest of the session instead of paying for a refused start each time.
+static POWERSHELL_BLOCK_REFUSED: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+fn powershell_block_not_started(output: &std::process::Output) -> bool {
+    output.status.code() == Some(POWERSHELL_BLOCK_NOT_STARTED_EXIT)
+        && output.stdout.is_empty()
+        && output
+            .stderr
+            .starts_with(POWERSHELL_BLOCK_NOT_STARTED_MARKER.as_bytes())
+}
+
+/// Host that reads the script from stdin statement by statement.
 fn build_powershell_command() -> (Command, String) {
+    powershell_host("-")
+}
+
+/// Host that runs the whole of stdin as one script block.
+fn build_powershell_block_command() -> (Command, String) {
+    powershell_host(POWERSHELL_BLOCK_BOOTSTRAP)
+}
+
+fn powershell_host(script_source: &str) -> (Command, String) {
     let exe = resolve_powershell_path();
     let mut cmd = Command::new(&exe);
     // Note: Do NOT pass -WindowStyle Hidden here. When combined with the
@@ -684,7 +733,7 @@ fn build_powershell_command() -> (Command, String) {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        "-",
+        script_source,
     ])
     // A PowerShell 7 parent can otherwise make Windows PowerShell load incompatible modules.
     .env_remove("PSModulePath")
@@ -6142,6 +6191,12 @@ async fn run_backend_script_inner(
         None
     };
     let machine_wide = effective_scope.is_some_and(|scope| scope.requires_elevation());
+    command_params::bind_native_params(
+        &command,
+        &mut params,
+        machine_wide,
+        crate::settings::read_settings,
+    )?;
     // Keep legacy command/CLI callers on the same service-owned availability
     // snapshot as the UI. A per-process PowerShell probe misses other sessions
     // and saved Fleet reservations. Failure must never mean every letter is free.
@@ -6388,6 +6443,12 @@ async fn run_backend_script_inner(
         }
     }
 
+    // Polled by the dashboard: read in-process, after the same gates as the
+    // script it replaces, instead of starting a PowerShell host each time.
+    if let Some(status) = crate::dashboard_status::read(&command) {
+        return Ok(status);
+    }
+
     // Determine which module(s) to load
     let module_name = match get_module_for_command(&command) {
         Some(m) => m,
@@ -6559,7 +6620,15 @@ async fn run_backend_script_inner(
     );
 
     // Execute PowerShell via stdin (memory-only, never writes to disk)
-    let (mut cmd, ps_exe) = build_powershell_command();
+    let block_host = !POWERSHELL_BLOCK_REFUSED
+        .lock()
+        .map(|refused| refused.contains(&command))
+        .unwrap_or(true);
+    let (mut cmd, ps_exe) = if block_host {
+        build_powershell_block_command()
+    } else {
+        build_powershell_command()
+    };
 
     cmd.env("WINCMD_COMMAND", &command);
     #[cfg(feature = "amcache-snapshot-experimental")]
@@ -6629,19 +6698,39 @@ async fn run_backend_script_inner(
     if let Ok(exe_path) = std::env::current_exe() {
         cmd.env("WINCMD_EXE_PATH", exe_path);
     }
+    const BACKEND_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+    let deadline = timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT);
+    // Long-running scripts budget their own steps to finish inside this.
+    cmd.env("WINCMD_SCRIPT_DEADLINE_SECS", deadline.as_secs().to_string());
 
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
 
-    const BACKEND_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
-    let output = process::wait_for_script(
-        child,
-        full_script,
-        &command,
-        timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT),
-    )
-    .await?;
+    let mut output =
+        process::wait_for_script(child, full_script.clone(), &command, deadline).await?;
+    if block_host && powershell_block_not_started(&output) {
+        // The block was refused before any statement ran, so running the same
+        // script through the earlier host cannot apply anything twice.
+        crate::log_message(
+            "warn",
+            &format!("[Backend] Command '{command}' could not start as one script block; using the statement host."),
+        );
+        if let Ok(mut refused) = POWERSHELL_BLOCK_REFUSED.lock() {
+            refused.insert(command.clone());
+        }
+        let (mut statement_host, _) = build_powershell_command();
+        for (name, value) in cmd.get_envs() {
+            match value {
+                Some(value) => statement_host.env(name, value),
+                None => statement_host.env_remove(name),
+            };
+        }
+        let child = statement_host
+            .spawn()
+            .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
+        output = process::wait_for_script(child, full_script, &command, deadline).await?;
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -7492,7 +7581,7 @@ pub fn start_privacy_shield_if_enabled_on_launch(app: AppHandle) {
         // detector alive while its Tauri host is replaced. Reattach first:
         // without this the camera keeps detecting but no local alert reader
         // exists, which is indistinguishable to the user from a broken Shield.
-        if attach_privacy_shield_reader_to_active_detector(&app) {
+        if attach_privacy_shield_reader_to_active_detector(&app).await {
             return;
         }
 
@@ -7601,8 +7690,12 @@ mod shield_reattach_session_tests {
 
 /// Attach exactly one local event reader to the real detector process. The
 /// paid launcher PID is not reliable, so this always discovers Python itself.
-fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
-    let Some(pid) = find_running_privacy_shield_pid() else {
+async fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
+    let pid = tokio::task::spawn_blocking(find_running_privacy_shield_pid)
+        .await
+        .ok()
+        .flatten();
+    let Some(pid) = pid else {
         return false;
     };
     if SHIELD_READER_ACTIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -7626,7 +7719,7 @@ fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
 fn schedule_privacy_shield_reader_attach(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         for attempt in 0..30 {
-            if attach_privacy_shield_reader_to_active_detector(&app) {
+            if attach_privacy_shield_reader_to_active_detector(&app).await {
                 crate::flow_bridge::flow_trace(format!(
                     "shield-reader: attached to detector after {} ms",
                     attempt * 500
@@ -10247,6 +10340,10 @@ fn get_file_icon_data_sync(path: &str) -> Result<Option<String>, String> {
     if !policy.allows(std::path::Path::new(path), observe_search_volume) {
         return Ok(None);
     }
+    let cache_key = icon_cache::cache_key_for_file(std::path::Path::new(path));
+    if let Some(icon) = cache_key.as_deref().and_then(icon_cache::lookup) {
+        return Ok(Some(icon));
+    }
     let script = r#"
 $p = [Console]::In.ReadToEnd()
 $p = $p.Trim()
@@ -10300,7 +10397,11 @@ $icon.Dispose()
     {
         Ok(None)
     } else {
-        Ok(Some(format!("data:image/png;base64,{encoded}")))
+        let icon = format!("data:image/png;base64,{encoded}");
+        if let Some(key) = cache_key {
+            icon_cache::store(key, icon.clone());
+        }
+        Ok(Some(icon))
     }
 }
 

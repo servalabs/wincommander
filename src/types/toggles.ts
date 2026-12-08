@@ -27,7 +27,7 @@
 // Score, radar, setup, visibility, fleet — all auto-derive. Zero wiring.
 
 import type { IconName } from "@/components/ui/bp";
-import type { ExperienceLevel } from "./settings";
+import type { ExperienceLevel, ThreatPersona } from "./settings";
 import type { CapabilityBundle, Density } from "./persona";
 import type { Visibility } from "../lib/visibility";
 
@@ -217,6 +217,13 @@ export interface ToggleDef {
    *  migration; legacy rows still map through minExperience. */
   minDensity?: Density;
 
+  /** Threat persona required for this toggle. "secure" marks a specialist
+   *  control: Casual users never see it in panels or search, never get it as
+   *  a Needs Attention / Fix All finding, and Auto Heal never applies it
+   *  (every path shares isToggleRowVisible / isToggleOfferedTo in
+   *  src/lib/toggleAudience.ts). */
+  minPersona?: ThreatPersona;
+
   /** Capability bundles required for this toggle. Omit for essentials. */
   capability?: CapabilityBundle[];
 
@@ -254,9 +261,22 @@ export interface ToggleDef {
    *  setting on a client machine that has no visible row to review it. */
   radarRequiresServerSku?: boolean;
 
+  /** Dot-path to a probed flag saying the product this toggle controls is
+   *  installed (e.g. current.privacy.tracking.officeInstalled). When it reads
+   *  exactly false the toggle does not apply to this PC: it is hidden from its
+   *  panel and never offered by Needs Attention, Fix All or Auto Heal.
+   *  Unknown (null/undefined) keeps the toggle available. */
+  applicableWhen?: string;
+
   /** If true, this toggle is excluded from the dashboard Needs Attention list
    *  (even when defaultOn/safeDefault would otherwise include it). */
   noNeedsAttention?: boolean;
+
+  /** If true, this toggle is never emitted as a Needs Attention / Fix All
+   *  finding — neither as a recommendation nor as a drift repair — so the
+   *  Fix All button and automatic Fix All can never change it. It remains a
+   *  manual switch in its panel. */
+  excludeFromFixAll?: boolean;
 
   /** Radar finding category. Only used when radar: true.
    *  Determines grouping in the scan results. */
@@ -456,6 +476,7 @@ export function getToggleVisibility(
 ): Visibility {
   return {
     minDensity: toggle.minDensity ?? resolveLegacyDensity(toggle, profiles),
+    minPersona: toggle.minPersona,
     capability: toggle.capability,
     tier: toggle.tier,
   };

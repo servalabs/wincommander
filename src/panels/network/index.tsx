@@ -26,6 +26,7 @@ import { blocklistLogos, companyLogos, software } from "@/assets/network";
 import PanelHeader from "../../components/shared/PanelHeader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { useNetworkSessionState } from "./networkSessionState";
+import { isPanelSurfaceVisible } from "../../lib/panelSurfaces";
 import './index.css';
 
 // Free tier is capped at this many ControlD Simple-Firewall categories.
@@ -1118,7 +1119,7 @@ function NetworkSecurityControls() {
         }
     };
 
-    if (!visibility.isVisible({ capability: ["network"] })) return null;
+    if (!isPanelSurfaceVisible("networkProtection", visibility)) return null;
 
     return (
         // Two independent primary cards: DNS filtering and hosts-file

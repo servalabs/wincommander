@@ -30,6 +30,28 @@ const normDrive = (s: string): string => s.trim().replace(/\\+$/, "").toUpperCas
 export const isVeraCryptDevicePath = (p: string | null | undefined): boolean =>
   !!p && /^\\\\[.?]\\/.test(p.trim());
 
+const isBitLockerVolume = (value: unknown): value is BitLockerVolume => {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.mountPoint === "string" && typeof v.volumeType === "string" && typeof v.volumeStatus === "string"
+    && typeof v.encryptionMethod === "string" && Array.isArray(v.protectorTypes) && v.protectorTypes.every(t => typeof t === "string")
+    && typeof v.recoveryPasswordPresent === "boolean" && typeof v.backupUsed === "boolean";
+};
+
+/** Normalizes Get-BitLockerVolumes output: `{ volumes: [...] }`, a bare list, or the
+ *  pre-serialized JSON string older backends returned. Null means unreadable. */
+export function readBitLockerVolumes(raw: unknown): BitLockerVolume[] | null {
+  let value = raw;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  if (value && typeof value === "object" && !Array.isArray(value) && "volumes" in value) {
+    value = (value as { volumes: unknown }).volumes;
+  }
+  if (isBitLockerVolume(value)) value = [value];
+  return Array.isArray(value) && value.every(isBitLockerVolume) ? value : null;
+}
+
 /** A BitLocker recovery key that could survive protector removal (escrowed). */
 export function escrowRiskOf(v: BitLockerVolume): boolean {
   return v.recoveryPasswordPresent || v.backupUsed;

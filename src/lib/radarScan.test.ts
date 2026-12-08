@@ -49,9 +49,28 @@ describe("radar scan filtering", () => {
     expect(report.findings).toEqual([]);
   });
 
-  test("does not probe browser hardening unless privacy is enabled", () => {
-    expect(shouldProbeBrowserHardening(makeSettings({ privacy: false }))).toBe(false);
-    expect(shouldProbeBrowserHardening(makeSettings({ privacy: true }))).toBe(true);
+  test("never offers browser hardening in Needs Attention or Fix All", () => {
+    const report = buildRadarReport({
+      appSettings: makeSettings({ privacy: true, network: false, tweaks: false, cleanup: false }),
+      browserHardening: [
+        { Name: "Microsoft Edge", Hardened: false },
+        { Name: "Google Chrome", Hardened: false },
+      ],
+    });
+
+    expect(report.findings.filter((f) => f.id.startsWith("browser-hardening:"))).toEqual([]);
+  });
+
+  test("does not probe browser hardening unless privacy is enabled and the Expert section is shown", () => {
+    const expert = (modules: Record<string, boolean>) => {
+      const settings = makeSettings(modules);
+      settings.app.density = "expert";
+      return settings;
+    };
+    expect(shouldProbeBrowserHardening(expert({ privacy: false }))).toBe(false);
+    expect(shouldProbeBrowserHardening(expert({ privacy: true }))).toBe(true);
+    // Browser Hardening is an Expert-only card, so Guided users never get it as a finding.
+    expect(shouldProbeBrowserHardening(makeSettings({ privacy: true }))).toBe(false);
   });
 
   test("marks recommendation-only toggle findings as drift when ideal and current differ", () => {
@@ -172,6 +191,8 @@ describe("radar scan filtering", () => {
       { privacy: false, network: false, tweaks: true, cleanup: false },
       { tweaks: { server: { isServerSku: false, wdigestBlocked: false, smb1Disabled: false } } },
     );
+    // The Server rows are Expert-only, like the panel.
+    clientSettings.app.density = "expert";
     const clientReport = buildRadarReport({ appSettings: clientSettings, networkBlocklistStatus: { applied: [] } });
     expect(clientReport.findings.some((f) => f.id === "serverWdigest")).toBe(false);
     expect(clientReport.findings.some((f) => f.id === "serverSmb1")).toBe(false);
@@ -181,6 +202,7 @@ describe("radar scan filtering", () => {
       { privacy: false, network: false, tweaks: true, cleanup: false },
       { tweaks: { server: { isServerSku: true, wdigestBlocked: false, smb1Disabled: false } } },
     );
+    serverSettings.app.density = "expert";
     const serverReport = buildRadarReport({ appSettings: serverSettings, networkBlocklistStatus: { applied: [] } });
     expect(serverReport.findings.some((f) => f.id === "serverWdigest")).toBe(true);
     expect(serverReport.findings.some((f) => f.id === "serverSmb1")).toBe(true);

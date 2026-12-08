@@ -61,6 +61,7 @@ pub mod autonomous_test;
 mod bluetooth_control;
 mod calculator_handoff;
 mod camera_presence;
+mod dashboard_status;
 mod canary_tokens;
 #[cfg(windows)]
 mod capture_protection;

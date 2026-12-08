@@ -1,7 +1,6 @@
 import { readVaultLetterCleanup, type VaultLetterCleanup } from "@/lib/vaultLetterCleanup";
 import { invoke } from "@tauri-apps/api/core";
 import { useState, useCallback, useMemo } from "react";
-import { trackBackendWork } from "../lib/activityStore";
 import { createSearchMaintenanceClient } from "../lib/searchMaintenanceClient";
 import { createBackendRequestTracker } from "../lib/backendRequestTracker";
 import { requestDestructiveCapability } from "./destructiveAuthz";
@@ -20,6 +19,7 @@ import type { PersonalVaultSyncEnrollment, VaultSyncRecoveryAction } from "../li
 import type { VaultSyncAction, VaultSyncManagementResult } from "../types/generated/ipc";
 import type { VaultCloudBackupRequest, VaultCloudBackupResult } from "../types/generated/ipc";
 import { cleanupScanFailure } from "../panels/cleanup/cleanupScanFailure";
+import { readBitLockerVolumes } from "../lib/cryptoEraseTargets";
 
 // Types for backend responses
 export interface BackendResponse<T = unknown> {
@@ -539,6 +539,7 @@ export interface HardeningStatus {
   advertisingIdDisabled?: boolean;
   tailoredExperiencesDisabled?: boolean;
   officeLoggingDisabled?: boolean | null;
+  officeInstalled?: boolean | null;
   diagnosticEventTracingDisabled?: boolean;
   // Phase E — hide-recent MRU surfaces (HKCU reads)
   hideQuickAccessRecent?: boolean;
@@ -1466,24 +1467,22 @@ async function runBackendScriptTracked<T>(
 ): Promise<T> {
   const serializedParams = serializeBackendParams(params);
   const requestKey = getBackendRequestKey(command, serializedParams);
-  return runTrackedRequest(command, requestKey, () => trackBackendWork(
-    invoke<T>("run_backend_script", {
-      command,
-      params: serializedParams,
-    })
-  ));
+  return runTrackedRequest(command, requestKey, () => invoke<T>("run_backend_script", {
+    command,
+    params: serializedParams,
+  }));
 }
 
 // Hook for executing backend commands
 export function useBackend(retainCleanupScanErrors = false) {
-  const [loading, setLoading] = useState(false);
+  // No per-call "loading" state here: nothing read it, and setting it made
+  // every component that uses this hook render twice for each backend call.
   const [error, setError] = useState<string | null>(null);
 
   const execute = useCallback(async <T>(
     command: string,
     params: Record<string, string | boolean | number> = {}
   ): Promise<BackendResponse<T>> => {
-    setLoading(true);
     setError(null);
 
     try {
@@ -1512,8 +1511,6 @@ export function useBackend(retainCleanupScanErrors = false) {
       const errorMsg = await normalizeBackendError(err);
       setError(errorMsg);
       return { success: false, error: errorMsg };
-    } finally {
-      setLoading(false);
     }
   }, [retainCleanupScanErrors]);
 
@@ -2151,8 +2148,12 @@ export function useBackend(retainCleanupScanErrors = false) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     },
-    getBitLockerVolumes: () =>
-      execute<BitLockerVolume[]>("Get-BitLockerVolumes"),
+    getBitLockerVolumes: async (): Promise<BackendResponse<BitLockerVolume[]>> => {
+      const res = await execute<unknown>("Get-BitLockerVolumes");
+      if (!res.success) return { success: false, error: res.error };
+      const volumes = readBitLockerVolumes(res.data);
+      return volumes ? { success: true, data: volumes } : { success: false, error: "Windows did not return a BitLocker volume list." };
+    },
     eraseEncryptedContainer: async (input: EraseInput): Promise<BackendResponse<EraseReceipt>> => {
       try {
         const capabilityToken = await requestDestructiveCapability({
@@ -2781,11 +2782,7 @@ export function useBackend(retainCleanupScanErrors = false) {
     execute,
   }), [execute]);
 
-  return {
-    ...backend,
-    loading,
-    error,
-  };
+  return useMemo(() => ({ ...backend, error }), [backend, error]);
 }
 
 

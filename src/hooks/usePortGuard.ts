@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useDeviceStateRefresh from './useDeviceStateRefresh';
+import useVisiblePolling from './useVisiblePolling';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { PortEntry, PortGuardHit, PortGuardStatus } from '@/lib/portGuard';
@@ -35,13 +36,13 @@ export default function usePortGuard() {
   useEffect(() => {
     const requests = sequence;
     mounted.current = true; void refresh();
-    const timer = setInterval(() => { void refresh(); }, 3000);
     let disposed = false; let remove: (() => void) | undefined;
     void listen('network-honeypot-detected', () => { void refresh(); }).then(unlisten => {
       if (disposed) unlisten(); else remove = unlisten;
     }).catch(reason => { if (!disposed) setError(`Live notification updates unavailable: ${String(reason)}`); });
-    return () => { disposed = true; mounted.current = false; requests.current++; clearInterval(timer); remove?.(); };
+    return () => { disposed = true; mounted.current = false; requests.current++; remove?.(); };
   }, [refresh]);
+  useVisiblePolling(refresh, 3000, { immediate: false });
   const run = useCallback(async (command: string, args?: Record<string, unknown>) => {
     if (mutating.current) return false;
     mutating.current = true; sequence.current++; setBusy(true); setError(null);

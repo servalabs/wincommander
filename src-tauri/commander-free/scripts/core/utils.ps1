@@ -263,6 +263,72 @@ function Split-ListParam {
     return $stringValue -split '\s*,\s*' | Where-Object { $_ -ne '' }
 }
 
+# Runs an external installer/uninstaller under a hard deadline and returns its
+# exit code. Output is captured rather than inherited: a grandchild that
+# inherits this host's stdout keeps the backend's JSON pipe open after the
+# script returns, which turns a finished step into a whole-command timeout.
+# With -WaitingProbe, seconds in which the probe reports the child as waiting
+# for another process (e.g. an install lock) do not count against
+# -TimeoutSeconds; -MaxWallSeconds then caps the total including that wait.
+function Invoke-WcProcessWithTimeout {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [Parameter(Mandatory)][int]$TimeoutSeconds,
+        [scriptblock]$WaitingProbe = $null,
+        [int]$MaxWallSeconds = 0,
+        [int]$PollMilliseconds = 1000
+    )
+    $argLine = (@($Arguments) | ForEach-Object {
+        if ($_ -eq '') { '""' }
+        elseif ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' }
+        else { $_ }
+    }) -join ' '
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $process = [System.Diagnostics.Process]::Start($psi)
+    # Windows PowerShell only reports ExitCode reliably once the handle is cached.
+    $null = $process.Handle
+    $outTask = $process.StandardOutput.ReadToEndAsync()
+    $errTask = $process.StandardError.ReadToEndAsync()
+
+    $limit = [double][Math]::Max(1, $TimeoutSeconds)
+    $wallLimit = if ($MaxWallSeconds -gt 0) { [double]$MaxWallSeconds } else { [double]::MaxValue }
+    $poll = if ($WaitingProbe) { [Math]::Max(50, $PollMilliseconds) } else { [int]($limit * 1000) }
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $active = 0.0; $waiting = 0.0; $last = 0.0; $wasWaiting = $false
+    while (-not $process.WaitForExit($poll)) {
+        $now = $clock.Elapsed.TotalSeconds
+        $wasWaiting = [bool]($WaitingProbe -and (& $WaitingProbe $process.Id))
+        if ($wasWaiting) { $waiting += $now - $last } else { $active += $now - $last }
+        $last = $now
+        if ($active -ge $limit -or $now -ge $wallLimit) {
+            try { & taskkill.exe /F /T /PID $process.Id 2>&1 | Out-Null } catch {}
+            try { $process.Kill() } catch {}
+            return [pscustomobject]@{
+                ExitCode = $null; TimedOut = $true; Output = ''
+                ActiveSeconds = [int]$active; WaitingSeconds = [int]$waiting
+                # Stopped by the wall cap while still waiting: its own work never started.
+                StoppedWhileWaiting = ($active -lt $limit -and $wasWaiting)
+            }
+        }
+    }
+    # Bounded: a detached grandchild can hold the pipes open after the exit.
+    [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask, $errTask), 2000) | Out-Null
+    $output = (@($outTask, $errTask) | Where-Object { $_.IsCompleted } | ForEach-Object { $_.Result }) -join "`n"
+    return [pscustomobject]@{
+        ExitCode = $process.ExitCode; TimedOut = $false; Output = $output.Trim()
+        ActiveSeconds = [int]$active; WaitingSeconds = [int]$waiting; StoppedWhileWaiting = $false
+    }
+}
+
 # ── RAM-disk engine installer (shared by vault/ramdisks.ps1 and
 # dependencies/dependencies.ps1; both modules load independently, so the
 # shared code lives in core). ─────────────────────────────────────────────
@@ -754,6 +820,103 @@ function Set-AllUserExplorerDword {
         }
     }
     return $updated
+}
+
+# Writes one HKCU DWORD for the calling user, or for every profile plus the
+# Default profile when Fix All runs with the all-users scope (-AllUsers).
+function Set-UserExplorerDword {
+    param(
+        [Parameter(Mandatory = $true)][string]$SubKey,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [int]$Value,
+        [switch]$Remove,
+        [switch]$AllUsers
+    )
+    if ($AllUsers) {
+        return Set-AllUserExplorerDword -SubKey $SubKey -Name $Name -Value $Value -Remove:$Remove
+    }
+    $path = "HKCU:\$SubKey"
+    if ($Remove) {
+        Remove-RegistryValueGuarded -Path $path -Name $Name
+    } else {
+        # Not Set-RegistryValueSafe: a write Windows refuses must throw here.
+        Assert-WCNotDomainPolicy -Path $path -Name $Name
+        if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+        Set-ItemProperty -Path $path -Name $Name -Value $Value -Type DWord -Force -ErrorAction Stop
+    }
+    return 1
+}
+
+function Test-UserDwordEntries {
+    param([array]$Entries)
+    foreach ($entry in $Entries) {
+        $item = Get-ItemProperty -Path "HKCU:\$($entry.SubKey)" -Name $entry.Name -ErrorAction SilentlyContinue
+        if ($null -eq $item -or $item.($entry.Name) -ne $entry.Value) { return $false }
+    }
+    return $true
+}
+
+# The taskbar, search and consumer-features actions and both status probes
+# (Get-HardeningStatus, Get-WCSystemProbe) share these lists so a status can
+# only report what the action itself writes. Restore $null removes the value.
+function Get-TaskbarDebloatEntries {
+    $advanced = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+    @(
+        @{ SubKey = $advanced; Name = 'ShowTaskViewButton'; Value = 0; Restore = 1 }
+        @{ SubKey = $advanced; Name = 'TaskbarDa'; Value = 0; Restore = $null }   # Widgets button
+        @{ SubKey = $advanced; Name = 'TaskbarMn'; Value = 0; Restore = $null }   # Chat button
+        @{ SubKey = 'Software\Microsoft\Windows\CurrentVersion\Search'; Name = 'SearchboxTaskbarMode'; Value = 0; Restore = 2 }
+        @{ SubKey = 'Software\Policies\Microsoft\Windows\Explorer'; Name = 'HidePeopleBar'; Value = 1; Restore = $null }
+        @{ SubKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'; Name = 'HideSCAMeetNow'; Value = 1; Restore = $null }
+    )
+}
+
+# Machine policies written by earlier Taskbar Debloat versions. They removed
+# Widgets for every user and locked the Settings switches, so they are removed
+# when they still hold the value WinCommander wrote.
+function Get-LegacyTaskbarMachinePolicies {
+    @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds'; Name = 'EnableFeeds'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat'; Name = 'ChatIcon'; Value = 3 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'; Name = 'AllowNewsAndInterests'; Value = 0 }
+    )
+}
+
+function Test-TaskbarDebloated {
+    return (Test-UserDwordEntries -Entries (Get-TaskbarDebloatEntries))
+}
+
+# Windows 11 web results in Search need the per-user policy as well as
+# BingSearchEnabled; BingSearchEnabled alone only covers older builds.
+function Get-BingSearchEntries {
+    @(
+        @{ SubKey = 'Software\Microsoft\Windows\CurrentVersion\Search'; Name = 'BingSearchEnabled'; Value = 0; Restore = 1 }
+        @{ SubKey = 'Software\Policies\Microsoft\Windows\Explorer'; Name = 'DisableSearchBoxSuggestions'; Value = 1; Restore = $null }
+    )
+}
+
+function Test-BingSearchDisabled {
+    return (Test-UserDwordEntries -Entries (Get-BingSearchEntries))
+}
+
+# Per-user ContentDeliveryManager switches that stop Windows silently
+# installing promoted apps. They work on every edition, unlike the
+# DisableWindowsConsumerFeatures policy (Enterprise and Education only).
+function Get-ConsumerFeatureEntries {
+    $cdm = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+    @('SilentInstalledAppsEnabled', 'PreInstalledAppsEnabled', 'PreInstalledAppsEverEnabled', 'OemPreInstalledAppsEnabled') |
+        ForEach-Object { @{ SubKey = $cdm; Name = $_; Value = 0; Restore = 1 } }
+}
+
+function Test-ConsumerFeaturesPolicyEdition {
+    $edition = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'EditionID' -ErrorAction SilentlyContinue).EditionID
+    return [bool]("$edition" -match '^(Enterprise|Education|IoTEnterprise)')
+}
+
+function Test-ConsumerFeaturesDisabled {
+    if (Test-UserDwordEntries -Entries (Get-ConsumerFeatureEntries)) { return $true }
+    $policy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableWindowsConsumerFeatures' -ErrorAction SilentlyContinue
+    return [bool](($null -ne $policy) -and $policy.DisableWindowsConsumerFeatures -eq 1 -and (Test-ConsumerFeaturesPolicyEdition))
 }
 
 function Schedule-SSDOptimization {

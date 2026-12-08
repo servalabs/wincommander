@@ -15,7 +15,7 @@ import type { AppSettings, QuickMountSlot } from "../types/settings";
 import useVisibility from "../hooks/useVisibility";
 import useEntitlements from "../hooks/useEntitlements";
 import useBorrowedActive from "../hooks/useBorrowedActive";
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { lazy, memo, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openFilePicker } from "@tauri-apps/plugin-dialog";
@@ -122,7 +122,9 @@ function ActionBtn({ icon, className, intent, loading, disabled, onClick, ariaLa
     );
 }
 
-export default function RightSidebar() {
+export default memo(RightSidebar);
+
+function RightSidebar() {
     const {
         refreshVault,
         encryptionStatus,

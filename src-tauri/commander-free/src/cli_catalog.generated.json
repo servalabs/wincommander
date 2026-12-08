@@ -10833,7 +10833,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/panels/mesh/RemoteSupportSection.tsx"
+        "src/hooks/useRemoteSupport.ts"
       ]
     },
     {
@@ -11820,7 +11820,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/panels/mesh/RemoteSupportSection.tsx"
+        "src/hooks/useRemoteSupport.ts"
       ]
     },
     {
@@ -12036,7 +12036,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/panels/mesh/RemoteSupportSection.tsx"
+        "src/hooks/useRemoteSupport.ts"
       ]
     },
     {

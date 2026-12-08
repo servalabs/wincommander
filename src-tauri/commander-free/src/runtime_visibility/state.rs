@@ -225,7 +225,13 @@ pub fn matches_uninstall(entry: &UninstallEntry, key: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn runtime_visibility_state() -> Result<StateView, String> {
+pub async fn runtime_visibility_state() -> Result<StateView, String> {
+    tokio::task::spawn_blocking(runtime_visibility_state_blocking)
+        .await
+        .map_err(|_| "runtime visibility worker failed".to_string())?
+}
+
+fn runtime_visibility_state_blocking() -> Result<StateView, String> {
     let state = load()?;
     let state_path = state_file()?.to_string_lossy().to_string();
     Ok(StateView { state, state_path })

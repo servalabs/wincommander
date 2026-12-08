@@ -386,37 +386,64 @@ function Disable-ClassicContextMenu {
 
 # --- TASKBAR ---
 
+# -AllUsers is set only by the native side for the all-users Fix All scope;
+# otherwise only the calling user's taskbar changes.
 function Enable-EndTaskOnTaskbar {
+    param([switch]$AllUsers)
     if (-not (Test-ExplorerShellAvailable)) {
         return @{ status = 'unsupported'; profilesUpdated = 0; requiresSignOut = $false; warning = 'End Task on Taskbar requires Explorer Desktop Experience and is unavailable on Windows Server Core.' }
     }
-    $updated = Set-AllUserExplorerDword -SubKey 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings' -Name 'TaskbarEndTask' -Value 1
-    $restart = Restart-Explorer -AllUsers
+    $updated = Set-UserExplorerDword -SubKey 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings' -Name 'TaskbarEndTask' -Value 1 -AllUsers:$AllUsers
+    $restart = Restart-Explorer -AllUsers:$AllUsers
     @{ status = 'enabled'; profilesUpdated = $updated; shellRefresh = $restart; requiresSignOut = $true }
 }
 
 function Disable-EndTaskOnTaskbar {
+    param([switch]$AllUsers)
     if (-not (Test-ExplorerShellAvailable)) {
         return @{ status = 'unsupported'; profilesUpdated = 0; requiresSignOut = $false; warning = 'End Task on Taskbar requires Explorer Desktop Experience and is unavailable on Windows Server Core.' }
     }
-    $updated = Set-AllUserExplorerDword -SubKey 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings' -Name 'TaskbarEndTask' -Value 0 -Remove
-    $restart = Restart-Explorer -AllUsers
+    $updated = Set-UserExplorerDword -SubKey 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings' -Name 'TaskbarEndTask' -Value 0 -Remove -AllUsers:$AllUsers
+    $restart = Restart-Explorer -AllUsers:$AllUsers
     @{ status = 'disabled'; profilesUpdated = $updated; shellRefresh = $restart; requiresSignOut = $true }
 }
 
 # --- SEARCH ---
 
 function Disable-BingSearch {
-    $path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search"
-    if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-    Set-ItemProperty -Path $path -Name "BingSearchEnabled" -Value 0 -Type DWord -Force
+    $policyRefusal = $null
+    foreach ($entry in Get-BingSearchEntries) {
+        try { Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Value $entry.Value | Out-Null }
+        catch {
+            if ($_.Exception.Message -notlike 'Not changed:*') { throw }
+            $policyRefusal = $_.Exception.Message
+        }
+    }
+    # A domain GPO that already holds the wanted value still counts as done.
+    if (-not (Test-BingSearchDisabled)) {
+        $message = if ($policyRefusal) { $policyRefusal } else { 'Windows did not keep the Search web-results settings.' }
+        return @{ error = $true; status = 'partial'; message = $message }
+    }
     @{ status = 'disabled' }
 }
 
 function Enable-BingSearch {
-    $path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search"
-    if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-    Set-ItemProperty -Path $path -Name "BingSearchEnabled" -Value 1 -Type DWord -Force
+    # Remove Copilot & AI also sets DisableSearchBoxSuggestions; keep it while
+    # that removal is in effect so undoing this item cannot undo the other.
+    $copilotOff = @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot', 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot') |
+        Where-Object { (Get-ItemProperty -Path $_ -Name 'TurnOffWindowsCopilot' -ErrorAction SilentlyContinue).TurnOffWindowsCopilot -eq 1 }
+    foreach ($entry in Get-BingSearchEntries) {
+        if ($null -eq $entry.Restore) {
+            if ($entry.Name -eq 'DisableSearchBoxSuggestions' -and $copilotOff) { continue }
+            try { Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Remove | Out-Null }
+            catch {
+                if ($_.Exception.Message -notlike 'Not changed:*') { throw }
+                return @{ error = $true; status = 'partial'; message = $_.Exception.Message }
+            }
+        } else {
+            Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Value $entry.Restore | Out-Null
+        }
+    }
     @{ status = 'enabled' }
 }
 
@@ -650,65 +677,82 @@ function Disable-FullPathInTitleBar {
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
 
-# --- Taskbar Debloat (always-on: hide widgets, task view, search, chat, people bar, meet now) ---
+# --- Taskbar Debloat: hide the Widgets, Search, Chat, Task View, People and Meet Now buttons ---
+function Test-TeamsDeprovisioned {
+    $base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned'
+    return [bool]((Test-Path "$base\MSTeams_8wekyb3d8bbwe") -or (Test-Path "$base\MicrosoftTeams_8wekyb3d8bbwe"))
+}
+
+# Per-user values only: the Settings switches stay usable and Widgets itself is
+# not removed. -AllUsers is set only by the native side for the all-users Fix
+# All scope; otherwise only the calling user's taskbar changes.
+function Remove-LegacyTaskbarMachinePolicies {
+    if (-not (Test-IsAdmin)) { return }
+    foreach ($policy in Get-LegacyTaskbarMachinePolicies) {
+        # Remove Teams writes this same value to stop Teams reinstalling.
+        if ($policy.Name -eq 'ChatIcon' -and (Test-TeamsDeprovisioned)) { continue }
+        $item = Get-ItemProperty -Path $policy.Path -Name $policy.Name -ErrorAction SilentlyContinue
+        if ($null -ne $item -and $item.($policy.Name) -eq $policy.Value) {
+            # The same value set by a domain GPO is the organization's, not a
+            # leftover: leave it, without failing the taskbar change.
+            try { Remove-RegistryValueGuarded -Path $policy.Path -Name $policy.Name }
+            catch { if ($_.Exception.Message -notlike 'Not changed:*') { throw } }
+        }
+    }
+}
+
 function Set-TaskbarDebloated {
-    Assert-IsAdmin
+    param([switch]$AllUsers)
     if (-not (Test-ExplorerShellAvailable)) {
         return @{ status = 'unsupported'; profilesUpdated = 0; requiresSignOut = $false; warning = 'Taskbar Debloat requires Explorer Desktop Experience and is unavailable on Windows Server Core.' }
     }
     try {
-        # Taskbar choices are HKCU-only, so apply them to every known profile
-        # plus Default instead of leaving an RDS host half-configured.
         $profilesUpdated = 0
-        foreach ($entry in @(
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'ShowTaskViewButton', 0),
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarDa', 0),
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarMn', 0),
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarAl', 0),
-            @('Software\Microsoft\Windows\CurrentVersion\Search', 'SearchboxTaskbarMode', 0),
-            @('Software\Policies\Microsoft\Windows\Explorer', 'HidePeopleBar', 1),
-            @('Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'HideSCAMeetNow', 1)
-        )) {
-            $profilesUpdated = [Math]::Max($profilesUpdated, (Set-AllUserExplorerDword -SubKey $entry[0] -Name $entry[1] -Value $entry[2]))
+        $refused = @()
+        $policyRefusal = $null
+        foreach ($entry in Get-TaskbarDebloatEntries) {
+            try {
+                $profilesUpdated = [Math]::Max($profilesUpdated, (Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Value $entry.Value -AllUsers:$AllUsers))
+            } catch {
+                if ($_.Exception.Message -like 'Not changed:*') { $policyRefusal = $_.Exception.Message }
+                else { $refused += $entry.Name }
+            }
         }
-
-        # Policy-level blocks
-        $feedsPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds"
-        Set-RegistryValueSafe -Path $feedsPath -Name "EnableFeeds" -Value 0 -Type DWord
-
-        $chatPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat"
-        Set-RegistryValueSafe -Path $chatPath -Name "ChatIcon" -Value 3 -Type DWord
-
-        $dshPath = "HKLM:\SOFTWARE\Policies\Microsoft\Dsh"
-        Set-RegistryValueSafe -Path $dshPath -Name "AllowNewsAndInterests" -Value 0 -Type DWord
-
-        $shellRefresh = Restart-Explorer -AllUsers
+        Remove-LegacyTaskbarMachinePolicies
+        $shellRefresh = Restart-Explorer -AllUsers:$AllUsers
+        if ($policyRefusal -or $refused.Count -gt 0 -or -not (Test-TaskbarDebloated)) {
+            $names = if ($refused.Count -gt 0) { $refused -join ', ' } else { 'one or more taskbar values' }
+            $message = if ($policyRefusal -and $refused.Count -eq 0) { $policyRefusal } else { "Windows refused $names. Hide those buttons in Settings > Personalization > Taskbar." }
+            return @{ error = $true; status = 'partial'; profilesUpdated = $profilesUpdated; shellRefresh = $shellRefresh; requiresSignOut = $true; message = $message }
+        }
         @{ status = "debloated"; profilesUpdated = $profilesUpdated; shellRefresh = $shellRefresh; requiresSignOut = $true }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
 
 function Reset-TaskbarDebloated {
-    Assert-IsAdmin
+    param([switch]$AllUsers)
     if (-not (Test-ExplorerShellAvailable)) {
         return @{ status = 'unsupported'; profilesUpdated = 0; requiresSignOut = $false; warning = 'Taskbar Debloat requires Explorer Desktop Experience and is unavailable on Windows Server Core.' }
     }
     try {
         $profilesUpdated = 0
-        foreach ($entry in @(
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'ShowTaskViewButton', 1, $false),
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarDa', 0, $true),
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarMn', 0, $true),
-            @('Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarAl', 1, $false),
-            @('Software\Microsoft\Windows\CurrentVersion\Search', 'SearchboxTaskbarMode', 2, $false),
-            @('Software\Policies\Microsoft\Windows\Explorer', 'HidePeopleBar', 0, $true),
-            @('Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'HideSCAMeetNow', 0, $true)
-        )) {
-            $params = @{ SubKey = $entry[0]; Name = $entry[1]; Value = $entry[2] }
-            if ($entry[3]) { $params['Remove'] = $true }
-            $profilesUpdated = [Math]::Max($profilesUpdated, (Set-AllUserExplorerDword @params))
+        $policyRefusal = $null
+        foreach ($entry in Get-TaskbarDebloatEntries) {
+            $params = @{ SubKey = $entry.SubKey; Name = $entry.Name; AllUsers = [bool]$AllUsers }
+            if ($null -eq $entry.Restore) { $params['Remove'] = $true } else { $params['Value'] = $entry.Restore }
+            # A refusal must not skip the entries after it.
+            try { $profilesUpdated = [Math]::Max($profilesUpdated, (Set-UserExplorerDword @params)) }
+            catch {
+                if ($_.Exception.Message -notlike 'Not changed:*') { throw }
+                $policyRefusal = $_.Exception.Message
+            }
         }
-        $shellRefresh = Restart-Explorer -AllUsers
+        Remove-LegacyTaskbarMachinePolicies
+        $shellRefresh = Restart-Explorer -AllUsers:$AllUsers
+        if ($policyRefusal) {
+            return @{ error = $true; status = 'partial'; profilesUpdated = $profilesUpdated; shellRefresh = $shellRefresh; requiresSignOut = $true; message = $policyRefusal }
+        }
         @{ status = "reset"; profilesUpdated = $profilesUpdated; shellRefresh = $shellRefresh; requiresSignOut = $true }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }

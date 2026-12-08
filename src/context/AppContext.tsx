@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useQueryClient } from '@tanstack/react-query';
+import { keepUnchanged, patchWouldChange, unchangedOr } from '../lib/stableState';
 import { useAuthMode } from './AuthModeContext';
 import useVaultDriveLetters from '../hooks/useVaultDriveLetters';
 import { DECOY_APP_SETTINGS, DECOY_INVENTORY } from '../lib/decoyFakeData';
@@ -266,7 +267,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const [startupComplete, setStartupComplete] = useState(false);
     const vaultStatusRefreshRef = useRef(createVaultStatusRefresh<EncryptionStatus>(
-        setEncryptionStatus,
+        value => setEncryptionStatus(unchangedOr(value)),
         busy => setLoading(prev => prev.vault === busy ? prev : { ...prev, vault: busy }),
         error => setVaultStatusError(error === null ? null : vaultInventoryFailureMessage(error)),
         setVaultManualRefreshing,
@@ -431,6 +432,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                             advertisingIdDisabled: h?.advertisingIdDisabled ?? undefined,
                             tailoredExperiencesDisabled: h?.tailoredExperiencesDisabled ?? undefined,
                             officeLoggingDisabled: h?.officeLoggingDisabled ?? undefined,
+                            officeInstalled: h?.officeInstalled ?? undefined,
                             diagnosticEventTracingDisabled: h?.diagnosticEventTracingDisabled ?? undefined,
                             // Phase E — hide-recent MRU surfaces (HKCU reads from Get-HardeningStatus).
                             quickAccessRecentDisabled: h?.hideQuickAccessRecent ?? undefined,
@@ -608,17 +610,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!c) return;
 
         // ── Defender Status (score uses defenderStatus.realtimeEnabled) ──
-        setDefenderStatus({
+        setDefenderStatus(unchangedOr<DefenderStatus | null>({
             serviceRunning: !(c.tweaks?.security?.defenderDisabled ?? false),
             realtimeEnabled: !(c.tweaks?.security?.defenderDisabled ?? false),
-        });
+        }));
 
         // ── Update Status (score uses updateStatus.paused) ──
-        setUpdateStatus({
+        setUpdateStatus(unchangedOr<UpdateStatus | null>({
             serviceRunning: !(c.tweaks?.security?.windowsUpdateDisabled ?? false),
             paused: c.tweaks?.security?.windowsUpdateDisabled ?? false,
             pausedUntil: null,
-        });
+        }));
 
         // ── Device / System Info (static hardware fields from last probe) ──
         // KT: These are written by persistProbeToSettings after each startup probe.
@@ -629,7 +631,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const hasRealDeviceCache = !!d?.hostname;
         if (hasRealDeviceCache) deviceCacheWarm = true;
         if (hasRealDeviceCache) {
-            setSystemInfo(prev => ({
+            setSystemInfo(prev => keepUnchanged(prev, {
                 // Preserve live volatile fields already populated by refreshSystem / refreshLiveMetrics
                 // so re-seeding from cache (e.g. after background probe completes) doesn't zero them out.
                 cpuUsage: prev?.cpuUsage ?? 0,
@@ -652,7 +654,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // KT: Clear sovereignty-critical loading flags so score renders instantly.
         // loading.system cleared only when real device cache exists.
-        setLoading(prev => ({
+        setLoading(prev => keepUnchanged(prev, {
             ...prev,
             system: hasRealDeviceCache ? false : prev.system,
             hardening: false,
@@ -720,17 +722,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (isDecoyMode() || requestGeneration !== settingsMutationGenerationRef.current) return;
         setPersonalSettingsStatus(previous => readPersonalSettingsStatus(updated, previous));
         // PERF: the active-panel poller calls this every 10s just to READ
-        // settings — it mutates nothing. Re-seeding React state with a fresh
-        // object identity re-renders the whole app (every useAppState
-        // consumer), which can hitch an in-progress scroll. Skip the update
-        // entirely when the settings are unchanged (the common case): only
-        // re-render when a background probe actually wrote something new.
+        // settings — it mutates nothing. A fresh object identity re-renders
+        // every useAppState consumer, so unchanged settings keep the previous
+        // object and a changed read shares every subtree that did not change.
         const prev = appSettingsRef.current;
-        if (prev && JSON.stringify(prev) === JSON.stringify(updated)) return;
-        appSettingsRef.current = updated;
-        setAppSettings(updated);
-        queryClient.setQueryData(settingsKeys.detail(), updated);
-        seedFromCachedSettings(updated);
+        const next = keepUnchanged(prev, updated);
+        if (prev && next === prev) return;
+        appSettingsRef.current = next;
+        setAppSettings(next);
+        queryClient.setQueryData(settingsKeys.detail(), next);
+        seedFromCachedSettings(next);
     }, [queryClient, seedFromCachedSettings, isDecoyMode]);
 
     /** Lightweight re-read of settings.json from Rust (~1ms). Does NOT
@@ -804,8 +805,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 getDefenderStatus(),
                 getUpdateStatus()
             ]);
-            if (defender.success && defender.data) setDefenderStatus(defender.data);
-            if (updates.success && updates.data) setUpdateStatus(updates.data);
+            if (defender.success && defender.data) setDefenderStatus(unchangedOr<DefenderStatus | null>(defender.data));
+            if (updates.success && updates.data) setUpdateStatus(unchangedOr<UpdateStatus | null>(updates.data));
 
             // KT: Sync fresh defender/update data back to settings.json → current
             // so next startup seed has real values for score calculation.
@@ -817,7 +818,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 if (updates.success && updates.data) {
                     dashPatch.current.tweaks.security.windowsUpdateDisabled = updates.data.paused;
                 }
-                await settingsWriterRef.current!.patch(dashPatch);
+                // The poll repeats every few seconds; write only a reading that differs.
+                if (patchWouldChange(appSettingsRef.current, dashPatch)) await settingsWriterRef.current!.patch(dashPatch);
             } catch { /* best-effort */ }
         } finally {
             if (!silent) setLoading(prev => ({ ...prev, dashboard: false }));
@@ -837,8 +839,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 getBlocklistStatus(),
                 getDNSStatus()
             ]);
-            if (blocklists.success && blocklists.data) setNetworkBlocklistStatus(blocklists.data);
-            if (dns.success && dns.data) setNetworkDnsStatus(dns.data);
+            if (blocklists.success && blocklists.data) setNetworkBlocklistStatus(unchangedOr<BlocklistStatus | null>(blocklists.data));
+            if (dns.success && dns.data) setNetworkDnsStatus(unchangedOr<DNSStatus | null>(dns.data));
             lastNetworkFetch = Date.now();
 
             // KT: Sync fresh network data back to settings.json → current
@@ -855,7 +857,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                         enabledBlocklists: blocklists.data.applied ?? [],
                     };
                 }
-                await settingsWriterRef.current!.patch(netPatch);
+                if (patchWouldChange(appSettingsRef.current, netPatch)) await settingsWriterRef.current!.patch(netPatch);
             } catch { /* best-effort */ }
         } finally {
             if (!silent) setLoading(prev => ({ ...prev, network: false }));
@@ -919,7 +921,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
             const res = await getMeshVPNStatus();
             if (res.success && res.data) {
-                setMeshStatus(res.data);
+                setMeshStatus(unchangedOr<MeshVPNStatus | null>(res.data));
                 setMeshInstalled(!!res.data.installed);
             }
         } finally {
@@ -955,7 +957,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!silent) setLoading(prev => ({ ...prev, dashboard: true }));
         try {
             const res = await getProductivityStatus();
-            if (res.success && res.data) setProductivityStatus(res.data as any);
+            if (res.success && res.data) {
+                const fresh = res.data;
+                setProductivityStatus(previous => keepUnchanged(previous, fresh as NonNullable<typeof previous>));
+            }
         } finally {
             if (!silent) setLoading(prev => ({ ...prev, dashboard: false }));
         }
@@ -1136,7 +1141,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 assertWritable();
                 const operation = prepare(appSettingsRef.current);
                 settingsMutationGenerationRef.current += 1;
-                const updated = await invoke<AppSettings>(operation.command, operation.args);
+                // Unchanged subtrees keep their identity, so a write re-renders
+                // only what reads the values it changed.
+                const updated = keepUnchanged(appSettingsRef.current, await invoke<AppSettings>(operation.command, operation.args));
                 appSettingsRef.current = updated;
                 setAppSettings(updated);
                 queryClient.setQueryData(settingsKeys.detail(), updated);

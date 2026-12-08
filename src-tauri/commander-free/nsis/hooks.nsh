@@ -47,6 +47,8 @@ ${Using:StrFunc} UnStrStr
 !define WC_MIGRATE_SYSTEM_MAINTENANCE_TASKS "${__FILEDIR__}\migrate-system-maintenance-tasks.ps1"
 !define WC_GRANT_VAULT_POLICY_GROUP "${__FILEDIR__}\grant-vault-policy-group.ps1"
 !define WC_VERIFY_AUTHENTICODE "${__FILEDIR__}\verify-authenticode.ps1"
+!define WC_REPAIR_DEFENDER_CLOUD_POLICY "${__FILEDIR__}\repair-defender-cloud-policy.ps1"
+!define WC_DOMAIN_POLICY_GUARD "${__FILEDIR__}\..\..\wincmd-shared\scripts\domain-policy-guard.ps1"
 !define WC_WIPE_TASK_MODULE "${__FILEDIR__}\..\..\wincmd-shared\scripts\auto-erase.ps1"
 !ifdef WC_EXPERIMENTAL_USER_STAGE_ONLY
 !define WC_STAGE_ORIGINAL_USER_SETTINGS "${__FILEDIR__}\stage-original-user-settings.ps1"
@@ -794,6 +796,17 @@ FunctionEnd
     DetailPrint "WinCommander task migration deferred; setup will continue."
   ${EndIf}
 
+  ; Remove the Defender cloud-protection policy older Block Telemetry versions
+  ; wrote, so Windows Security is user-controllable again. Native host: the
+  ; policy lives in the 64-bit registry view.
+  File /oname=$PLUGINSDIR\wincommander-repair-defender-cloud-policy.ps1 "${WC_REPAIR_DEFENDER_CLOUD_POLICY}"
+  File /oname=$PLUGINSDIR\wincommander-domain-policy-guard.ps1 "${WC_DOMAIN_POLICY_GUARD}"
+  !insertmacro WC_SELECT_NATIVE_POWERSHELL $R8
+  nsExec::ExecToStack '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\wincommander-repair-defender-cloud-policy.ps1"'
+  Pop $0
+  Pop $1
+  !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "defender-cloud-policy-repair" "$0" "$1"
+
   ; Move every existing local profile away from the obsolete per-user binary.
   ; This is an elevated, machine-wide migration: it changes only shortcuts and
   ; old executable payloads, and never removes profile-owned settings/caches.
@@ -912,7 +925,7 @@ FunctionEnd
   Delete /REBOOTOK "${WC_SERVICE_EXE}"
 
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WinCommander Hide Recovery"
-  StrCmp $0 '$"$INSTDIR\wincommander-free.exe$" --hide-recovery-listener' 0 +2
+  StrCmp $0 '$\"$INSTDIR\wincommander-free.exe$\" --hide-recovery-listener' 0 +2
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WinCommander Hide Recovery"
 
   ; An explicit product uninstall removes machine-owned WinCommander components,

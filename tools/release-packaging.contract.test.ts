@@ -217,6 +217,19 @@ describe("Free machine-wide release packaging", () => {
     expect(sharedSettingsRepairTest).not.toContain(".Sddl");
   });
 
+  test("updates remove the Defender cloud policy older Block Telemetry versions wrote", () => {
+    const hooks = readFileSync("src-tauri/commander-free/nsis/hooks.nsh", "utf8");
+    const repairCall = hooks.indexOf("wincommander-repair-defender-cloud-policy.ps1\"'");
+    expect(hooks).toContain("WC_REPAIR_DEFENDER_CLOUD_POLICY");
+    expect(repairCall).toBeGreaterThan(hooks.indexOf("!macro NSIS_HOOK_POSTINSTALL"));
+    expect(repairCall).toBeLessThan(hooks.indexOf("!macro NSIS_HOOK_PREUNINSTALL"));
+    // A 32-bit host would read the redirected registry view.
+    expect(hooks.lastIndexOf("WC_SELECT_NATIVE_POWERSHELL $R8", repairCall)).toBeGreaterThan(
+      hooks.lastIndexOf("migrate-system-maintenance-tasks.ps1\"'", repairCall),
+    );
+    expect(hooks).toContain('"defender-cloud-policy-repair"');
+  });
+
   test("preserves a licence across updates and releases its seat on explicit uninstall", () => {
     expect(releaseWorkflow).toContain("Verify Free setup installs and removes the machine-wide installation");
     expect(releaseWorkflow).toContain('Join-Path $env:ProgramFiles "WinCommander\\wincommander-free.exe"');

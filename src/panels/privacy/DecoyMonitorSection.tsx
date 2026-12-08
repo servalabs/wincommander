@@ -20,6 +20,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
 import useDeviceStateRefresh from "@/hooks/useDeviceStateRefresh";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { showSuccess, showError } from "../../utils/toast";
 import { DecoyMonitorIntro } from "./MonitorIntros";
 import SectionCard from "../../components/shared/SectionCard";
@@ -137,11 +138,7 @@ export default function DecoyMonitorSection({
   // A file can be removed outside WinCommander. Poll the authoritative
   // registry while this detail view is open so a missing file does not remain
   // as a stale card row until the user leaves and returns to Privacy Settings.
-  useEffect(() => {
-    if (!hasPaid || !enabled) return;
-    const id = setInterval(refreshDecoys, expanded ? 5_000 : 30_000);
-    return () => clearInterval(id);
-  }, [enabled, expanded, hasPaid, refreshDecoys]);
+  useVisiblePolling(refreshDecoys, expanded ? 5_000 : 30_000, { enabled: hasPaid && enabled, immediate: false });
 
   // Recent log: poll-while-expanded so the "Recent (3)" mini-list
   // stays current. When collapsed only refresh on settings changes
@@ -156,9 +153,9 @@ export default function DecoyMonitorSection({
       return;
     }
     refreshRecent();
-    const id = setInterval(refreshRecent, expanded ? 5_000 : 30_000);
-    return () => clearInterval(id);
   }, [enabled, expanded, hasPaid, refreshRecent]);
+
+  useVisiblePolling(refreshRecent, expanded ? 5_000 : 30_000, { enabled: hasPaid && enabled, immediate: false });
 
   if (searchQuery.trim()) return null;
 

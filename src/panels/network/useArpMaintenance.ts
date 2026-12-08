@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import useVisiblePolling from "../../hooks/useVisiblePolling";
 import { useBackend, type ArpClearResult, type ArpScan } from "../../hooks/useBackend";
 import { ARP_SCAN_TTL_MS, classifyArpError, type ErrorAdvice } from "../../lib/arpDiagnostics";
 import { useNetworkSessionState } from "./networkSessionState";
@@ -23,11 +24,7 @@ export function useArpMaintenance() {
   const [error, setError] = useState<ErrorAdvice>();
   const [now, setNow] = useState(() => Date.now());
 
-  useEffect(() => {
-    if (!scannedAt) return;
-    const id = setInterval(() => setNow(Date.now()), AGE_TICK_MS);
-    return () => clearInterval(id);
-  }, [scannedAt]);
+  useVisiblePolling(() => setNow(Date.now()), AGE_TICK_MS, { enabled: !!scannedAt, immediate: false });
 
   const inspect = useCallback(async () => {
     setInspecting(true);

@@ -174,6 +174,9 @@ pub(crate) fn internet_kill_switch_set_internal(enable: bool) -> Result<bool, St
 /// Report whether the kill switch is currently engaged. The outbound rule is
 /// the authoritative marker (both are added/removed together).
 #[tauri::command]
-pub fn internet_kill_switch_get() -> bool {
-    rule_exists(&rule_out())
+pub async fn internet_kill_switch_get() -> bool {
+    // netsh runs for tens of milliseconds; keep it off the window thread.
+    tokio::task::spawn_blocking(|| rule_exists(&rule_out()))
+        .await
+        .unwrap_or(false)
 }

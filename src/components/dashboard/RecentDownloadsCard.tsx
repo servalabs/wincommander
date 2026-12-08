@@ -8,7 +8,7 @@
 // Downloads folder. The list is read-only — no file contents cross IPC,
 // only name / size / mtime metadata.
 
-import { useEffect, useState, useCallback } from "react";
+import { memo, useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Download, ChevronUp, ChevronDown } from "lucide-react";
@@ -56,7 +56,7 @@ function parentDir(path: string): string {
   return idx > 0 ? path.slice(0, idx) : path;
 }
 
-export default function RecentDownloadsCard() {
+function RecentDownloadsCard() {
   // Seed from the module-level cache so a revisit renders immediately.
   const [downloads, setDownloads] = useState<DownloadEntry[]>(cachedDownloads);
   const [expanded, setExpanded] = useState(true);
@@ -132,3 +132,5 @@ export default function RecentDownloadsCard() {
     </div>
   );
 }
+
+export default memo(RecentDownloadsCard);

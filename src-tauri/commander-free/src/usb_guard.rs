@@ -18,6 +18,8 @@ use tauri::{AppHandle, Emitter};
 mod activity;
 #[path = "usb_observation.rs"]
 mod observation;
+#[path = "usb_poll_decision.rs"]
+mod poll_decision;
 
 const TIMELINE_CAP: usize = 200;
 static BASIC_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -27,6 +29,7 @@ static BASIC_TASK: OnceLock<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>
 static BASIC_LOADED: OnceLock<Mutex<bool>> = OnceLock::new();
 static BASIC_CURRENT_KEYS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 static BASIC_HEALTH: OnceLock<Mutex<BasicMonitorHealth>> = OnceLock::new();
+static BASIC_POLL_MEMORY: Mutex<VolumePollMemory> = Mutex::new(VolumePollMemory::new());
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +65,7 @@ impl Default for BasicTimeline {
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BasicIdentity {
     key: String,
@@ -101,6 +104,35 @@ struct BasicSession {
     volume_letter: Option<String>,
     #[serde(default)]
     attached_at_estimated: bool,
+}
+
+/// What the previous poll saw, so the expensive volume query can be skipped when nothing changed.
+struct VolumePollMemory {
+    identities: BTreeMap<String, BasicIdentity>,
+    drive_mask: u32,
+    volume_query_failed: bool,
+}
+
+impl VolumePollMemory {
+    const fn new() -> Self {
+        Self {
+            identities: BTreeMap::new(),
+            drive_mask: 0,
+            volume_query_failed: false,
+        }
+    }
+}
+
+fn logical_drive_mask() -> u32 {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLogicalDrives takes no arguments and only reads system state.
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
 }
 
 #[derive(Clone, Default, serde::Serialize)]
@@ -589,28 +621,53 @@ async fn basic_poll(app: &AppHandle, first_poll: bool) -> Result<(), String> {
             return Err(safe);
         }
     };
-    let volumes = observation::volumes().await;
+    let current: BTreeMap<String, BasicIdentity> = devices
+        .into_iter()
+        .map(|device| (device.key.clone(), device))
+        .collect();
+    // Sampled before the query so a drive letter that appears mid-query is seen next tick.
+    let drive_mask = logical_drive_mask();
+    let query_volumes = {
+        let memory = BASIC_POLL_MEMORY.lock().unwrap();
+        poll_decision::should_query_volumes(
+            &memory.identities,
+            &current,
+            memory.drive_mask,
+            drive_mask,
+            memory.volume_query_failed,
+            first_poll,
+        )
+    };
+    let volumes = if query_volumes {
+        Some(observation::volumes().await)
+    } else {
+        None
+    };
     let now = epoch();
     let started_at = basic_health()
         .lock()
         .unwrap()
         .monitor_started_at
         .unwrap_or(now);
-    let current: BTreeMap<String, BasicIdentity> = devices
-        .into_iter()
-        .map(|device| (device.key.clone(), device))
-        .collect();
 
     let (attached, detached) = {
         let mut state = basic_state().lock().unwrap();
         let changes = apply_basic_snapshot(&mut state, &current, now, started_at, first_poll);
-        if let Ok(volumes) = &volumes {
+        if let Some(Ok(volumes)) = &volumes {
             activity::observe_mounts(&mut state, &current, volumes, now, started_at);
         }
         changes
     };
 
     *basic_current_keys().lock().unwrap() = current.keys().cloned().collect();
+    {
+        let mut memory = BASIC_POLL_MEMORY.lock().unwrap();
+        memory.identities = current;
+        if let Some(result) = &volumes {
+            memory.drive_mask = drive_mask;
+            memory.volume_query_failed = result.is_err();
+        }
+    }
     let snapshot = basic_state().lock().unwrap().clone();
     let merged = persist_basic_timeline(&snapshot, true).inspect_err(|_| {
         set_monitor_error(monitor_failure(
@@ -621,7 +678,7 @@ async fn basic_poll(app: &AppHandle, first_poll: bool) -> Result<(), String> {
     })?;
     *basic_state().lock().unwrap() = merged;
     clear_monitor_error(now);
-    if volumes.is_err() {
+    if matches!(volumes, Some(Err(_))) {
         set_monitor_error(monitor_failure(
             "volume_query_failed",
             "USB presence was observed, but Windows could not resolve mounts.",
@@ -671,6 +728,7 @@ pub async fn start_usb_monitor(app: AppHandle) -> Result<Value, String> {
     }
     basic_current_keys().lock().unwrap().clear();
     basic_state().lock().unwrap().observed_mounts.clear();
+    *BASIC_POLL_MEMORY.lock().unwrap() = VolumePollMemory::new();
 
     if let Err(error) = basic_poll(&app, true).await {
         BASIC_RUNNING.store(false, Ordering::SeqCst);
@@ -682,6 +740,7 @@ pub async fn start_usb_monitor(app: AppHandle) -> Result<Value, String> {
     let task_app = app.clone();
     let task = tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(3));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ticker.tick().await;
         while BASIC_RUNNING.load(Ordering::SeqCst) {
             if let Err(error) = basic_poll(&task_app, false).await {

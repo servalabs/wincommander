@@ -1,8 +1,10 @@
 import { getRadarDriftToggles, getRadarRecommendationToggles, getRadarToggles } from "../registry";
 import { getToggleDrift, isToggleCheckedValue } from "./toggleDrift";
+import { getToggleAudience, isToggleOfferedTo, type ToggleAudience } from "./toggleAudience";
+import { isPanelSurfaceVisible } from "./panelSurfaces";
 import { getPersona, type AppSettings } from "../types/settings";
-import { getByPath, resolveToggleText, type ToggleDef } from "../types/toggles";
-import { isModuleEnabled, type ModuleId } from "../types/modules";
+import { getByPath, resolveToggleText, type Tier, type ToggleDef } from "../types/toggles";
+import { isModuleEnabled } from "../types/modules";
 import { getMissingForensicTraceScheduleCategories, type AutoEraseScheduleSnapshot } from "../panels/cleanup/forensicSchedulePolicy";
 import type { ScanFinding, ScanReport } from "@/lib/scanFindings";
 
@@ -34,6 +36,8 @@ interface BuildRadarReportInput {
   browserHardening?: RadarBrowser[] | null;
   autoEraseSchedules?: AutoEraseScheduleSnapshot[];
   serviceProfile?: ServiceProfileStatus | null;
+  /** Licence check; omitted means only free toggles are offered. */
+  canUse?: (tier: Tier) => boolean;
 }
 
 const MAINTENANCE_STALE_DAYS = 15;
@@ -46,25 +50,10 @@ function isRadarToggleActive(value: unknown, checkedWhen?: string): boolean {
   return value === true;
 }
 
-function getRadarModuleForToggle(toggle: Pick<ToggleDef, "domain">): ModuleId | null {
-  if (toggle.domain === "privacy") return "privacy";
-  if (toggle.domain === "network") return "network";
-  if (toggle.domain === "security" || toggle.domain === "tweaks") return "tweaks";
-  return null;
-}
-
-function shouldIncludeRadarToggle(
-  toggle: ToggleDef,
-  appSettings: AppSettings,
-): boolean {
-  const moduleId = getRadarModuleForToggle(toggle);
-  if (moduleId && !isModuleEnabled(appSettings.app.modules, moduleId)) return false;
-  if (toggle.radarRequiresServerSku && !appSettings.current?.tweaks?.server?.isServerSku) {
-    return false;
-  }
-  if (toggle.radarRequiresAntiCleanup) {
-    return getPersona(appSettings) === "secure";
-  }
+function shouldIncludeRadarToggle(toggle: ToggleDef, audience: ToggleAudience): boolean {
+  if (!isToggleOfferedTo(audience, toggle)) return false;
+  if (toggle.radarRequiresServerSku && !audience.isServerSku) return false;
+  if (toggle.radarRequiresAntiCleanup) return audience.persona === "secure";
   return true;
 }
 
@@ -78,18 +67,20 @@ function isMaintenanceRunFresh(appSettings: AppSettings, key: string): boolean {
 }
 
 export function shouldProbeBrowserHardening(appSettings: AppSettings | null | undefined): boolean {
-  return isModuleEnabled(appSettings?.app?.modules, "privacy");
+  return isModuleEnabled(appSettings?.app?.modules, "privacy") &&
+    isPanelSurfaceVisible("browserHardening", getToggleAudience(appSettings));
 }
 
 export function buildRadarReport({
   appSettings,
   systemInfo,
   networkBlocklistStatus,
-  browserHardening,
   autoEraseSchedules,
   serviceProfile,
+  canUse,
 }: BuildRadarReportInput): ScanReport {
   const findings: ScanFinding[] = [];
+  const audience = getToggleAudience(appSettings, { canUse });
   const emittedIds = new Set<string>();
 
   const radarToggles = [
@@ -98,7 +89,7 @@ export function buildRadarReport({
   ];
 
   for (const toggle of radarToggles) {
-    if (!shouldIncludeRadarToggle(toggle, appSettings)) {
+    if (!shouldIncludeRadarToggle(toggle, audience)) {
       continue;
     }
 
@@ -135,7 +126,7 @@ export function buildRadarReport({
   }
 
   for (const toggle of getRadarDriftToggles()) {
-    if (!shouldIncludeRadarToggle(toggle, appSettings)) {
+    if (!shouldIncludeRadarToggle(toggle, audience)) {
       continue;
     }
 
@@ -171,6 +162,7 @@ export function buildRadarReport({
   const isTelemetryBlocklistApplied = networkBlocklistStatus?.applied?.includes("telemetry-blocklist");
   if (
     isModuleEnabled(appSettings.app.modules, "network") &&
+    isPanelSurfaceVisible("networkProtection", audience) &&
     networkBlocklistStatus &&
     !isTelemetryBlocklistApplied
   ) {
@@ -183,20 +175,9 @@ export function buildRadarReport({
     });
   }
 
-  if (shouldProbeBrowserHardening(appSettings)) {
-    const supportedBrowsers = (browserHardening ?? []).filter((browser) => !browser.Name.toLowerCase().includes("opera"));
-    for (const browser of supportedBrowsers) {
-      if (browser.Hardened) continue;
-      findings.push({
-        id: `browser-hardening:${browser.Name}`,
-        category: "privacy",
-        label: `${browser.Name} Hardening`,
-        impact: `${browser.Name} still exposes telemetry, sync, cache, and tracking surfaces`,
-        severity: "warning",
-        safeDefault: true,
-      });
-    }
-  }
+  // Browser hardening is opt-in from its Privacy card only: it writes managed
+  // browser policies (sync off, third-party cookies blocked, "managed by your
+  // organization") and force-installs extensions, which no radar label covers.
 
   // Clipboard Secret Guard (PasteMonitorSection) is a bespoke monitor card,
   // not a ToggleDef, so it has no registry entry to drive it through the
@@ -204,6 +185,7 @@ export function buildRadarReport({
   // credential-paste monitoring on; flag it here when it isn't.
   if (
     isModuleEnabled(appSettings.app.modules, "privacy") &&
+    isPanelSurfaceVisible("privacyMonitor", audience) &&
     getPersona(appSettings) === "secure" &&
     !(appSettings.ideal?.privacy?.clipboard?.pasteMonitorEnabled ?? false)
   ) {

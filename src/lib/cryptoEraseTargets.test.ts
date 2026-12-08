@@ -7,6 +7,7 @@ import {
   eraseMethodLabel,
   escrowRiskOf,
   expectedAckToken,
+  readBitLockerVolumes,
   requiresNuclear,
   targetSubject,
   type EncryptedTarget,
@@ -174,5 +175,26 @@ describe("escrowRiskOf", () => {
   });
   it("is false for a TPM-only volume", () => {
     expect(escrowRiskOf(bl({}))).toBe(false);
+  });
+});
+
+describe("readBitLockerVolumes", () => {
+  it("reads the wrapped list the backend returns, including one or zero volumes", () => {
+    expect(readBitLockerVolumes({ volumes: [bl({}), bl({ mountPoint: "E:" })] })).toHaveLength(2);
+    expect(readBitLockerVolumes({ volumes: [bl({})] })).toEqual([bl({})]);
+    expect(readBitLockerVolumes({ volumes: [] })).toEqual([]);
+  });
+
+  it("accepts the pre-serialized JSON string older backends returned instead of failing the picker", () => {
+    expect(readBitLockerVolumes(JSON.stringify([bl({})]))).toEqual([bl({})]);
+    expect(readBitLockerVolumes(JSON.stringify(bl({})))).toEqual([bl({})]);
+    expect(readBitLockerVolumes("[]")).toEqual([]);
+    expect(readBitLockerVolumes([bl({})])).toEqual([bl({})]);
+  });
+
+  it("rejects malformed output instead of presenting it as an empty volume list", () => {
+    for (const raw of ["not json", "{}", {}, null, 7, { volumes: "C:" }, [{ mountPoint: "C:" }], { volumes: [{ ...bl({}), backupUsed: "yes" }] }]) {
+      expect(readBitLockerVolumes(raw)).toBeNull();
+    }
   });
 });
