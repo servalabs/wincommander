@@ -1176,16 +1176,17 @@ function Set-ShredPolicy {
 }
 
 function ConvertTo-WCRegistryProviderPath {
-    # Accepts HKCU:\, HKLM:\, HKCR:\, HKU:\, HKCC:\, Registry::HKEY_*\ and
-    # Microsoft.PowerShell.Core\Registry::HKEY_*\ (what .PSPath returns) and
-    # returns the Registry:: form, which needs no PSDrive.
+    # Accepts HKCU:\, HKLM:\, HKCR:\, HKU:\, HKCC:\ (also with no backslash after
+    # the colon), Registry::HKEY_*\, Registry::HKLM\ and
+    # Microsoft.PowerShell.Core\Registry::HKEY_*\ (what .PSPath returns). Returns
+    # the canonical Registry::HKEY_*\subkey form, which needs no PSDrive. A path
+    # that does not start with a registry root is returned unchanged.
     param([Parameter(Mandatory = $true)][string]$Path)
     $roots = @{ HKCU = 'HKEY_CURRENT_USER'; HKLM = 'HKEY_LOCAL_MACHINE'; HKCR = 'HKEY_CLASSES_ROOT'; HKU = 'HKEY_USERS'; HKCC = 'HKEY_CURRENT_CONFIG' }
-    $p = $Path -replace '^Microsoft\.PowerShell\.Core\\', ''
-    if ($p -match '^Registry::') { return $p }
-    if ($p -match '^(HKCU|HKLM|HKCR|HKU|HKCC):\\?(.*)$') { return 'Registry::' + $roots[$Matches[1]] + '\' + $Matches[2] }
-    if ($p -match '^HKEY_') { return 'Registry::' + $p }
-    return $p
+    $p = ($Path -replace '^Microsoft\.PowerShell\.Core\\', '') -replace '^Registry::', ''
+    if ($p -match '^(HKCU|HKLM|HKCR|HKU|HKCC)(?::\\?|\\|$)(.*)$') { return 'Registry::' + $roots[$Matches[1]] + '\' + $Matches[2] }
+    if ($p -match '^(HKEY_[A-Za-z_]+)(?:\\(.*))?$') { return 'Registry::' + $Matches[1].ToUpperInvariant() + '\' + $Matches[2] }
+    return $Path
 }
 
 function New-WCShredFailure {
@@ -1196,6 +1197,17 @@ function New-WCShredFailure {
     $exception.Data['WCShredFailed'] = $true
     return $exception
 }
+
+function Assert-WCRegistryKeyNotHiveRoot {
+    # Defence in depth behind the path checks: a hive root's name has no backslash.
+    param([Parameter(Mandatory = $true)]$Key)
+    if ($Key.Name -notlike '*\*') {
+        $name = $Key.Name
+        $Key.Close()
+        throw "Refusing to erase a registry hive root: $name"
+    }
+}
+
 function Get-WCRegistryKeyIfPresent {
     # Opens a key read-only. $null means the key is absent; any other failure
     # (access denied, bad path) throws so a protected key is not mistaken for a
@@ -1290,7 +1302,17 @@ function Invoke-7Erase {
             # A registry ProviderPath ("HKEY_CURRENT_USER\...") carries no provider
             # prefix, so no registry cmdlet can resolve it again. Keep a form they can.
             $Path = ConvertTo-WCRegistryProviderPath -Path $Path
-            if ($Path -match '^Registry::HKEY_[A-Z_]+\\?$') { throw "Refusing to erase a registry hive root: $Path" }
+            if ($Path -notmatch '^Registry::HKEY_[A-Z_]+\\') { throw "Not a registry path: $Path" }
+            $subPath = ($Path -replace '^Registry::HKEY_[A-Z_]+\\', '').TrimEnd('\')
+            if ($subPath -eq '') { throw "Refusing to erase a registry hive root: $Path" }
+            if (@($subPath -split '\\' | Where-Object { $_ -in @('', '.', '..') }).Count -gt 0) {
+                throw "Refusing a registry path with empty or relative segments: $Path"
+            }
+            $Path = $Path.TrimEnd('\')
+            # The guard at the top saw the caller's spelling; HKU:\<sid>\..., HKCU:Software\...
+            # and Registry::HKLM\... only become recognisable once normalised.
+            if ($Type -eq 'RegistryProperty' -and $Name) { Assert-WCNotDomainPolicy -Path $Path -Name $Name }
+            elseif ($Type -eq 'Registry') { Assert-WCNotDomainPolicy -Path $Path -Subtree }
         }
         else {
             # Convert to provider path — use -LiteralPath so brackets/wildcards in
@@ -1404,6 +1426,7 @@ function Invoke-7Erase {
         elseif ($Type -eq "Registry") {
             $item = Get-WCRegistryKeyIfPresent -Path $Path
             if ($null -eq $item) { return }
+            Assert-WCRegistryKeyNotHiveRoot -Key $item
             try { $valueNames = @($item.GetValueNames()) } finally { $item.Close() }
 
             # One stubborn value or subkey must not stop its siblings being erased;
@@ -1436,6 +1459,7 @@ function Invoke-7Erase {
             # and the overwrite keeps the value's type.
             $regKey = Get-WCRegistryKeyIfPresent -Path $Path
             if ($null -eq $regKey) { return }
+            Assert-WCRegistryKeyNotHiveRoot -Key $regKey
             try {
                 if (@($regKey.GetValueNames()) -notcontains $Name) { return }
                 $valueKind = [string]$regKey.GetValueKind($Name)

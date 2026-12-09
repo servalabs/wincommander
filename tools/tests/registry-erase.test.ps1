@@ -6,20 +6,31 @@ $ErrorActionPreference = 'Stop'
 . $UtilsPath
 
 # Wrappers so a test can make the real delete cmdlets do nothing, and count overwrites.
+# In sandbox mode ANY write attempt ends the run at once, so a guard that regresses
+# can never reach real data.
 $script:blockDelete = $false
+$script:sandbox = $false
+function Stop-IfSandboxed([string]$What) {
+    if (-not $script:sandbox) { return }
+    Write-Output "FAIL: a guard let $What through while sandboxed"
+    exit 1
+}
 $script:overwrites = 0
 function Remove-Item {
     [CmdletBinding()] param([string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+    Stop-IfSandboxed 'Remove-Item'
     if ($script:blockDelete) { return }
     Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
 }
 function Remove-ItemProperty {
     [CmdletBinding()] param([string]$LiteralPath, [string]$Name, [switch]$Force)
+    Stop-IfSandboxed 'Remove-ItemProperty'
     if ($script:blockDelete) { return }
     Microsoft.PowerShell.Management\Remove-ItemProperty @PSBoundParameters
 }
 function Set-ItemProperty {
     [CmdletBinding()] param([string]$LiteralPath, [string]$Name, $Value, [string]$Type)
+    Stop-IfSandboxed 'Set-ItemProperty'
     $script:overwrites++
     Microsoft.PowerShell.Management\Set-ItemProperty @PSBoundParameters
 }
@@ -142,12 +153,32 @@ try {
     Invoke-7Erase -Path $root -Type Registry
     Assert-That (-not (Test-Path -LiteralPath $root)) 'a retry after the failure removes the key'
 
-    # A hive root is never a valid erase target.
-    foreach ($hive in 'HKCU:\', 'Registry::HKEY_CURRENT_USER', 'Registry::HKEY_LOCAL_MACHINE\') {
-        Assert-Throws { Invoke-7Erase -Path $hive -Type Registry } 'hive root' "Registry refuses the hive root $hive"
+    # Hive roots, their parents and relative or empty segments are never erase targets. Sandboxed:
+    # no real write can happen even if a guard regresses, and nothing here exists to erase.
+    Remove-Fixture
+    $script:sandbox = $true
+    $refused = @(
+        'HKCU:\', 'HKLM:\', 'HKCU:', 'Registry::HKEY_CURRENT_USER', 'Registry::HKEY_LOCAL_MACHINE\',
+        'Registry::HKLM', 'Registry::HKCU\', 'Registry::HKEY_CURRENT_USER\\', 'Registry::HKEY_USERS',
+        'HKCU:\Software\..', 'HKCU:\Software\WC_EraseTest_x\..\..', 'HKCU:\Software\.', 'HKCU:\\Software',
+        'Registry::HKEY_CURRENT_USER\Software\..', 'Microsoft.PowerShell.Core\Registry::HKEY_LOCAL_MACHINE\'
+    )
+    foreach ($bad in $refused) {
+        Assert-Throws { Invoke-7Erase -Path $bad -Type Registry } 'Refusing' "Registry refuses $bad"
+        Assert-Throws { Invoke-7Erase -Path $bad -Type RegistryProperty -Name 'Anything' } 'Refusing' "RegistryProperty refuses $bad"
     }
-}
+    Assert-Throws { Invoke-7Erase -Path 'C:\Windows' -Type Registry } 'Not a registry path' 'Registry refuses a file system path'
+    # The opened-key check backs up the path checks: a hive root key object is refused.
+    $hiveKey = Get-Item -LiteralPath 'Registry::HKEY_CURRENT_USER'
+    Assert-Throws { Assert-WCRegistryKeyNotHiveRoot -Key $hiveKey } 'hive root' 'a hive root key object is refused'
+    $script:sandbox = $false
+    $nested = Get-Item -LiteralPath 'Registry::HKEY_CURRENT_USER\Software'
+    Assert-That ((Get-Item -LiteralPath 'Registry::HKEY_CURRENT_USER').Name -notlike '*\*' -and $nested.Name -like '*\*') 'hive root names have no backslash and subkeys do'
+    $nested.Close()
+    Assert-That ((ConvertTo-WCRegistryProviderPath 'HKU:S-1-5-21-1-2-3-1001\Software\Policies\X') -eq 'Registry::HKEY_USERS\S-1-5-21-1-2-3-1001\Software\Policies\X') 'HKU: and no-backslash spellings normalise to Registry::HKEY_USERS'
+    Assert-That ((ConvertTo-WCRegistryProviderPath 'Registry::HKLM\Software\X') -eq 'Registry::HKEY_LOCAL_MACHINE\Software\X') 'Registry::HKLM short root normalises to the full name'}
 finally {
+    $script:sandbox = $false
     $script:blockDelete = $false
     Remove-Fixture
 }
