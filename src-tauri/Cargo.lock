@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "commander-free"
-version = "3.6.9"
+version = "3.7.0"
 dependencies = [
  "aes-gcm",
  "argon2 0.5.3",
