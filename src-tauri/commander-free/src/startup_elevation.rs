@@ -43,6 +43,11 @@ pub fn should_offer_startup_elevation(
     if cli_mode || calculator_lock_active || args.iter().any(|arg| arg == ELEVATED_RELAUNCH_FLAG) {
         return false;
     }
+    // Staff on an organisation-managed PC are never asked for an administrator's password at
+    // launch; "Unlock as administrator" is the one deliberate route (rollout_admin.rs).
+    if crate::rollout_admin::startup_elevation_suppressed() {
+        return false;
+    }
 
     // `--minimized` is the old Registry/Startup-folder background contract.
     // It must never independently request elevation: if it survived an
