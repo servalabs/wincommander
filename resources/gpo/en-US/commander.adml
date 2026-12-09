@@ -1,130 +1,221 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  en-US\commander.adml — English display strings for commander.admx
-  Version: 1.0  (F9 v1)
-
-  Installation:
-    Copy to:
-      %SystemRoot%\PolicyDefinitions\en-US\commander.adml      (local)
-      \\<SYSVOL>\PolicyDefinitions\en-US\commander.adml        (domain)
+  en-US\commander.adml - English display strings for commander.admx.
+  GP shows string text as written: keep lines starting in the first column
+  and no blank lines at the start or end of a string.
 -->
-<policyDefinitionResources
-    xmlns="http://www.microsoft.com/GroupPolicy/PolicyDefinitions"
-    xmlns:xsd="http://www.w3.org/2001/XMLSchema"
-    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-    revision="1.0"
-    schemaVersion="1.0">
-
+<policyDefinitionResources xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0">
   <displayName>WinCommander Group Policy</displayName>
-  <description>
-    Administrative template for WinCommander by ServaLabs.
-    Policies are applied from HKLM\SOFTWARE\Policies\ServaLabs\WinCommander.
-    WinCommander v1 reads and surfaces these values as a read-only overlay.
-    Hard enforcement (locking individual toggles) is planned for a future release.
-  </description>
-
+  <description>Administrative template for WinCommander by ServaLabs. Policies are read from HKLM\SOFTWARE\Policies\ServaLabs\WinCommander and take priority over every other source.</description>
   <resources>
     <stringTable>
-
-      <!-- ── Category names ──────────────────────────────────────────────── -->
       <string id="ServaLabs">ServaLabs</string>
       <string id="WinCommander">WinCommander</string>
+      <string id="LockTelemetryOff_Name">Require all Windows telemetry settings to be disabled</string>
+      <string id="LockTelemetryOff_Explain">When enabled, the Windows telemetry setting is forced OFF and locked: users and local administrators cannot turn it back on in WinCommander. WinCommander shows a "managed by your organisation" indicator next to the locked control.
 
-      <!-- ── Supported-on string ─────────────────────────────────────────── -->
-      <string id="SUPPORTED_WIN10_AND_ABOVE">
-        Windows 10 and later, Windows Server 2016 and later
-      </string>
+When disabled or not configured, the user's own choice applies. Removing the policy restores the user's own stored value; it is never overwritten while the policy is active.
 
-      <!-- ── LockTelemetryOff ─────────────────────────────────────────────── -->
-      <string id="LockTelemetryOff_Name">
-        Require all Windows telemetry settings to be disabled
-      </string>
-      <string id="LockTelemetryOff_Explain">
-        When enabled, WinCommander treats all Windows telemetry settings as
-        organisation-mandated OFF and displays a "managed by your organisation"
-        indicator next to affected controls.
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\LockTelemetryOff
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="ForceSecureDNS_Name">Force DNS-over-HTTPS resolver URL</string>
+      <string id="ForceSecureDNS_Explain">When enabled, the DNS-over-HTTPS resolver is set to the URL you enter and the resolver setting is locked.
 
-        Phase 2 (planned): enabling this policy will also lock the telemetry
-        toggles so users cannot re-enable them without administrator action.
+Enter the full URL of the DoH endpoint, for example:
+  https://1.1.1.1/dns-query
+  https://dns.google/dns-query
+  https://doh.opendns.com/dns-query
 
-        Registry value: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\LockTelemetryOff
-        Type: DWORD   1 = Enabled   0 or absent = Not configured
-      </string>
+Use an https:// URL.
 
-      <!-- ── ForceSecureDNS ──────────────────────────────────────────────── -->
-      <string id="ForceSecureDNS_Name">
-        Force DNS-over-HTTPS resolver URL
-      </string>
-      <string id="ForceSecureDNS_Explain">
-        When configured, WinCommander shows the specified DNS-over-HTTPS resolver
-        URL as organisation-managed in the Settings panel.
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceSecureDNS
+Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="DisableSelfDestruct_Name">Prevent the panic / self-destruct flow from firing</string>
+      <string id="DisableSelfDestruct_Explain">When enabled, the self-destruct (panic) flow is forced OFF and locked. Users cannot enable it in WinCommander.
 
-        Enter the full URL of the DoH endpoint, for example:
-          https://1.1.1.1/dns-query
-          https://dns.google/dns-query
-          https://doh.opendns.com/dns-query
+Use this policy where data-destruction tooling must be controlled by IT rather than individual users.
 
-        Phase 2 (planned): the specified URL will replace the user-configurable
-        resolver, and the resolver field will be locked.
+When disabled or not configured, the user's own choice applies.
 
-        Registry value: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceSecureDNS
-        Type: REG_SZ   (empty or absent = Not configured)
-      </string>
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\DisableSelfDestruct
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="RequireStartupPin_Name">Require the startup PIN gate to always be enabled</string>
+      <string id="RequireStartupPin_Explain">When enabled, the startup PIN gate is forced ON and locked. Users may still change their PIN but cannot remove the gate.
 
-      <!-- ── DisableSelfDestruct ─────────────────────────────────────────── -->
-      <string id="DisableSelfDestruct_Name">
-        Prevent the panic / self-destruct flow from firing
-      </string>
-      <string id="DisableSelfDestruct_Explain">
-        When enabled, WinCommander shows the self-destruct / panic trigger as
-        organisation-managed and indicates it is not permitted by policy.
+A PIN must already be set up on the device for the gate to take effect.
 
-        Phase 2 (planned): enabling this policy will remove the panic button
-        from the UI and prevent any panic trigger (hotkey, voice, coercion
-        phrase) from initiating a self-destruct sequence.
+When disabled or not configured, the user's own choice applies.
 
-        Use this policy in environments where data-destruction software must be
-        controlled by IT rather than individual users.
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\RequireStartupPin
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="ManagedBannerText_Name">Custom managed-policy banner message</string>
+      <string id="ManagedBannerText_Explain">Optional. When one or more WinCommander policies are active, the app shows a "managed by your organisation" banner in Settings. This setting customises that message, for example to include a helpdesk contact or company name.
 
-        Registry value: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\DisableSelfDestruct
-        Type: DWORD   1 = Enabled   0 or absent = Not configured
-      </string>
+If not configured or empty, WinCommander shows its default text. This setting does not lock anything.
 
-      <!-- ── RequireStartupPin ───────────────────────────────────────────── -->
-      <string id="RequireStartupPin_Name">
-        Require the startup PIN gate to always be enabled
-      </string>
-      <string id="RequireStartupPin_Explain">
-        When enabled, WinCommander shows the startup PIN setting as
-        organisation-managed.
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ManagedBannerText
+Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="AdminModeAllowed_Name">Allow "Unlock as administrator"</string>
+      <string id="AdminModeAllowed_Explain">When enabled or not configured, a local administrator can unlock administrator mode in WinCommander to see features that policy hides from staff. When disabled, the "Unlock as administrator" option is removed.
 
-        Phase 2 (planned): enabling this policy will prevent users from
-        disabling the startup PIN gate.  Users may still change their PIN
-        but cannot remove the gate entirely.
+Administrator mode never changes a value that Group Policy or Fleet has locked.
 
-        Registry value: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\RequireStartupPin
-        Type: DWORD   1 = Enabled   0 or absent = Not configured
-      </string>
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\AdminModeAllowed
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="AdminModeIdleMinutes_Name">Administrator mode idle limit (minutes)</string>
+      <string id="AdminModeIdleMinutes_Explain">Number of idle minutes after which administrator mode ends and the hidden features are hidden again. Valid values are 1 to 60. If not configured, 10 minutes is used.
 
-      <!-- ── ManagedBannerText ───────────────────────────────────────────── -->
-      <string id="ManagedBannerText_Name">
-        Custom managed-policy banner message
-      </string>
-      <string id="ManagedBannerText_Explain">
-        Optional.  When one or more WinCommander policies are active, the app
-        displays a "managed by your organisation" banner in the Settings panel.
-        This setting lets you customise the message shown — for example to
-        include a helpdesk contact or company name.
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\AdminModeIdleMinutes
+Type: DWORD   (absent = Not configured)</string>
+      <string id="UpdateSharePath_Name">Rollout share path for provisioning</string>
+      <string id="UpdateSharePath_Explain">Folder or UNC path of the rollout share (installers and rollout-manifest.json) used by the unattended provisioning run (--provision) when no --source is given on the command line.
 
-        If this value is absent or empty, WinCommander shows its default
-        "Some settings are managed by your organisation" text.
+This value can only be set by Group Policy; Fleet cannot set it.
 
-        Example value: "Managed by Acme Corp IT — contact helpdesk@acme.com"
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\UpdateSharePath
+Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="FleetServerUrl_Name">Fleet server URL for silent enrolment</string>
+      <string id="FleetServerUrl_Explain">Fleet server address used by the unattended provisioning run for silent enrolment when the enrolment token does not carry one.
 
-        Registry value: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ManagedBannerText
-        Type: REG_SZ   (empty or absent = use default banner text)
-      </string>
+This value can only be set by Group Policy; Fleet cannot set it.
 
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FleetServerUrl
+Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="EnableMachineMode_Name">Turn on machine mode during provisioning</string>
+      <string id="EnableMachineMode_Explain">When enabled, the unattended provisioning run (--provision) asks for machine mode to be turned on. Machine mode is opt-in: it is never on by default.
+
+This value can only be set by Group Policy; Fleet cannot set it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\EnableMachineMode
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="ForceCasualPersona_Name">Force the Casual persona</string>
+      <string id="ForceCasualPersona_Explain">When enabled, WinCommander runs in the Casual persona and the persona switch is locked. Users cannot change it.
+
+When disabled or not configured, the user chooses the persona.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceCasualPersona
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="ForceGuidedInterface_Name">Force the Guided interface</string>
+      <string id="ForceGuidedInterface_Explain">When enabled, WinCommander uses the Guided interface (simple wording, fewer controls) and the interface switch is locked. Users cannot move to the Expert interface.
+
+When disabled or not configured, the user chooses the interface.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceGuidedInterface
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="SkipFirstRunTour_Name">Skip the first-run tour</string>
+      <string id="SkipFirstRunTour_Explain">When enabled, the first-run guided tour is marked as seen and the tour is hidden, so new users are not interrupted by it. The setting is locked.
+
+When disabled or not configured, the tour behaves as normal.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\SkipFirstRunTour
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="UpdatesManagedByIT_Name">Updates are managed by IT</string>
+      <string id="UpdatesManagedByIT_Explain">When enabled, WinCommander does not check for, download or offer its own updates, and the automatic-update settings are locked. Deploy new versions with your software distribution tool.
+
+When disabled or not configured, WinCommander updates itself as normal.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\UpdatesManagedByIT
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideSavedSitesPanel_Name">Hide the Saved Sites panel</string>
+      <string id="HideSavedSitesPanel_Explain">When enabled, the Saved Sites panel is hidden from the sidebar and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideSavedSitesPanel
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideFlowsPanel_Name">Hide the Flows panel</string>
+      <string id="HideFlowsPanel_Explain">When enabled, the Flows panel is hidden and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideFlowsPanel
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideProductivityPanel_Name">Hide the Productivity panel</string>
+      <string id="HideProductivityPanel_Explain">When enabled, the Productivity panel is hidden and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideProductivityPanel
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideLockdown_Name">Hide the Lockdown action</string>
+      <string id="HideLockdown_Explain">When enabled, the Lockdown quick action is hidden from the sidebar and users cannot reveal it.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideLockdown
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideShred_Name">Hide the Secure Shredder action</string>
+      <string id="HideShred_Explain">When enabled, the Secure Shredder quick action is hidden from the sidebar and users cannot reveal it.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideShred
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideTraceWipes_Name">Hide the trace-wipe actions</string>
+      <string id="HideTraceWipes_Explain">When enabled, the Scrub Metadata quick action (the trace-wipe action in the sidebar) is hidden and users cannot reveal it.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideTraceWipes
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="FixAllExcludeServiceProfile_Name">Exclude the Service Profile from Fix All</string>
+      <string id="FixAllExcludeServiceProfile_Explain">When enabled, Fix All (manual and automatic) never applies the Windows Service Profile recommendation. The exclusion is locked.
+
+When disabled or not configured, Fix All may apply it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeServiceProfile
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="FixAllExcludeClipboardHistory_Name">Exclude clipboard history from Fix All</string>
+      <string id="FixAllExcludeClipboardHistory_Explain">When enabled, Fix All (manual and automatic) never changes the Windows clipboard history setting. The exclusion is locked.
+
+When disabled or not configured, Fix All may change it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeClipboardHistory
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="FixAllExcludeClipboardSync_Name">Exclude clipboard sync from Fix All</string>
+      <string id="FixAllExcludeClipboardSync_Explain">When enabled, Fix All (manual and automatic) never changes the Windows cloud clipboard sync setting. The exclusion is locked.
+
+When disabled or not configured, Fix All may change it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeClipboardSync
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="LockedSettings_Name">Lock individual settings</string>
+      <string id="LockedSettings_Explain">Locks any WinCommander per-user setting to a value you choose. Users and local administrators cannot change a locked setting in WinCommander; removing the entry returns the user's own stored value.
+
+Click Show, then add one row per setting. Value name = the setting path (for example app.persona). Value = the locked value: true or false for toggles, or the text value for text settings.
+
+A setting that is also locked by another policy in this template follows that policy. Entries with unusable names are ignored.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\LockedSettings
+Type: REG_SZ per setting</string>
     </stringTable>
+    <presentationTable>
+      <presentation id="ForceSecureDNS">
+        <textBox refId="ForceSecureDNS_Value">
+          <label>DNS-over-HTTPS resolver URL:</label>
+        </textBox>
+      </presentation>
+      <presentation id="ManagedBannerText">
+        <textBox refId="ManagedBannerText_Value">
+          <label>Banner message:</label>
+        </textBox>
+      </presentation>
+      <presentation id="AdminModeIdleMinutes">
+        <decimalTextBox refId="AdminModeIdleMinutes_Value" defaultValue="10">Idle minutes (1-60):</decimalTextBox>
+      </presentation>
+      <presentation id="UpdateSharePath">
+        <textBox refId="UpdateSharePath_Value">
+          <label>Share path:</label>
+        </textBox>
+      </presentation>
+      <presentation id="FleetServerUrl">
+        <textBox refId="FleetServerUrl_Value">
+          <label>Fleet server URL:</label>
+        </textBox>
+      </presentation>
+      <presentation id="LockedSettings">
+        <listBox refId="LockedSettings_List">Locked settings (setting path and value)</listBox>
+      </presentation>
+    </presentationTable>
   </resources>
 </policyDefinitionResources>

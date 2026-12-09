@@ -1,80 +1,187 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // src-tauri/commander-free/src/gpo_policy.rs
 //
-// F9 — Group Policy / ADMX support (Free-side, read-only overlay)
+// Group Policy / Fleet policy engine (Free side)
 // ──────────────────────────────────────────────────────────────────
-// WinCommander reads managed policy from the standard GPO Policies hive:
+// Managed policy comes from two machine-wide registry keys, same value names
+// in both:
 //
-//   HKLM\SOFTWARE\Policies\ServaLabs\WinCommander
+//   1. HKLM\SOFTWARE\Policies\ServaLabs\WinCommander          Group Policy
+//   2. HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy        Fleet
 //
-// An AD admin can set these values via Group Policy (using commander.admx +
-// en-US/commander.adml from resources/gpo/) or by pushing registry values
-// with any MDM/RMM tool that writes to the Policies hive.
+// Effective value of a setting: Group Policy if set; else Fleet; else the
+// user's own value. Fleet cannot override Group Policy and Group Policy binds
+// local administrators too. A lock is an overlay: the user's stored value is
+// never overwritten, so removing a policy gives the user their own value back.
 //
-// v1 scope: READ and SURFACE the managed policy (read-only overlay + UI
-// indicator).  Hard enforcement (locking individual toggles in the settings
-// engine so the user cannot override them) is a documented phase-2 follow-on.
-// This file deliberately does NOT wire up any enforcement: the UI indicator
-// and the `managed` flag are informational only.
+// Layout:
+//   gpo_policy/model.rs    policy catalogue (names, types, what each locks)
+//   gpo_policy/reader.rs   read-only registry access behind a trait
+//   gpo_policy/resolve.rs  pure parsing + lock resolution + write refusal
+//   gpo_policy/engine.rs   TTL cache with injected reader/clock
 //
-// ── Recognised policy value names ───────────────────────────────────────────
+// Registry values (REG_DWORD, 1 = enforced, 0/absent = not enforced unless
+// noted): LockTelemetryOff, ForceSecureDNS (REG_SZ https URL),
+// DisableSelfDestruct, RequireStartupPin, ManagedBannerText (REG_SZ),
+// ForceCasualPersona, ForceGuidedInterface, SkipFirstRunTour,
+// UpdatesManagedByIT, HideSavedSitesPanel, HideFlowsPanel,
+// HideProductivityPanel, HideLockdownAction, HideShredderAction,
+// HideTraceWipeActions, FixAllExcludeServiceProfile,
+// FixAllExcludeClipboardHistory, FixAllExcludeClipboardSync.
+// Generic locks: REG_SZ entries under <key>\LockedSettings, value name = the
+// setting path ("app.persona"), data = "true" | "false" | text.
 //
-//   LockTelemetryOff       DWORD  (0/1 → bool)  Force all Windows telemetry
-//                                                settings to "off" and prevent
-//                                                the user from re-enabling them.
-//                                                Phase-2: locks the toggle.
+// Adding a policy: add a row to gpo_policy/model.rs, a <policy> in
+// resources/gpo/commander.admx and its strings in en-US/commander.adml (the
+// consistency tests fail until all three agree).
 //
-//   ForceSecureDNS         REG_SZ (string)       Override the DNS-over-HTTPS
-//                                                resolver URL (e.g.
-//                                                "https://1.1.1.1/dns-query").
-//                                                Phase-2: replaces the user
-//                                                configurable resolver.
-//
-//   DisableSelfDestruct    DWORD  (0/1 → bool)  Prevent the panic / self-
-//                                                destruct flow from firing.
-//                                                Phase-2: locks the button.
-//
-//   RequireStartupPin      DWORD  (0/1 → bool)  Force the startup PIN gate to
-//                                                be enabled on every launch.
-//                                                Phase-2: greys out "disable
-//                                                PIN" in settings.
-//
-//   ManagedBannerText      REG_SZ (string)       Optional custom organisation
-//                                                message shown in the managed-
-//                                                policy banner (e.g. company
-//                                                name or IT helpdesk contact).
-//
-// Adding a new policy value requires only:
-//   1. Add its name to RECOGNISED_POLICY_KEYS below.
-//   2. Document it in this header.
-//   3. Add a <policy> element in resources/gpo/commander.admx and the
-//      matching <string> entries in en-US/commander.adml.
-//
-// ── Phase-2 note ────────────────────────────────────────────────────────────
-// Enforcement (toggling UI elements to read-only, blocking Tauri command
-// handlers for locked settings) MUST NOT be half-wired in this file.  The
-// correct approach for phase-2 is:
-//   - settings::is_setting_locked() should call get_managed_policy() and check
-//     whether a specific value overrides the requested setting.
-//   - The frontend checks is_setting_locked() before rendering each toggle and
-//     replaces the control with a locked icon + "managed by org" tooltip.
-// None of that wiring exists yet; this comment is the SSOT for that plan.
+// Wiring into settings writes and the frontend is documented in
+// docs/rollout/LANE-3-HANDOFF.md; nothing here is registered in lib.rs yet.
 
+// Public engine API is consumed by the integration step, not yet by lib.rs.
+#[allow(dead_code)]
+mod engine;
+mod model;
+#[allow(dead_code)]
+mod reader;
+#[allow(dead_code)]
+mod resolve;
+
+#[cfg(test)]
+mod admx_tests;
+#[cfg(test)]
+mod engine_tests;
+
+pub use model::FIX_ALL_EXCLUSIONS_PATH;
+pub use resolve::LockState;
+
+use engine::{PolicyEngine, SystemClock};
+use reader::{PolicyReader, PolicyRoot, RawValue, RegistryReader};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-// ── Recognised policy value names ────────────────────────────────────────────
+// ── Process-wide engine ──────────────────────────────────────────────────────
 
-/// Stable, documented set of registry value names that WinCommander reads
-/// from the Policies hive.  Values outside this list are silently ignored.
-/// Extend this constant (and the ADMX template) to add new policies.
-const RECOGNISED_POLICY_KEYS: &[&str] = &[
-    "LockTelemetryOff",
-    "ForceSecureDNS",
-    "DisableSelfDestruct",
-    "RequireStartupPin",
-    "ManagedBannerText",
-];
+/// Tests never read the real registry: the process-wide engine sees an empty
+/// hive. Policy behaviour is tested with injected readers (engine_tests.rs).
+#[cfg(test)]
+struct NoPolicyReader;
+#[cfg(test)]
+impl PolicyReader for NoPolicyReader {
+    fn read_values(&self, _: PolicyRoot, _: bool) -> Result<Vec<(String, RawValue)>, reader::ReadError> {
+        Ok(Vec::new())
+    }
+}
+#[cfg(test)]
+type ActiveReader = NoPolicyReader;
+#[cfg(not(test))]
+type ActiveReader = RegistryReader;
+
+fn engine() -> &'static PolicyEngine<ActiveReader, SystemClock> {
+    static ENGINE: OnceLock<PolicyEngine<ActiveReader, SystemClock>> = OnceLock::new();
+    #[cfg(test)]
+    let reader = NoPolicyReader;
+    #[cfg(not(test))]
+    let reader = RegistryReader;
+    ENGINE.get_or_init(|| PolicyEngine::new(reader, SystemClock::new()))
+}
+
+/// Contract view: every policy name set by Group Policy, else Fleet.
+pub fn effective_policy() -> wincmd_rollout::EffectivePolicy {
+    engine().effective_policy()
+}
+
+/// Is the policy registry name (for example "HideShred") set by Group Policy
+/// or Fleet? A set value of 0 still counts: Group Policy decided.
+pub fn is_policy_locked(name: &str) -> bool {
+    effective_policy().is_locked(name)
+}
+
+/// Lock state of one setting path ("app.persona"). Cheap: served from a
+/// cache. `confirmed == false` means policy state could not be determined;
+/// treat it as "cannot confirm", not as free.
+#[allow(dead_code)]
+pub fn is_setting_locked(path: &str) -> LockState {
+    engine().lock_state(path)
+}
+
+/// `Err` with a message naming the source when `path` is locked (or its policy
+/// state cannot be confirmed). Re-reads policy first. For handlers that change
+/// one setting.
+#[allow(dead_code)]
+pub fn refuse_if_locked(path: &str) -> Result<(), String> {
+    engine().invalidate();
+    match resolve::write_refusal(path, &engine().lock_state(path), None, None) {
+        Some(msg) => Err(msg),
+        None => Ok(()),
+    }
+}
+
+/// The settings write path: refuse a change that touches any policy-locked
+/// setting. `documents` yields the full settings JSON before and after the
+/// change; it only runs when a policy is active or its state is doubtful, so
+/// an unmanaged PC pays one cached check. Re-reads policy first.
+pub fn refuse_locked_changes(
+    documents: impl FnOnce() -> Result<(Value, Value), String>,
+) -> Result<(), String> {
+    let engine = engine();
+    engine.invalidate();
+    if !engine.needs_checking() {
+        return Ok(());
+    }
+    let (before, after) = documents()?;
+    match resolve::locked_change_refusal(&engine.snapshot(), &before, &after) {
+        Some(msg) => Err(msg),
+        None => Ok(()),
+    }
+}
+
+/// Settings write path, step 1: where the change echoes a policy-forced value
+/// over a different stored value, put the stored value back (never overwrite
+/// the user's own value while locked). `documents` yields the full settings
+/// JSON before and after; it only runs when a policy is active. Returns the
+/// corrected `after` document, or `None` when nothing needed restoring.
+pub fn restore_forced_echoes(
+    documents: impl FnOnce() -> Result<(Value, Value), String>,
+) -> Result<Option<Value>, String> {
+    let engine = engine();
+    engine.invalidate();
+    if !engine.needs_checking() {
+        return Ok(None);
+    }
+    let (before, mut after) = documents()?;
+    Ok(resolve::restore_forced_echoes(&engine.snapshot(), &before, &mut after).then_some(after))
+}
+
+/// The value to show and act on: the policy overlay when locked, else the
+/// user's own value. Never persist the result.
+#[allow(dead_code)]
+pub fn effective_setting_value(path: &str, user: Option<&Value>) -> Option<Value> {
+    resolve::effective_value(&engine().lock_state(path), user)
+}
+
+/// Finding ids Fix All must skip because policy excludes them.
+#[allow(dead_code)]
+pub fn fix_all_excluded_finding_ids() -> Vec<String> {
+    match engine().lock_state(FIX_ALL_EXCLUSIONS_PATH).value {
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// IPC wrapper for the path-level lock view (not registered yet; see the
+/// handoff). Named differently from `settings::is_setting_locked`, which
+/// answers for signed-epoch locks.
+#[allow(dead_code)]
+#[tauri::command]
+pub fn get_policy_lock(path: String) -> LockState {
+    is_setting_locked(&path)
+}
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
@@ -100,19 +207,12 @@ pub struct ManagedPolicy {
     pub values: BTreeMap<String, serde_json::Value>,
 }
 
-// ── Registry path ─────────────────────────────────────────────────────────────
-
-const POLICY_SOURCE: &str = "HKLM\\SOFTWARE\\Policies\\ServaLabs\\WinCommander";
-
-/// Registry subkey relative to HKLM.
-const POLICY_SUBKEY: &str = "SOFTWARE\\Policies\\ServaLabs\\WinCommander";
-
 // ── Pure, unit-testable core ─────────────────────────────────────────────────
 
 /// Normalise raw registry reads into a typed `ManagedPolicy`.
 ///
 /// Rules:
-///   - Values whose name is not in `RECOGNISED_POLICY_KEYS` are dropped.
+///   - Values whose name is not in `the policy catalogue` are dropped.
 ///   - Values that are already a `serde_json::Value::Bool` (DWORD normalised
 ///     by the caller to bool) pass through unchanged.
 ///   - Values that are `serde_json::Value::Number(n)` are treated as DWORDs:
@@ -128,9 +228,9 @@ pub fn parse_policy(values: &[(String, serde_json::Value)]) -> ManagedPolicy {
 
     for (name, raw) in values {
         // Only accept values we explicitly recognise.
-        if !RECOGNISED_POLICY_KEYS.contains(&name.as_str()) {
+        let Some(def) = model::find_policy(name) else {
             continue;
-        }
+        };
 
         let normalised = match raw {
             serde_json::Value::Bool(b) => serde_json::Value::Bool(*b),
@@ -143,14 +243,14 @@ pub fn parse_policy(values: &[(String, serde_json::Value)]) -> ManagedPolicy {
             _ => continue, // null, array, object — not a valid registry type
         };
 
-        map.insert(name.clone(), normalised);
+        map.insert(def.name.to_string(), normalised);
     }
 
     let managed = !map.is_empty();
     ManagedPolicy {
         managed,
         source: if managed {
-            POLICY_SOURCE.to_string()
+            model::GP_SOURCE_LABEL.to_string()
         } else {
             String::new()
         },
@@ -160,85 +260,21 @@ pub fn parse_policy(values: &[(String, serde_json::Value)]) -> ManagedPolicy {
 
 // ── Registry reader ───────────────────────────────────────────────────────────
 
-/// Read all values from the Policies hive key.  Returns an empty `Vec` if the
-/// key is absent (machine is unmanaged) or on non-Windows platforms.
-///
-/// Uses `windows-sys` via `RegOpenKeyExW` / `RegEnumValueW` / `RegQueryValueExW`
-/// — the same crate and pattern already used throughout `runtime_visibility::registry`.
-///
-/// DWORDs are returned as `serde_json::Value::Number`.
-/// REG_SZ / REG_EXPAND_SZ are returned as `serde_json::Value::String`.
-/// All other registry types are skipped (not exposed as policy values).
+/// Raw values of the Group Policy key for the banner overlay. An absent or
+/// unreadable key yields an empty list here; lock decisions never use this
+/// path (they go through the engine, which tells the two cases apart).
 pub fn read_registry_policy() -> Vec<(String, serde_json::Value)> {
-    #[cfg(windows)]
-    {
-        read_registry_policy_windows()
-    }
-    #[cfg(not(windows))]
-    {
-        Vec::new()
-    }
-}
-
-#[cfg(windows)]
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-#[cfg(windows)]
-fn from_wide_nul(buf: &[u16]) -> String {
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..end])
-}
-
-#[cfg(windows)]
-fn read_registry_policy_windows() -> Vec<(String, serde_json::Value)> {
-    use crate::runtime_visibility::registry::{enum_value, EnumCursor};
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ,
-        REG_SZ,
-    };
-
-    let mut out: Vec<(String, serde_json::Value)> = Vec::new();
-
-    unsafe {
-        let mut hkey: HKEY = std::ptr::null_mut();
-        let wide_sub = to_wide(POLICY_SUBKEY);
-        let rc = RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            wide_sub.as_ptr(),
-            0,
-            KEY_READ,
-            &mut hkey,
-        );
-        if rc != ERROR_SUCCESS {
-            // Key absent — unmanaged machine.
-            return out;
-        }
-
-        let mut cursor = EnumCursor::default();
-        while let Some((name, value_type, data)) = cursor.next(|i, cap| enum_value(hkey, i, cap)) {
-            match value_type {
-                REG_SZ | REG_EXPAND_SZ => {
-                    let (pairs, _) = data.as_chunks::<2>();
-                    let units: Vec<u16> = pairs.iter().map(|b| u16::from_le_bytes(*b)).collect();
-                    out.push((name, serde_json::Value::String(from_wide_nul(&units))));
-                }
-                REG_DWORD if data.len() >= 4 => {
-                    let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-                    out.push((name, serde_json::Value::Number(v.into())));
-                }
-                _ => {
-                    // Binary, QWORD, multi-sz, etc. — not used as policy values.
-                }
-            }
-        }
-
-        RegCloseKey(hkey);
-    }
-
-    out
+    let values = RegistryReader
+        .read_values(PolicyRoot::GroupPolicy, false)
+        .unwrap_or_default();
+    values
+        .into_iter()
+        .filter_map(|(name, raw)| match raw {
+            RawValue::Dword(n) => Some((name, serde_json::Value::Number(n.into()))),
+            RawValue::Str(s) => Some((name, serde_json::Value::String(s))),
+            RawValue::Unsupported => None,
+        })
+        .collect()
 }
 
 // ── Tauri command ─────────────────────────────────────────────────────────────
