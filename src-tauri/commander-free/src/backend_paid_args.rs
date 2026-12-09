@@ -26,9 +26,7 @@ pub(super) fn paid_command_args(
         "Clear-CredentialManager",
         "Clear-SSHState",
         "Clear-PasswordManagerCaches",
-    ]
-    .iter()
-    .any(|name| *name == command);
+    ].contains(&command);
     for key in [
         "AllowDefaultExcluded",
         "ManagedByAutoSet",
