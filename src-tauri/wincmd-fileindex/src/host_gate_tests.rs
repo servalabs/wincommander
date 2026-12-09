@@ -46,7 +46,7 @@ fn broad_rows(files: u64, folders: u64) -> Vec<Row> {
     let mut rows: Vec<Row> = (0..folders)
         .map(|i| (1_000 + i, 5, leak(format!("dir{i}")), true, 0))
         .collect();
-    rows.extend((0..files).map(|j| (1_000_000 + j, 1_000 + j % folders, "report q.txt", false, 7)));
+    rows.extend((0..files).map(|j| (1_000 + folders + j, 1_000 + j % folders, "report q.txt", false, 7)));
     rows
 }
 
@@ -213,4 +213,16 @@ fn a_match_beyond_a_cut_off_volume_is_found_across_two_volumes() {
     assert!(seen.iter().all(|path| path.starts_with(r"D:\")));
     let (_, has_more) = ask_gated(&rig, &request, &mut Counting::denying(&refs));
     assert!(has_more);
+}
+
+#[test]
+fn one_match_per_folder_costs_one_check_per_hit_plus_one_for_more() {
+    let rig = rig(&broad_rows(1_000, 1_000));
+    let mut request = query("report");
+    request.limit = 5;
+    let mut gate = Counting::denying(&[]);
+    let (paths, has_more) = ask_gated(&rig, &request, &mut gate);
+    assert_eq!(paths.len(), 5);
+    assert!(has_more);
+    assert_eq!(gate.asked.len(), 6);
 }

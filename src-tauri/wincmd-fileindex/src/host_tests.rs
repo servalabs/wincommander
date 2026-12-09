@@ -2,6 +2,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::*;
+use crate::gate::AllowAll;
 use crate::live::apply::tests::DISK;
 use crate::ntfs::journal::REASON_FILE_CREATE;
 use crate::testing::{found, record, FakeDisk, Row, NOW};
