@@ -471,3 +471,51 @@ pub fn locked_change_refusal(snapshot: &Snapshot, before: &Value, after: &Value)
         change_refusal(&path, &state, at_path(before, &path), at_path(after, &path))
     })
 }
+
+fn set_path(doc: &mut Value, path: &str, value: Option<Value>) {
+    let mut parts: Vec<&str> = path.split('.').collect();
+    let Some(last) = parts.pop() else { return };
+    let Some(parent) = parts
+        .into_iter()
+        .try_fold(doc, |node, part| node.get_mut(part))
+    else {
+        return;
+    };
+    if let Some(obj) = parent.as_object_mut() {
+        match value {
+            Some(v) => {
+                obj.insert(last.to_string(), v);
+            }
+            None => {
+                obj.remove(last);
+            }
+        }
+    }
+}
+
+/// A caller that echoes the forced value back (first-run wizard, a UI that
+/// shows effective values) must not overwrite what the user has stored. For
+/// every Replace-locked path where `after` carries exactly the forced value,
+/// put the stored (`before`) value back, or remove the key if it was absent.
+/// Returns true when anything was restored.
+pub fn restore_forced_echoes(snapshot: &Snapshot, before: &Value, after: &mut Value) -> bool {
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    for state in [&snapshot.gp, &snapshot.fleet] {
+        if let SourceState::Ok(l) | SourceState::Stale(l) = state {
+            paths.extend(l.locks.keys().cloned());
+        }
+    }
+    let mut restored = false;
+    for path in paths {
+        let state = lock_state(snapshot, &path);
+        if state.mode != Some(LockMode::Replace) || state.value.is_none() {
+            continue;
+        }
+        let stored = at_path(before, &path).cloned();
+        if at_path(after, &path) == state.value.as_ref() && stored != state.value {
+            set_path(after, &path, stored);
+            restored = true;
+        }
+    }
+    restored
+}

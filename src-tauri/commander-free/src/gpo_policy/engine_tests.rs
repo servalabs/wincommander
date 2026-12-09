@@ -6,7 +6,8 @@ use super::engine::{Clock, PolicyEngine, FAILURE_RETRY_MS, SUCCESS_TTL_MS};
 use super::model::{Kind, FIX_ALL_EXCLUSIONS_PATH, HIDDEN_ACTIONS_PATH, HIDDEN_PANELS_PATH, POLICIES};
 use super::reader::{PolicyReader, PolicyRoot, RawValue, ReadError};
 use super::resolve::{
-    effective_value, locked_change_refusal, write_refusal, LockMode, LockSource, LockState,
+    effective_value, locked_change_refusal, restore_forced_echoes, write_refusal, LockMode, LockSource,
+    LockState,
 };
 use wincmd_rollout::{merge_policy, PolicyKind, PolicySource, POLICY_REGISTRY};
 use serde_json::{json, Value};
@@ -676,4 +677,41 @@ fn removing_a_policy_never_rewrites_the_users_document() {
     let edit = json!({"app": {"persona": "casual"}});
     assert!(locked_change_refusal(&snap, &doc, &edit).is_none());
     assert_eq!(doc["app"]["persona"], "secure");
+}
+
+#[test]
+fn echoing_the_forced_value_keeps_the_users_stored_value() {
+    let r = rig();
+    r.set(|h| h.gp = vec![dw("ForceCasualPersona", 1), dw("UpdatesManagedByIT", 1)]);
+    let snap = r.engine.snapshot();
+
+    // Stored "secure"; the UI/wizard writes back the effective "casual".
+    let before = json!({"app": {"persona": "secure", "autoUpdate": true}});
+    let mut after = json!({"app": {"persona": "casual", "autoUpdate": false, "other": 1}});
+    assert!(restore_forced_echoes(&snap, &before, &mut after));
+    assert_eq!(after, json!({"app": {"persona": "secure", "autoUpdate": true, "other": 1}}));
+    assert!(locked_change_refusal(&snap, &before, &after).is_none(), "the corrected write passes");
+
+    // Stored value absent (unset Option): the echo must not create it.
+    let before = json!({"app": {}});
+    let mut after = json!({"app": {"persona": "casual"}});
+    assert!(restore_forced_echoes(&snap, &before, &mut after));
+    assert_eq!(after, json!({"app": {}}));
+
+    // Nothing to restore when the stored value already is the forced one.
+    let before = json!({"app": {"persona": "casual"}});
+    let mut after = before.clone();
+    assert!(!restore_forced_echoes(&snap, &before, &mut after));
+}
+
+#[test]
+fn changing_a_stored_forced_value_to_something_else_is_still_refused() {
+    let r = rig();
+    r.set(|h| h.gp = vec![dw("ForceCasualPersona", 1)]);
+    let snap = r.engine.snapshot();
+    let before = json!({"app": {"persona": "casual"}});
+    let mut after = json!({"app": {"persona": "secure"}});
+    assert!(!restore_forced_echoes(&snap, &before, &mut after), "not an echo");
+    let m = locked_change_refusal(&snap, &before, &after).unwrap();
+    assert!(m.contains("Group Policy") && m.contains("app.persona"), "{m}");
 }

@@ -76,8 +76,24 @@ pub(super) fn prepare(current: &AppSettings, mutation: Mutation) -> Result<AppSe
             imported
         }
     };
+    let candidate = restore_policy_echoes(current, candidate)?;
     validate(current, &candidate)?;
     Ok(candidate)
+}
+
+/// A save that echoes a Group Policy / Fleet forced value over the user's own
+/// stored value keeps the stored value (locks are an overlay, never a rewrite).
+fn restore_policy_echoes(current: &AppSettings, candidate: AppSettings) -> Result<AppSettings, String> {
+    let corrected = crate::gpo_policy::restore_forced_echoes(|| {
+        Ok((
+            serde_json::to_value(current).map_err(|e| e.to_string())?,
+            serde_json::to_value(&candidate).map_err(|e| e.to_string())?,
+        ))
+    })?;
+    match corrected {
+        Some(after) => serde_json::from_value(after).map_err(|e| format!("Invalid settings format: {e}")),
+        None => Ok(candidate),
+    }
 }
 
 fn at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {

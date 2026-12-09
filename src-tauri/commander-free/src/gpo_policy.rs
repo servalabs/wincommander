@@ -138,6 +138,23 @@ pub fn refuse_locked_changes(
     }
 }
 
+/// Settings write path, step 1: where the change echoes a policy-forced value
+/// over a different stored value, put the stored value back (never overwrite
+/// the user's own value while locked). `documents` yields the full settings
+/// JSON before and after; it only runs when a policy is active. Returns the
+/// corrected `after` document, or `None` when nothing needed restoring.
+pub fn restore_forced_echoes(
+    documents: impl FnOnce() -> Result<(Value, Value), String>,
+) -> Result<Option<Value>, String> {
+    let engine = engine();
+    engine.invalidate();
+    if !engine.needs_checking() {
+        return Ok(None);
+    }
+    let (before, mut after) = documents()?;
+    Ok(resolve::restore_forced_echoes(&engine.snapshot(), &before, &mut after).then_some(after))
+}
+
 /// The value to show and act on: the policy overlay when locked, else the
 /// user's own value. Never persist the result.
 #[allow(dead_code)]

@@ -13,7 +13,7 @@ Branch `lane/370-l3-policy-r2` (on `feat/rollout-370`). Files: `gpo_policy.rs`, 
 
 - `rollout_policy::get_effective_policy` / `is_setting_locked(name)` / `is_setting_locked_cmd`: real (policy-name level, any set value incl. 0 counts as locked).
 - Path-level locks (what a policy locks in the settings document): `gpo_policy::is_setting_locked(path) -> LockState {locked, confirmed, source: groupPolicy|fleet|none, mode: replace|requireItems|subtree, value, policy}`.
-- Write refusal: `settings_local_write.rs::validate` now calls `gpo_policy::refuse_locked_changes`, which re-reads policy and refuses any changed locked path with a message naming Group Policy or Fleet. Unchanged echoed fields pass. Locks are an overlay: nothing here ever rewrites the user's stored value, so removing a policy returns the user's own value.
+- Write path (`settings_local_write.rs`, two small hunks, edited with the contract's Lane 3 ownership; coordinator please review): `prepare` first calls `gpo_policy::restore_forced_echoes` (a save that echoes the forced value over a different stored value keeps the stored value; absent stays absent, so the first-run wizard and a UI showing effective values still save), then `validate` calls `gpo_policy::refuse_locked_changes`, which re-reads policy and refuses any other change to a locked path with a message naming Group Policy or Fleet. Unchanged fields pass. Locks are an overlay: nothing here ever rewrites the user's stored value, so removing a policy returns the user's own value.
 - Cache 60 s (contract), re-read on every settings write. Unreadable key: last good locks stay (stale), other catalogue settings are refused as "can't confirm" until a read succeeds (retry after 1 s). Never panics on a poisoned lock.
 
 ## Policies beyond the contract registry (need adding to `POLICY_REGISTRY` by the integrator, or they stay Group Policy / registry only)
@@ -29,8 +29,9 @@ What each locks (settings paths): see `gpo_policy/model.rs` (`POLICIES`). Notabl
 3. `updater.rs` ~220 reads `settings.app.disable_updates` directly and bypasses the overlay: use `gpo_policy::effective_setting_value("app.disableUpdates", ..)` (and `app.autoUpdate`).
 4. `RequireStartupPin` forces `startupPin.enabled = true`; `settings.rs` ~3410 rejects enabling with no PIN hash, so the app must prompt PIN setup.
 5. Frontend (Lane 4): `useManagedPolicy.ts` `LOCK_MAP`; panel/sidebar visibility unions (`requireItems` values) into `permanentlyHiddenPanels` / `hiddenSidebarActions`; persona/interface switches disabled when `app.persona` / `app.density` locked (both density and legacy `experienceLevel` are locked together); Fix All filter by excluded ids; tour via `app.hideTour`.
-6. Backend entry-point guards for Lockdown / Shred / trace wipes (Lane 4) should call `rollout_policy::is_setting_locked("HideLockdown")` style checks plus admin mode.
-7. Fleet agent (Lane 5): the FleetPolicy key must be SYSTEM/Administrators write only. Free reads it with the 64-bit view.
+6. Backend entry-point guards for Lockdown / Shred / trace wipes (Lane 4): check that `get_effective_policy().values["HideShred"].value` is `true` (not `is_setting_locked`, which is also true when Group Policy sets the value to 0), plus admin mode.
+6b. Overlay on read: for `app.permanentlyHiddenPanels` / `app.hiddenSidebarActions`, when the user's value is absent start from the defaults in `settings.rs` (line ~26) before unioning the forced items; `effective_setting_value` unions onto an empty list.
+7. Fleet agent (Lane 5): the FleetPolicy key must be SYSTEM/Administrators write only, and Users must keep READ access: if Free cannot read it, every catalogue setting is refused as "can't confirm". Free reads it with the 64-bit view.
 
 ## Template
 
