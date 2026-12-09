@@ -14,6 +14,7 @@ pub enum KeyFile {
 
 /// The raw answer of one activation call.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "experimental-pq-licence", allow(dead_code))] // the hybrid build only sees success or failure
 pub enum ActivateReply {
     /// The worker accepted the key and the signed token is verified and saved.
     Activated,

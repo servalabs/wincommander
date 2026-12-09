@@ -13,10 +13,14 @@ pub(crate) fn holds_paid_licence() -> bool {
     let Ok((_, public_key)) = get_config() else { return false };
     let Ok(Some(cached)) = load_cached_license() else { return false };
     let Ok(claims) = verify_token_claims(&cached.token, &public_key) else { return false };
-    claims.plan != "trial"
-        && cache_history_verified(&cached)
+    cache_history_verified(&cached)
         && device_hash_matches(&claims.device_hash)
-        && features_from_verified_claims(&claims, cached.last_verified_at, now_unix()).iter().any(|f| f == "paid")
+        && claims_are_active_paid(&claims, cached.last_verified_at, now_unix())
+}
+
+/// Pure part of the test above. A trial token also carries the "paid" feature, so the plan decides.
+fn claims_are_active_paid(claims: &LicenseClaims, last_verified_at: u64, now: u64) -> bool {
+    claims.plan != "trial" && features_from_verified_claims(claims, last_verified_at, now).iter().any(|f| f == "paid")
 }
 
 pub(crate) fn record_licence_removed() {
@@ -36,6 +40,7 @@ pub(crate) fn clear_licence_removed() {
 /// `--proxy` is the only way a SYSTEM task reaches the server through a proxy: SYSTEM has no
 /// per-user WinINet proxy and reqwest does not read the WinHTTP one. The licence transport stays
 /// TLS 1.3 with X25519MLKEM768 only, so a TLS-inspecting proxy shows up as "unreachable".
+#[cfg_attr(feature = "experimental-pq-licence", allow(dead_code))] // the hybrid build activates through the service verb
 fn provision_client(proxy: Option<&str>) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder();
     if let Some(url) = proxy {
@@ -112,5 +117,54 @@ async fn save_verified_activation(payload: WorkerTokenResponse, public_key: &str
     match save_cached_license(&cached).await {
         Ok(()) => ActivateReply::Activated,
         Err(_) => ActivateReply::LocalFailure,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn claims(plan: &str, exp: u64) -> LicenseClaims {
+        LicenseClaims {
+            license_id: None,
+            device_hash: "d".into(),
+            plan: plan.into(),
+            base_features: Vec::new(),
+            service_features: Vec::new(),
+            service_exp: None,
+            updates_entitled_until: None,
+            features: vec!["paid".into()],
+            iat: NOW - 100,
+            exp,
+            license_exp: None,
+            iss: None,
+            sub: None,
+        }
+    }
+
+    #[test]
+    fn an_active_trial_is_not_a_paid_licence_so_the_key_still_activates() {
+        assert!(!claims_are_active_paid(&claims("trial", NOW + 3600), NOW - 10, NOW));
+    }
+
+    #[test]
+    fn an_active_paid_licence_counts_and_one_within_the_offline_grace_still_counts() {
+        assert!(claims_are_active_paid(&claims("pro", NOW + 3600), NOW - 10, NOW));
+        assert!(claims_are_active_paid(&claims("pro", NOW - 60), NOW - 3600, NOW));
+    }
+
+    #[test]
+    fn an_expired_paid_token_outside_the_grace_window_does_not_count() {
+        assert!(!claims_are_active_paid(&claims("pro", NOW - 60), NOW - OFFLINE_GRACE_SECONDS - 1, NOW));
+    }
+
+    #[test]
+    fn a_split_feature_paid_licence_counts_through_its_permanent_base_rights() {
+        let mut split = claims("pro", NOW - 60);
+        split.features.clear();
+        split.base_features = vec!["paid".into()];
+        assert!(claims_are_active_paid(&split, NOW - 10, NOW));
     }
 }
