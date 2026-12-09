@@ -13,7 +13,7 @@ use super::ports::{Env, StepOutcome};
 use crate::rollout_update;
 use wincmd_rollout::{
     initial_stagger_secs, ProvisionArgs, ProvisionResult, StepStatus, EXIT_NOT_ADMIN, EXIT_OK, EXIT_RETRY_LATER, EXIT_UPDATE_FAILED,
-    RESULT_SCHEMA_VERSION,
+    EXIT_USAGE, RESULT_SCHEMA_VERSION,
 };
 
 struct Steps {
@@ -106,6 +106,22 @@ fn not_admin(env: &mut dyn Env, args: &ProvisionArgs, started: i64) -> i32 {
         machine: pending("not_administrator", "Not run: this needs an administrator."),
     };
     write_outputs(env, args, started, steps, None)
+}
+
+/// INTERFACES.md section 5: the result file is written at the end of EVERY run, failed ones
+/// included. A command line that cannot be parsed is such a run: the default result file says so
+/// (exit 64) instead of leaving the kit to read a stale one. Best effort: an unwritable folder is ignored.
+pub fn usage_failure(env: &mut dyn Env) -> i32 {
+    let started = env.now();
+    let skipped = || pending("usage", "Not run: the command line was not valid.");
+    let steps = Steps {
+        update: skipped(),
+        pro: skipped(),
+        licence: StepOutcome::failed("usage", "The --provision command line was not valid. See the exit code 64 message on stderr.", EXIT_USAGE),
+        enrolment: skipped(),
+        machine: skipped(),
+    };
+    write_outputs(env, &ProvisionArgs::default(), started, steps, None)
 }
 
 pub fn run_pass(env: &mut dyn Env, args: &ProvisionArgs) -> i32 {

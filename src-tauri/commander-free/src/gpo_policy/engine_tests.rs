@@ -540,6 +540,15 @@ fn catalogue_contains_every_contract_policy_with_the_same_type() {
     }
 }
 
+#[test]
+fn every_catalogue_policy_is_in_the_contract_registry_so_fleet_can_deliver_it() {
+    for p in POLICIES {
+        let d = wincmd_rollout::policy_def(p.name).unwrap_or_else(|| panic!("{} is not in POLICY_REGISTRY", p.name));
+        assert_eq!(d.fleet_settable, p.fleet_settable, "{}", p.name);
+    }
+    assert_eq!(POLICIES.len(), POLICY_REGISTRY.len());
+}
+
 fn contract_raw(values: &Values) -> Vec<(String, Value)> {
     values
         .iter()

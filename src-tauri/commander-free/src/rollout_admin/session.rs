@@ -38,9 +38,19 @@ pub fn idle_minutes(policy: &EffectivePolicy) -> u32 {
         .map_or(ADMIN_MODE_DEFAULT_IDLE_MINUTES, |minutes| minutes as u32)
 }
 
-/// A PC is "managed" for the staff profile when policy hides something from staff or the rollout
-/// provisioned it. A PC with only LockTelemetryOff and the like is not forced into the staff
-/// profile: those values only lock their own switches.
+/// A PC is "managed" for the staff profile (Lane 4's definition, kept at integration) when ANY of:
+/// - one of the three contract hide flags is on: `HideLockdown`, `HideShred`, `HideTraceWipes`;
+/// - `EnableMachineMode` is on (the rollout provisioned it);
+/// - `UpdateSharePath` is set (IT delivers updates from a share).
+///
+/// The managed profile means: Casual persona and Guided interface, no tour, no update prompts, the
+/// four staff-hidden panels, no launch-time administrator prompt, and the "Unlock as administrator"
+/// button. A PC with only `LockTelemetryOff`, `ForceSecureDNS`, `RequireStartupPin` and the like is
+/// not moved into that profile: those values only lock their own switches. The narrow panel flags
+/// (`HideSavedSitesPanel`, `HideFlowsPanel`, `HideProductivityPanel`) and `ForceCasualPersona`,
+/// `ForceGuidedInterface`, `SkipFirstRunTour`, `UpdatesManagedByIT` act on their own item through the
+/// settings overlay and deliberately do not switch the whole PC into the staff profile.
+/// Mirrored in `src/lib/rolloutPolicy.ts` (`isManagedProfile`); change both together.
 pub fn is_managed_profile(policy: &EffectivePolicy) -> bool {
     HiddenFeature::ALL.iter().any(|feature| feature_hidden(policy, *feature))
         || policy_flag(policy, "EnableMachineMode") == Some(true)

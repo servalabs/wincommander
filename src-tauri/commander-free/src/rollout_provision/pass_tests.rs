@@ -198,6 +198,17 @@ fn update_required_without_a_share_stays_a_plain_retry_later() {
 }
 
 #[test]
+fn a_command_line_that_cannot_be_parsed_still_leaves_a_result_file_with_exit_64() {
+    let mut env = FakeEnv::new();
+    assert_eq!(super::pass::usage_failure(&mut env), wincmd_rollout::EXIT_USAGE);
+    let result = env.last_result();
+    assert_eq!(result.exit_code, 64);
+    assert_eq!(result.overall, StepStatus::Failed);
+    assert_eq!(result.licence.code.as_deref(), Some("usage"));
+    assert!(env.activate_calls.is_empty() && env.pro_runs.is_empty());
+}
+
+#[test]
 fn a_dry_run_runs_no_pro_command_and_no_installer() {
     let mut env = FakeEnv::new();
     with_manifest(&mut env, "3.7.0");

@@ -43,7 +43,12 @@ export function isFeatureHiddenByPolicy(policy: EffectivePolicy, feature: Hidden
   return flagValue(policy, HIDE_POLICY[feature]) === true;
 }
 
-/** A PC the rollout manages: policy hides something from staff, or provisioned it. */
+/**
+ * A PC the rollout manages (Lane 4's definition, kept at integration): one of HideLockdown,
+ * HideShred, HideTraceWipes is on, or EnableMachineMode is on, or UpdateSharePath is set. The
+ * narrow panel / persona / tour / update flags act on their own item and do not make the whole PC
+ * a staff PC. Mirrors `is_managed_profile` in src-tauri/commander-free/src/rollout_admin/session.rs.
+ */
 export function isManagedProfile(policy: EffectivePolicy): boolean {
   const share = policy.values.UpdateSharePath?.value;
   return (

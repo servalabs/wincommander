@@ -83,6 +83,11 @@ pub fn run_provision_if_requested(args: &[String]) -> Option<i32> {
         Ok((None, _)) => None,
         Err(message) => {
             eprintln!("wincommander --provision: {message}");
+            // The kit reads provision-result.json after every run, so a bad command line leaves one too.
+            #[cfg(windows)]
+            if let Ok(mut env) = real::RealEnv::new(None) {
+                pass::usage_failure(&mut env);
+            }
             Some(EXIT_USAGE)
         }
     }

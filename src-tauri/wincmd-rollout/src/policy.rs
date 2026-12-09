@@ -59,6 +59,18 @@ pub const POLICY_REGISTRY: &[PolicyDef] = &[
     def("UpdateSharePath", PolicyKind::Text, false),
     def("FleetServerUrl", PolicyKind::Text, false),
     def("EnableMachineMode", PolicyKind::Flag, false),
+    // Added at integration (Lane 3 catalogue, Lane 4 screens): staff profile, panel and Fix All
+    // switches. Flags only; Fleet may set them like the Hide* values above.
+    def("ForceCasualPersona", PolicyKind::Flag, true),
+    def("ForceGuidedInterface", PolicyKind::Flag, true),
+    def("SkipFirstRunTour", PolicyKind::Flag, true),
+    def("UpdatesManagedByIT", PolicyKind::Flag, true),
+    def("HideSavedSitesPanel", PolicyKind::Flag, true),
+    def("HideFlowsPanel", PolicyKind::Flag, true),
+    def("HideProductivityPanel", PolicyKind::Flag, true),
+    def("FixAllExcludeServiceProfile", PolicyKind::Flag, true),
+    def("FixAllExcludeClipboardHistory", PolicyKind::Flag, true),
+    def("FixAllExcludeClipboardSync", PolicyKind::Flag, true),
 ];
 
 pub fn policy_def(name: &str) -> Option<&'static PolicyDef> {
@@ -164,6 +176,21 @@ mod tests {
         assert_eq!(p.values["HideLockdown"].source, PolicySource::Fleet);
         assert_eq!(p.values["HideShred"].source, PolicySource::Group);
         assert!(!p.is_locked("HideTraceWipes"));
+    }
+
+    #[test]
+    fn registry_names_are_unique_and_the_added_flags_are_fleet_settable() {
+        let mut seen = std::collections::BTreeSet::new();
+        for d in POLICY_REGISTRY {
+            assert!(seen.insert(d.name), "duplicate {}", d.name);
+        }
+        assert_eq!(POLICY_REGISTRY.len(), 23);
+        for name in ["UpdatesManagedByIT", "HideFlowsPanel", "ForceCasualPersona", "FixAllExcludeClipboardSync"] {
+            let def = policy_def(name).unwrap();
+            assert!(def.fleet_settable && def.kind == PolicyKind::Flag, "{name}");
+        }
+        let p = merge_policy(&[], &[kv("UpdatesManagedByIT", json!(1))]);
+        assert_eq!(p.values["UpdatesManagedByIT"].source, PolicySource::Fleet);
     }
 
     #[test]

@@ -19,6 +19,7 @@ use rand::{rngs::SysRng, TryRng};
 
 #[cfg(windows)]
 mod identity;
+pub mod policy;
 mod roots;
 
 fn normalized(path: &Path) -> String {
