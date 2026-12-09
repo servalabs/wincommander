@@ -8,13 +8,17 @@
 
 use super::reader::{PolicyReader, PolicyRoot, RawValue, ReadError};
 use super::resolve::{
-    lock_state, parse_source, LockState, Snapshot, SourceLocks, SourceState,
+    effective_policy, lock_state, needs_checking, parse_source, LockState, Snapshot, SourceLocks,
+    SourceState,
 };
+use wincmd_rollout::EffectivePolicy;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-/// A fresh read is reused this long.
-pub const SUCCESS_TTL_MS: u64 = 5_000;
+/// A fresh read is reused this long (the contract's "at most every 60 s").
+/// Settings writes call `invalidate()` first, so a write always sees the
+/// current policy.
+pub const SUCCESS_TTL_MS: u64 = 60_000;
 /// After a failed read, try again this soon.
 pub const FAILURE_RETRY_MS: u64 = 1_000;
 
@@ -63,11 +67,13 @@ impl<R: PolicyReader, C: Clock> PolicyEngine<R, C> {
         }
     }
 
+    /// Fleet has no LockedSettings list: that subkey is a Group Policy feature.
     fn read_root(&self, root: PolicyRoot) -> Result<RawPair, ReadError> {
-        Ok((
-            self.reader.read_values(root, false)?,
-            self.reader.read_values(root, true)?,
-        ))
+        let list = match root {
+            PolicyRoot::GroupPolicy => self.reader.read_values(root, true)?,
+            PolicyRoot::Fleet => Vec::new(),
+        };
+        Ok((self.reader.read_values(root, false)?, list))
     }
 
     fn build(&self, previous: Option<&Snapshot>) -> (Snapshot, bool) {
@@ -77,14 +83,14 @@ impl<R: PolicyReader, C: Clock> PolicyEngine<R, C> {
         let mut masked = BTreeSet::new();
         let gp = match gp_raw {
             Ok((named, list)) => {
-                let locks = parse_source(&named, &list, &BTreeSet::new());
-                masked = locks.set_policies.clone();
+                let locks = parse_source(&named, &list, &BTreeSet::new(), false);
+                masked = locks.policies.keys().cloned().collect();
                 SourceState::Ok(locks)
             }
             Err(e) => degrade(previous.map(|p| &p.gp), e),
         };
         let fleet = match fleet_raw {
-            Ok((named, list)) => SourceState::Ok(parse_source(&named, &list, &masked)),
+            Ok((named, list)) => SourceState::Ok(parse_source(&named, &list, &masked, true)),
             Err(e) => degrade(previous.map(|p| &p.fleet), e),
         };
         let healthy = matches!(gp, SourceState::Ok(_)) && matches!(fleet, SourceState::Ok(_));
@@ -120,6 +126,15 @@ impl<R: PolicyReader, C: Clock> PolicyEngine<R, C> {
 
     pub fn lock_state(&self, path: &str) -> LockState {
         lock_state(&self.snapshot(), path)
+    }
+
+    pub fn effective_policy(&self) -> EffectivePolicy {
+        effective_policy(&self.snapshot())
+    }
+
+    /// True when any policy is active or policy state is doubtful.
+    pub fn needs_checking(&self) -> bool {
+        needs_checking(&self.snapshot())
     }
 
     pub fn banner_text(&self) -> Option<String> {

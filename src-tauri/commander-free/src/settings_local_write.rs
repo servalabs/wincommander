@@ -138,6 +138,13 @@ fn validate(current: &AppSettings, candidate: &AppSettings) -> Result<(), String
     if current.device_id != candidate.device_id || current.created_at != candidate.created_at {
         return Err("Device identity is owned by WinCommander, not settings input".into());
     }
+    // Group Policy / Fleet locks bind every local user, including administrators.
+    crate::gpo_policy::refuse_locked_changes(|| {
+        Ok((
+            serde_json::to_value(current).map_err(|e| e.to_string())?,
+            serde_json::to_value(candidate).map_err(|e| e.to_string())?,
+        ))
+    })?;
     if !managed(current) {
         return Ok(());
     }

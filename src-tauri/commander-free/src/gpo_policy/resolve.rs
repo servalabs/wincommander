@@ -12,6 +12,7 @@
 use super::model::{
     find_policy, is_valid_setting_path, path_covers, Effect, Forced, Kind, LOCKED_SETTINGS_SUBKEY,
 };
+use wincmd_rollout::{EffectiveEntry, EffectivePolicy, PolicySource};
 use super::reader::RawValue;
 use serde::Serialize;
 use serde_json::Value;
@@ -40,8 +41,8 @@ pub enum LockMode {
 #[serde(rename_all = "camelCase")]
 pub struct LockState {
     pub locked: bool,
-    /// False when policy state could not be determined for this setting (an
-    /// unreadable key or a malformed policy value). Callers must not treat
+    /// False when policy state could not be determined for this setting (the
+    /// policy key could not be read). Callers must not treat
     /// `locked: false, confirmed: false` as "free to change".
     pub confirmed: bool,
     pub source: LockSource,
@@ -80,17 +81,14 @@ pub enum PathLock {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SourceLocks {
+    /// Valid set policy values by name (a flag at 0 is present, as false).
+    pub policies: BTreeMap<String, Value>,
+    /// Setting paths locked by those policies and by LockedSettings entries.
     pub locks: BTreeMap<String, PathLock>,
-    /// Paths whose policy value was present but unusable.
-    pub uncertain: BTreeSet<String>,
-    /// Names of malformed values, for diagnostics.
+    /// Names of values that were present but unusable. Per the contract an
+    /// invalid value counts as "not set" for this layer.
     pub malformed: Vec<String>,
     pub banner: Option<String>,
-    pub managed: bool,
-    /// Policies this source has set to any non-empty value, including 0. Group
-    /// Policy's set names mask the same names in the Fleet source ("GP wins if
-    /// set"), so an admin can pin a policy to "not enforced" against Fleet.
-    pub set_policies: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,29 +106,20 @@ pub struct Snapshot {
     pub fleet: SourceState,
 }
 
-fn parse_flag(raw: &RawValue) -> Option<bool> {
-    match raw {
-        RawValue::Dword(n) => Some(*n != 0),
-        RawValue::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "true" => Some(true),
-            "0" | "false" => Some(false),
-            _ => None,
-        },
-        RawValue::Unsupported => None,
+/// Contract validation (`wincmd_rollout::normalise`): flags and counts must be
+/// REG_DWORD, text must be a string. `None` = invalid.
+fn normalise(kind: Kind, raw: &RawValue) -> Option<Value> {
+    match (kind, raw) {
+        (Kind::Flag, RawValue::Dword(n)) => Some(Value::Bool(*n != 0)),
+        (Kind::Count { min, max }, RawValue::Dword(n)) => {
+            (*n >= min && *n <= max).then(|| Value::from(*n))
+        }
+        (Kind::Text { max_len }, RawValue::Str(s)) => {
+            let t = s.trim();
+            (t.chars().count() <= max_len).then(|| Value::String(t.to_string()))
+        }
+        _ => None,
     }
-}
-
-fn parse_url(raw: &RawValue, max_len: usize) -> Result<Option<String>, ()> {
-    let RawValue::Str(s) = raw else { return Err(()) };
-    let s = s.trim();
-    if s.is_empty() {
-        return Ok(None);
-    }
-    let https = s.len() > 8 && s[..8].eq_ignore_ascii_case("https://");
-    if !https || s.len() > max_len || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(());
-    }
-    Ok(Some(s.to_string()))
 }
 
 /// Parse the data of a LockedSettings entry: "true"/"false"/"1"/"0" become
@@ -172,104 +161,72 @@ fn merge_require(locks: &mut BTreeMap<String, PathLock>, path: &str, items: &[&s
     }
 }
 
-/// Turn one source's raw values into locks. `named` are the values directly
-/// under the policy key; `list` are the entries under LockedSettings;
-/// `masked` are policy names a higher-priority source already set.
+/// Turn one source's raw values into policies and locks. `named` are the
+/// values directly under the policy key; `list` are the entries under
+/// LockedSettings (Group Policy only; pass `&[]` for Fleet); `masked` are the
+/// policy names a higher-priority source already set; `fleet` applies the
+/// `fleet_settable` rule.
 pub fn parse_source(
     named: &[(String, RawValue)],
     list: &[(String, RawValue)],
     masked: &BTreeSet<String>,
+    fleet: bool,
 ) -> SourceLocks {
     let mut out = SourceLocks::default();
 
     for (name, raw) in named {
         let Some(def) = find_policy(name) else { continue };
-        let policy = def.name;
-        if masked.contains(policy) {
+        if masked.contains(def.name) || (fleet && !def.fleet_settable) {
             continue;
         }
-        let blank = matches!(raw, RawValue::Str(s) if s.trim().is_empty());
-        if !blank && !matches!(def.kind, Kind::Text { .. }) {
-            out.set_policies.insert(policy.to_string());
+        let Some(value) = normalise(def.kind, raw) else {
+            // A blank string is just "not configured".
+            if !matches!(raw, RawValue::Str(s) if s.trim().is_empty()) {
+                out.malformed.push(def.name.to_string());
+            }
+            continue;
+        };
+        if matches!(def.kind, Kind::Text { .. }) && value.as_str() == Some("") {
+            continue;
         }
-        let mark_malformed = |out: &mut SourceLocks| {
-            out.malformed.push(policy.to_string());
-            for e in def.effects {
-                out.uncertain.insert(e.path().to_string());
-            }
-        };
+        if def.name == "ManagedBannerText" {
+            out.banner = value.as_str().map(str::to_string);
+        }
+        out.policies.insert(def.name.to_string(), value.clone());
 
-        let forced_text: Option<String> = match def.kind {
-            Kind::Flag if blank => continue,
-            Kind::Flag => match parse_flag(raw) {
-                Some(true) => None,
-                Some(false) => continue,
-                None => {
-                    mark_malformed(&mut out);
-                    continue;
-                }
-            },
-            Kind::Url { max_len } => match parse_url(raw, max_len) {
-                Ok(Some(url)) => Some(url),
-                Ok(None) => continue,
-                Err(()) => {
-                    mark_malformed(&mut out);
-                    continue;
-                }
-            },
-            Kind::Text { max_len } => {
-                match raw {
-                    RawValue::Str(s) if s.trim().chars().count() <= max_len => {
-                        let t = s.trim();
-                        if !t.is_empty() {
-                            out.banner = Some(t.to_string());
-                            out.managed = true;
-                        }
-                    }
-                    _ => out.malformed.push(policy.to_string()),
-                }
-                continue;
-            }
-        };
-
-        out.managed = true;
+        if value != Value::Bool(true) && !matches!(def.kind, Kind::Text { .. }) {
+            continue; // 0 and counts are values, not locks on settings
+        }
         for effect in def.effects {
             match *effect {
-                Effect::Set { path, value } => {
-                    let v = match value {
+                Effect::Set { path, value: forced } => {
+                    let v = match forced {
                         Forced::Bool(b) => Value::Bool(b),
                         Forced::Str(s) => Value::String(s.to_string()),
-                        Forced::FromPolicy => match &forced_text {
-                            Some(t) => Value::String(t.clone()),
-                            None => continue,
-                        },
+                        Forced::FromPolicy => value.clone(),
                     };
                     out.locks.insert(
                         path.to_string(),
                         PathLock::Set {
                             value: v,
-                            policy: policy.to_string(),
+                            policy: def.name.to_string(),
                         },
                     );
                 }
                 Effect::Require { path, items } => {
-                    merge_require(&mut out.locks, path, items, policy);
+                    merge_require(&mut out.locks, path, items, def.name);
                 }
             }
         }
     }
 
     for (path, raw) in list {
-        if !is_valid_setting_path(path) {
-            continue;
-        }
-        if out.locks.contains_key(path.as_str()) {
-            // A named policy that locks the same setting takes priority.
+        if !is_valid_setting_path(path) || out.locks.contains_key(path.as_str()) {
+            // Unusable names are ignored; a named policy on the same path wins.
             continue;
         }
         match parse_list_value(raw) {
             Some(value) => {
-                out.managed = true;
                 out.locks.insert(
                     path.clone(),
                     PathLock::Set {
@@ -278,10 +235,9 @@ pub fn parse_source(
                     },
                 );
             }
-            None => {
-                out.malformed.push(format!("{LOCKED_SETTINGS_SUBKEY}\\{path}"));
-                out.uncertain.insert(path.clone());
-            }
+            None => out
+                .malformed
+                .push(format!("{LOCKED_SETTINGS_SUBKEY}\\{path}")),
         }
     }
 
@@ -290,7 +246,6 @@ pub fn parse_source(
 
 enum Lookup<'a> {
     Locked(&'a PathLock, bool /* exact path */),
-    Uncertain,
     Free,
     Unknown,
 }
@@ -312,9 +267,6 @@ fn lookup<'a>(state: &'a SourceState, path: &str) -> Lookup<'a> {
         .max_by_key(|(lock_path, _)| lock_path.len())
     {
         return Lookup::Locked(l, false);
-    }
-    if locks.uncertain.iter().any(|u| path_covers(u, path)) {
-        return Lookup::Uncertain;
     }
     if fresh {
         Lookup::Free
@@ -365,10 +317,8 @@ pub fn lock_state(snapshot: &Snapshot, path: &str) -> LockState {
             )
         }
         (Lookup::Locked(l, exact), _) => locked(LockSource::GroupPolicy, l, exact),
-        (Lookup::Uncertain, _) => LockState::unconfirmed(LockSource::GroupPolicy),
         (Lookup::Unknown, _) => LockState::unconfirmed(LockSource::None),
         (Lookup::Free, Lookup::Locked(l, exact)) => locked(LockSource::Fleet, l, exact),
-        (Lookup::Free, Lookup::Uncertain) => LockState::unconfirmed(LockSource::Fleet),
         (Lookup::Free, Lookup::Unknown) => LockState::unconfirmed(LockSource::None),
         (Lookup::Free, Lookup::Free) => LockState::free(),
     }
@@ -431,4 +381,93 @@ pub fn write_refusal(
             })
         }
     }
+}
+
+/// The contract view (`get_effective_policy`): every policy name set by Group
+/// Policy, else by Fleet. A readable layer's last good read counts even when
+/// the latest read failed; a layer that was never readable contributes nothing.
+pub fn effective_policy(snapshot: &Snapshot) -> EffectivePolicy {
+    fn locks(state: &SourceState) -> Option<&SourceLocks> {
+        match state {
+            SourceState::Ok(l) | SourceState::Stale(l) => Some(l),
+            SourceState::Unreadable(_) => None,
+        }
+    }
+    let mut out = EffectivePolicy::default();
+    if let Some(gp) = locks(&snapshot.gp) {
+        for (name, value) in &gp.policies {
+            out.values.insert(
+                name.clone(),
+                EffectiveEntry { value: value.clone(), source: PolicySource::Group },
+            );
+            out.locked_by_group.push(name.clone());
+        }
+    }
+    if let Some(fl) = locks(&snapshot.fleet) {
+        for (name, value) in &fl.policies {
+            if out.values.contains_key(name) {
+                continue;
+            }
+            out.values.insert(
+                name.clone(),
+                EffectiveEntry { value: value.clone(), source: PolicySource::Fleet },
+            );
+            out.locked_by_fleet.push(name.clone());
+        }
+    }
+    out
+}
+
+/// Look-through for "any policy is active or its state is doubtful": lets the
+/// settings write path skip all work on an unmanaged PC.
+pub fn needs_checking(snapshot: &Snapshot) -> bool {
+    [&snapshot.gp, &snapshot.fleet].into_iter().any(|s| match s {
+        SourceState::Ok(l) => !l.locks.is_empty(),
+        SourceState::Stale(_) | SourceState::Unreadable(_) => true,
+    })
+}
+
+fn at_path<'a>(doc: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.').try_fold(doc, |parent, part| parent.get(part))
+}
+
+/// Like `write_refusal`, but a value that did not change (including a path
+/// absent from both documents) is not a write.
+pub fn change_refusal(
+    path: &str,
+    state: &LockState,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> Option<String> {
+    if before == after {
+        return None;
+    }
+    write_refusal(path, state, None, None)
+}
+
+/// Check a whole settings change (`before` -> `after`, both full settings
+/// documents) against every setting policy locks. When policy state is
+/// doubtful (a source unreadable or stale) every catalogue setting is checked.
+pub fn locked_change_refusal(snapshot: &Snapshot, before: &Value, after: &Value) -> Option<String> {
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    let mut doubtful = false;
+    for state in [&snapshot.gp, &snapshot.fleet] {
+        match state {
+            SourceState::Ok(l) => paths.extend(l.locks.keys().cloned()),
+            SourceState::Stale(l) => {
+                doubtful = true;
+                paths.extend(l.locks.keys().cloned());
+            }
+            SourceState::Unreadable(_) => doubtful = true,
+        }
+    }
+    if doubtful {
+        for def in super::model::POLICIES {
+            paths.extend(def.effects.iter().map(|e| e.path().to_string()));
+        }
+    }
+    paths.into_iter().find_map(|path| {
+        let state = lock_state(snapshot, &path);
+        change_refusal(&path, &state, at_path(before, &path), at_path(after, &path))
+    })
 }

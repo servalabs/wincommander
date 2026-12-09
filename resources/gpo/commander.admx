@@ -42,7 +42,7 @@
       <parentCategory ref="WinCommander" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <elements>
-        <text id="ForceSecureDNS_Value" valueName="ForceSecureDNS" required="true" maxLength="512" />
+        <text id="ForceSecureDNS_Value" valueName="ForceSecureDNS" required="true" maxLength="1024" />
       </elements>
     </policy>
     <policy name="DisableSelfDestruct" class="Machine" displayName="$(string.DisableSelfDestruct_Name)" explainText="$(string.DisableSelfDestruct_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="DisableSelfDestruct">
@@ -69,8 +69,49 @@
       <parentCategory ref="WinCommander" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <elements>
-        <text id="ManagedBannerText_Value" valueName="ManagedBannerText" required="false" maxLength="256" />
+        <text id="ManagedBannerText_Value" valueName="ManagedBannerText" required="false" maxLength="1024" />
       </elements>
+    </policy>
+    <policy name="AdminModeAllowed" class="Machine" displayName="$(string.AdminModeAllowed_Name)" explainText="$(string.AdminModeAllowed_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="AdminModeAllowed">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="AdminModeIdleMinutes" class="Machine" displayName="$(string.AdminModeIdleMinutes_Name)" explainText="$(string.AdminModeIdleMinutes_Explain)" presentation="$(presentation.AdminModeIdleMinutes)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <decimal id="AdminModeIdleMinutes_Value" valueName="AdminModeIdleMinutes" required="true" minValue="1" maxValue="60" />
+      </elements>
+    </policy>
+    <policy name="UpdateSharePath" class="Machine" displayName="$(string.UpdateSharePath_Name)" explainText="$(string.UpdateSharePath_Explain)" presentation="$(presentation.UpdateSharePath)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="UpdateSharePath_Value" valueName="UpdateSharePath" required="false" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="FleetServerUrl" class="Machine" displayName="$(string.FleetServerUrl_Name)" explainText="$(string.FleetServerUrl_Explain)" presentation="$(presentation.FleetServerUrl)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="FleetServerUrl_Value" valueName="FleetServerUrl" required="false" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="EnableMachineMode" class="Machine" displayName="$(string.EnableMachineMode_Name)" explainText="$(string.EnableMachineMode_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="EnableMachineMode">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
     </policy>
     <policy name="ForceCasualPersona" class="Machine" displayName="$(string.ForceCasualPersona_Name)" explainText="$(string.ForceCasualPersona_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="ForceCasualPersona">
       <parentCategory ref="WinCommander" />
@@ -142,7 +183,7 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
-    <policy name="HideLockdownAction" class="Machine" displayName="$(string.HideLockdownAction_Name)" explainText="$(string.HideLockdownAction_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideLockdownAction">
+    <policy name="HideLockdown" class="Machine" displayName="$(string.HideLockdown_Name)" explainText="$(string.HideLockdown_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideLockdown">
       <parentCategory ref="WinCommander" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <enabledValue>
@@ -152,7 +193,7 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
-    <policy name="HideShredderAction" class="Machine" displayName="$(string.HideShredderAction_Name)" explainText="$(string.HideShredderAction_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideShredderAction">
+    <policy name="HideShred" class="Machine" displayName="$(string.HideShred_Name)" explainText="$(string.HideShred_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideShred">
       <parentCategory ref="WinCommander" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <enabledValue>
@@ -162,7 +203,7 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
-    <policy name="HideTraceWipeActions" class="Machine" displayName="$(string.HideTraceWipeActions_Name)" explainText="$(string.HideTraceWipeActions_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideTraceWipeActions">
+    <policy name="HideTraceWipes" class="Machine" displayName="$(string.HideTraceWipes_Name)" explainText="$(string.HideTraceWipes_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideTraceWipes">
       <parentCategory ref="WinCommander" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <enabledValue>

@@ -3,9 +3,12 @@
 // clock is a counter: nothing here reads or writes the real registry.
 
 use super::engine::{Clock, PolicyEngine, FAILURE_RETRY_MS, SUCCESS_TTL_MS};
-use super::model::{FIX_ALL_EXCLUSIONS_PATH, HIDDEN_ACTIONS_PATH, HIDDEN_PANELS_PATH};
+use super::model::{Kind, FIX_ALL_EXCLUSIONS_PATH, HIDDEN_ACTIONS_PATH, HIDDEN_PANELS_PATH, POLICIES};
 use super::reader::{PolicyReader, PolicyRoot, RawValue, ReadError};
-use super::resolve::{effective_value, write_refusal, LockMode, LockSource, LockState};
+use super::resolve::{
+    effective_value, locked_change_refusal, write_refusal, LockMode, LockSource, LockState,
+};
+use wincmd_rollout::{merge_policy, PolicyKind, PolicySource, POLICY_REGISTRY};
 use serde_json::{json, Value};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -163,9 +166,9 @@ fn zero_or_absent_flag_does_not_lock() {
 }
 
 #[test]
-fn flag_accepts_nonzero_dword_and_string_spellings_and_any_name_case() {
+fn flag_accepts_any_nonzero_dword_and_any_name_case() {
     let r = rig();
-    r.set(|h| h.gp = vec![dw("forcecasualpersona", 7), sz("HideFlowsPanel", "TRUE")]);
+    r.set(|h| h.gp = vec![dw("forcecasualpersona", 7), dw("HideFlowsPanel", 1)]);
     assert!(r.engine.lock_state("app.persona").locked);
     assert!(r.engine.lock_state(HIDDEN_PANELS_PATH).locked);
 }
@@ -290,7 +293,7 @@ fn hide_panels_union_with_the_users_own_list_per_item() {
 #[test]
 fn hide_actions_use_the_sidebar_action_keys() {
     let r = rig();
-    r.set(|h| h.gp = vec![dw("HideLockdownAction", 1), dw("HideShredderAction", 1), dw("HideTraceWipeActions", 1)]);
+    r.set(|h| h.gp = vec![dw("HideLockdown", 1), dw("HideShred", 1), dw("HideTraceWipes", 1)]);
     let Some(Value::Array(items)) = r.engine.lock_state(HIDDEN_ACTIONS_PATH).value else { panic!() };
     assert_eq!(items, vec![json!("lockdown"), json!("delete"), json!("scrubMeta")]);
 }
@@ -321,63 +324,62 @@ fn require_lists_never_refuse_the_users_own_edits() {
     assert!(write_refusal(HIDDEN_PANELS_PATH, &s, None, None).is_none());
 }
 
-// ── malformed values ────────────────────────────────────────────────────────
+// ── malformed values (contract: an invalid value is "not set" for its layer) ──
 
 #[test]
-fn malformed_gp_flag_is_unconfirmed_and_does_not_fall_through_to_fleet() {
+fn malformed_gp_value_is_not_set_so_fleet_applies() {
     let r = rig();
     r.set(|h| {
         h.gp = vec![sz("ForceCasualPersona", "maybe")];
         h.fleet = vec![dw("ForceCasualPersona", 1)];
     });
     let s = r.engine.lock_state("app.persona");
-    assert!(!s.locked && !s.confirmed);
-    assert_eq!(s.source, LockSource::GroupPolicy);
-    let msg = write_refusal("app.persona", &s, None, None).unwrap();
-    assert!(msg.contains("Can't confirm"), "{msg}");
-    // Unrelated settings are unaffected.
-    assert_free(&r.engine.lock_state("app.density"));
+    assert!(s.locked && s.confirmed);
+    assert_eq!(s.source, LockSource::Fleet);
 }
 
 #[test]
-fn wrongly_typed_values_are_malformed() {
+fn malformed_values_alone_leave_the_user_in_charge() {
     let r = rig();
     r.set(|h| {
         h.gp = vec![
-            ("ForceCasualPersona".into(), RawValue::Unsupported),
-            dw("ForceSecureDNS", 1),
+            sz("ForceCasualPersona", "yes"),
+            ("ForceGuidedInterface".into(), RawValue::Unsupported),
             sz("DisableSelfDestruct", ""),
+            dw("AdminModeIdleMinutes", 0),
+            dw("ForceSecureDNS", 1),
+            sz("ManagedBannerText", &"x".repeat(1025)),
         ]
     });
-    assert!(!r.engine.lock_state("app.persona").confirmed);
-    assert!(!r.engine.lock_state("ideal.network.dns.forcedResolverUrl").confirmed);
-    // An empty string is "not configured", not malformed.
-    assert_free(&r.engine.lock_state("ideal.privacy.selfDestruct.enabled"));
-}
-
-#[test]
-fn secure_dns_accepts_only_https_urls() {
-    for bad in ["http://1.1.1.1/dns-query", "1.1.1.1", "https://", "https://a b/x", "ftp://x/y"] {
-        let r = rig();
-        r.set(|h| h.gp = vec![sz("ForceSecureDNS", bad)]);
-        let s = r.engine.lock_state("ideal.network.dns.forcedResolverUrl");
-        assert!(!s.locked && !s.confirmed, "{bad}: {s:?}");
+    for path in ["app.persona", "app.density", "ideal.privacy.selfDestruct.enabled", "ideal.network.dns.forcedResolverUrl"] {
+        assert_free(&r.engine.lock_state(path));
     }
-    let r = rig();
-    r.set(|h| h.gp = vec![sz("ForceSecureDNS", &format!("https://{}", "a".repeat(600)))]);
-    assert!(!r.engine.lock_state("ideal.network.dns.forcedResolverUrl").confirmed);
+    assert!(r.engine.effective_policy().values.is_empty());
+    assert!(r.engine.banner_text().is_none());
 }
 
 #[test]
-fn malformed_list_data_makes_only_that_path_unconfirmed() {
+fn count_policy_enforces_its_range() {
+    for (v, ok) in [(0u32, false), (1, true), (10, true), (60, true), (61, false)] {
+        let r = rig();
+        r.set(|h| h.gp = vec![dw("AdminModeIdleMinutes", v)]);
+        let p = r.engine.effective_policy();
+        assert_eq!(p.values.contains_key("AdminModeIdleMinutes"), ok, "{v}");
+        if ok {
+            assert_eq!(p.values["AdminModeIdleMinutes"].value, json!(v));
+        }
+    }
+}
+
+#[test]
+fn malformed_list_entries_are_ignored_and_only_valid_ones_lock() {
     let r = rig();
     r.set(|h| {
         h.gp_list = vec![sz("app.theme", ""), ("app.other".into(), RawValue::Unsupported), sz("app.ok", "true")]
     });
-    assert!(!r.engine.lock_state("app.theme").confirmed);
-    assert!(!r.engine.lock_state("app.other").confirmed);
+    assert_free(&r.engine.lock_state("app.theme"));
+    assert_free(&r.engine.lock_state("app.other"));
     assert!(r.engine.lock_state("app.ok").locked);
-    assert_free(&r.engine.lock_state("app.third"));
 }
 
 #[test]
@@ -429,14 +431,14 @@ fn reads_are_cached_for_the_ttl_then_refreshed() {
     r.engine.lock_state("a");
     r.engine.lock_state("b");
     r.engine.lock_state("c");
-    assert_eq!(r.hive.0.lock().unwrap().reads, 4, "two roots x two keys, once");
+    assert_eq!(r.hive.0.lock().unwrap().reads, 3, "GP values + GP list + Fleet values, once");
 
     r.hive.0.lock().unwrap().gp = vec![dw("ForceCasualPersona", 1)];
     r.clock.advance(SUCCESS_TTL_MS - 1);
     assert_free(&r.engine.lock_state("app.persona"));
     r.clock.advance(1);
     assert!(r.engine.lock_state("app.persona").locked);
-    assert_eq!(r.hive.0.lock().unwrap().reads, 8);
+    assert_eq!(r.hive.0.lock().unwrap().reads, 6);
 }
 
 #[test]
@@ -519,4 +521,159 @@ fn managed_banner_view_recognises_new_names_in_canonical_case() {
     assert!(p.managed);
     assert_eq!(p.values["ForceGuidedInterface"], json!(true));
     assert_eq!(p.values["HideFlowsPanel"], json!(false));
+}
+
+// ── contract alignment ──────────────────────────────────────────────────────
+
+#[test]
+fn catalogue_contains_every_contract_policy_with_the_same_type() {
+    for d in POLICY_REGISTRY {
+        let mine = POLICIES.iter().find(|p| p.name == d.name).unwrap_or_else(|| panic!("{} missing", d.name));
+        assert_eq!(mine.fleet_settable, d.fleet_settable, "{}", d.name);
+        match (d.kind, mine.kind) {
+            (PolicyKind::Flag, Kind::Flag) => {}
+            (PolicyKind::Count { min, max }, Kind::Count { min: a, max: b }) => assert_eq!((min, max), (a, b), "{}", d.name),
+            (PolicyKind::Text, Kind::Text { max_len }) => assert_eq!(max_len, 1024, "{}", d.name),
+            other => panic!("{}: type mismatch {other:?}", d.name),
+        }
+    }
+}
+
+fn contract_raw(values: &Values) -> Vec<(String, Value)> {
+    values
+        .iter()
+        .map(|(n, v)| {
+            let j = match v {
+                RawValue::Dword(d) => json!(*d),
+                RawValue::Str(s) => json!(s),
+                RawValue::Unsupported => Value::Null,
+            };
+            (n.clone(), j)
+        })
+        .collect()
+}
+
+#[test]
+fn effective_policy_matches_the_contract_merge_rule() {
+    let cases: Vec<(Values, Values)> = vec![
+        (vec![dw("HideShred", 0)], vec![dw("HideShred", 1)]),
+        (vec![dw("HideShred", 1)], vec![dw("HideLockdown", 1), dw("HideShred", 0)]),
+        (vec![], vec![dw("EnableMachineMode", 1), sz("FleetServerUrl", "https://x")]),
+        (vec![sz("HideShred", "junk")], vec![dw("HideShred", 1)]),
+        (vec![dw("AdminModeIdleMinutes", 99)], vec![dw("AdminModeIdleMinutes", 15)]),
+        (vec![sz("ManagedBannerText", "Call IT"), dw("LockTelemetryOff", 1)], vec![sz("ManagedBannerText", "Fleet")]),
+        (vec![sz("UpdateSharePath", "\\\\srv\\share")], vec![sz("UpdateSharePath", "other")]),
+    ];
+    for (gp, fleet) in cases {
+        let r = rig();
+        r.set(|h| {
+            h.gp = gp.clone();
+            h.fleet = fleet.clone();
+        });
+        let mine = r.engine.effective_policy();
+        let theirs = merge_policy(&contract_raw(&gp), &contract_raw(&fleet));
+        assert_eq!(mine.values.len(), theirs.values.len(), "gp={gp:?} fleet={fleet:?}");
+        for (name, entry) in &theirs.values {
+            let got = &mine.values[name];
+            assert_eq!(got.value, entry.value, "{name}");
+            assert_eq!(got.source, entry.source, "{name}");
+        }
+        assert_eq!(mine.locked_by_group, theirs.locked_by_group);
+        assert_eq!(mine.locked_by_fleet, theirs.locked_by_fleet);
+    }
+}
+
+#[test]
+fn policy_level_lock_counts_a_zero_set_by_group_policy() {
+    let r = rig();
+    r.set(|h| h.gp = vec![dw("HideShred", 0)]);
+    let p = r.engine.effective_policy();
+    assert!(p.is_locked("HideShred"));
+    assert_eq!(p.values["HideShred"].source, PolicySource::Group);
+    // ...but a 0 locks no setting path.
+    assert_free(&r.engine.lock_state(HIDDEN_ACTIONS_PATH));
+}
+
+#[test]
+fn provisioning_inputs_come_from_group_policy_only() {
+    let r = rig();
+    r.set(|h| h.fleet = vec![dw("EnableMachineMode", 1), sz("UpdateSharePath", "x"), sz("FleetServerUrl", "y")]);
+    assert!(r.engine.effective_policy().values.is_empty());
+    r.set(|h| h.gp = vec![dw("EnableMachineMode", 1)]);
+    assert!(r.engine.effective_policy().is_locked("EnableMachineMode"));
+}
+
+#[test]
+fn fleet_ignores_the_locked_settings_subkey() {
+    let r = rig();
+    r.set(|h| h.fleet_list = vec![sz("app.persona", "casual")]);
+    assert_free(&r.engine.lock_state("app.persona"));
+}
+
+#[test]
+fn effective_policy_survives_a_failed_refresh_with_the_last_good_read() {
+    let r = rig();
+    r.set(|h| h.gp = vec![dw("HideShred", 1)]);
+    assert!(r.engine.effective_policy().is_locked("HideShred"));
+    r.set(|h| h.fail = true);
+    assert!(r.engine.effective_policy().is_locked("HideShred"));
+}
+
+// ── whole-document change check (the settings write path) ───────────────────
+
+#[test]
+fn settings_change_touching_a_locked_path_is_refused_with_the_source() {
+    let r = rig();
+    r.set(|h| {
+        h.gp = vec![dw("ForceCasualPersona", 1), dw("HideFlowsPanel", 1)];
+        h.fleet = vec![dw("UpdatesManagedByIT", 1)];
+    });
+    let snap = r.engine.snapshot();
+    let before = json!({"app": {"persona": "secure", "density": "expert", "disableUpdates": false, "permanentlyHiddenPanels": []}});
+
+    // Unrelated change: fine.
+    let ok = json!({"app": {"persona": "secure", "density": "guided", "disableUpdates": false, "permanentlyHiddenPanels": []}});
+    assert!(locked_change_refusal(&snap, &before, &ok).is_none());
+
+    // Locked by Group Policy.
+    let bad = json!({"app": {"persona": "casual", "density": "expert", "disableUpdates": false, "permanentlyHiddenPanels": []}});
+    let m = locked_change_refusal(&snap, &before, &bad).unwrap();
+    assert!(m.contains("Group Policy") && m.contains("app.persona"), "{m}");
+
+    // Locked by Fleet.
+    let bad = json!({"app": {"persona": "secure", "density": "expert", "disableUpdates": true, "permanentlyHiddenPanels": []}});
+    let m = locked_change_refusal(&snap, &before, &bad).unwrap();
+    assert!(m.contains("Fleet") && m.contains("app.disableUpdates"), "{m}");
+
+    // Hidden-panel lists stay editable; the overlay keeps the forced item.
+    let edit = json!({"app": {"persona": "secure", "density": "expert", "disableUpdates": false, "permanentlyHiddenPanels": ["tweaks"]}});
+    assert!(locked_change_refusal(&snap, &before, &edit).is_none());
+}
+
+#[test]
+fn doubtful_policy_state_refuses_changes_to_any_catalogue_setting() {
+    let r = rig();
+    r.hive.0.lock().unwrap().fail = true;
+    let snap = r.engine.snapshot();
+    let before = json!({"app": {"persona": "secure", "theme": "dark"}});
+    let theme = json!({"app": {"persona": "secure", "theme": "light"}});
+    assert!(locked_change_refusal(&snap, &before, &theme).is_none(), "settings no policy can lock stay editable");
+    let persona = json!({"app": {"persona": "casual", "theme": "dark"}});
+    let m = locked_change_refusal(&snap, &before, &persona).unwrap();
+    assert!(m.contains("Can't confirm"), "{m}");
+}
+
+#[test]
+fn removing_a_policy_never_rewrites_the_users_document() {
+    // The check only reads: a locked path's stored value is whatever the user had.
+    let r = rig();
+    r.set(|h| h.gp = vec![dw("ForceCasualPersona", 1)]);
+    let snap = r.engine.snapshot();
+    let doc = json!({"app": {"persona": "secure"}});
+    assert!(locked_change_refusal(&snap, &doc, &doc).is_none(), "unchanged echo is not a write");
+    r.set(|h| h.gp.clear());
+    let snap = r.engine.snapshot();
+    let edit = json!({"app": {"persona": "casual"}});
+    assert!(locked_change_refusal(&snap, &doc, &edit).is_none());
+    assert_eq!(doc["app"]["persona"], "secure");
 }

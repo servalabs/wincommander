@@ -2,22 +2,22 @@
 // src-tauri/commander-free/src/rollout_policy.rs
 //
 // LANE 3 owns this file, gpo_policy.rs and resources/gpo/*.
-// Merge rule and registry live in the wincmd-rollout crate (wincmd_rollout::merge_policy);
-// this file reads the two registry keys and exposes the result. Skeleton only.
+// Contract-facing policy view (names from wincmd_rollout::POLICY_REGISTRY). The registry
+// reader, cache and merge live in gpo_policy; this file adapts them to the commands the
+// skeleton registered. Group Policy, else Fleet, else the user's own setting.
 
 use wincmd_rollout::EffectivePolicy;
 
 /// Group Policy, else Fleet, else the user's own setting. Returns only locked names.
-/// LANE 3 STUB: returns "nothing is locked" until the registry reader is wired.
 #[tauri::command]
 pub fn get_effective_policy() -> EffectivePolicy {
-    EffectivePolicy::default()
+    crate::gpo_policy::effective_policy()
 }
 
 /// Is `name` (a policy registry name) locked by Group Policy or Fleet?
-/// Rust callers use this before applying a user change. LANE 3 STUB: false.
-pub fn is_setting_locked(_name: &str) -> bool {
-    false
+/// Rust callers use this before applying a user change.
+pub fn is_setting_locked(name: &str) -> bool {
+    crate::gpo_policy::is_policy_locked(name)
 }
 
 #[tauri::command]

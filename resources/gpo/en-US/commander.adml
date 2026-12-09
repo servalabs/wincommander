@@ -21,12 +21,12 @@ Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
       <string id="ForceSecureDNS_Name">Force DNS-over-HTTPS resolver URL</string>
       <string id="ForceSecureDNS_Explain">When enabled, the DNS-over-HTTPS resolver is set to the URL you enter and the resolver setting is locked.
 
-Enter the full https URL of the DoH endpoint, for example:
+Enter the full URL of the DoH endpoint, for example:
   https://1.1.1.1/dns-query
   https://dns.google/dns-query
   https://doh.opendns.com/dns-query
 
-Values that are not https:// URLs are ignored and treated as an unconfirmed policy: the setting cannot be changed until the value is corrected.
+Use an https:// URL.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceSecureDNS
 Type: REG_SZ   (empty or absent = Not configured)</string>
@@ -55,6 +55,39 @@ If not configured or empty, WinCommander shows its default text. This setting do
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ManagedBannerText
 Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="AdminModeAllowed_Name">Allow "Unlock as administrator"</string>
+      <string id="AdminModeAllowed_Explain">When enabled or not configured, a local administrator can unlock administrator mode in WinCommander to see features that policy hides from staff. When disabled, the "Unlock as administrator" option is removed.
+
+Administrator mode never changes a value that Group Policy or Fleet has locked.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\AdminModeAllowed
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="AdminModeIdleMinutes_Name">Administrator mode idle limit (minutes)</string>
+      <string id="AdminModeIdleMinutes_Explain">Number of idle minutes after which administrator mode ends and the hidden features are hidden again. Valid values are 1 to 60. If not configured, 10 minutes is used.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\AdminModeIdleMinutes
+Type: DWORD   (absent = Not configured)</string>
+      <string id="UpdateSharePath_Name">Rollout share path for provisioning</string>
+      <string id="UpdateSharePath_Explain">Folder or UNC path of the rollout share (installers and rollout-manifest.json) used by the unattended provisioning run (--provision) when no --source is given on the command line.
+
+This value can only be set by Group Policy; Fleet cannot set it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\UpdateSharePath
+Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="FleetServerUrl_Name">Fleet server URL for silent enrolment</string>
+      <string id="FleetServerUrl_Explain">Fleet server address used by the unattended provisioning run for silent enrolment when the enrolment token does not carry one.
+
+This value can only be set by Group Policy; Fleet cannot set it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FleetServerUrl
+Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="EnableMachineMode_Name">Turn on machine mode during provisioning</string>
+      <string id="EnableMachineMode_Explain">When enabled, the unattended provisioning run (--provision) asks for machine mode to be turned on. Machine mode is opt-in: it is never on by default.
+
+This value can only be set by Group Policy; Fleet cannot set it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\EnableMachineMode
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
       <string id="ForceCasualPersona_Name">Force the Casual persona</string>
       <string id="ForceCasualPersona_Explain">When enabled, WinCommander runs in the Casual persona and the persona switch is locked. Users cannot change it.
 
@@ -104,26 +137,26 @@ When disabled or not configured, the user decides.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideProductivityPanel
 Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
-      <string id="HideLockdownAction_Name">Hide the Lockdown action</string>
-      <string id="HideLockdownAction_Explain">When enabled, the Lockdown quick action is hidden from the sidebar and users cannot reveal it.
+      <string id="HideLockdown_Name">Hide the Lockdown action</string>
+      <string id="HideLockdown_Explain">When enabled, the Lockdown quick action is hidden from the sidebar and users cannot reveal it.
 
 When disabled or not configured, the user decides.
 
-Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideLockdownAction
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideLockdown
 Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
-      <string id="HideShredderAction_Name">Hide the Secure Shredder action</string>
-      <string id="HideShredderAction_Explain">When enabled, the Secure Shredder quick action is hidden from the sidebar and users cannot reveal it.
+      <string id="HideShred_Name">Hide the Secure Shredder action</string>
+      <string id="HideShred_Explain">When enabled, the Secure Shredder quick action is hidden from the sidebar and users cannot reveal it.
 
 When disabled or not configured, the user decides.
 
-Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideShredderAction
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideShred
 Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
-      <string id="HideTraceWipeActions_Name">Hide the trace-wipe actions</string>
-      <string id="HideTraceWipeActions_Explain">When enabled, the Scrub Metadata quick action (the trace-wipe action in the sidebar) is hidden and users cannot reveal it.
+      <string id="HideTraceWipes_Name">Hide the trace-wipe actions</string>
+      <string id="HideTraceWipes_Explain">When enabled, the Scrub Metadata quick action (the trace-wipe action in the sidebar) is hidden and users cannot reveal it.
 
 When disabled or not configured, the user decides.
 
-Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideTraceWipeActions
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideTraceWipes
 Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
       <string id="FixAllExcludeServiceProfile_Name">Exclude the Service Profile from Fix All</string>
       <string id="FixAllExcludeServiceProfile_Explain">When enabled, Fix All (manual and automatic) never applies the Windows Service Profile recommendation. The exclusion is locked.
@@ -165,6 +198,19 @@ Type: REG_SZ per setting</string>
       <presentation id="ManagedBannerText">
         <textBox refId="ManagedBannerText_Value">
           <label>Banner message:</label>
+        </textBox>
+      </presentation>
+      <presentation id="AdminModeIdleMinutes">
+        <decimalTextBox refId="AdminModeIdleMinutes_Value" defaultValue="10">Idle minutes (1-60):</decimalTextBox>
+      </presentation>
+      <presentation id="UpdateSharePath">
+        <textBox refId="UpdateSharePath_Value">
+          <label>Share path:</label>
+        </textBox>
+      </presentation>
+      <presentation id="FleetServerUrl">
+        <textBox refId="FleetServerUrl_Value">
+          <label>Fleet server URL:</label>
         </textBox>
       </presentation>
       <presentation id="LockedSettings">

@@ -53,7 +53,7 @@ mod admx_tests;
 mod engine_tests;
 
 pub use model::FIX_ALL_EXCLUSIONS_PATH;
-pub use resolve::{LockMode, LockSource, LockState};
+pub use resolve::LockState;
 
 use engine::{PolicyEngine, SystemClock};
 use reader::{PolicyReader, PolicyRoot, RawValue, RegistryReader};
@@ -64,45 +64,82 @@ use std::sync::OnceLock;
 
 // ── Process-wide engine ──────────────────────────────────────────────────────
 
-fn engine() -> &'static PolicyEngine<RegistryReader, SystemClock> {
-    static ENGINE: OnceLock<PolicyEngine<RegistryReader, SystemClock>> = OnceLock::new();
-    ENGINE.get_or_init(|| PolicyEngine::new(RegistryReader, SystemClock::new()))
+/// Tests never read the real registry: the process-wide engine sees an empty
+/// hive. Policy behaviour is tested with injected readers (engine_tests.rs).
+#[cfg(test)]
+struct NoPolicyReader;
+#[cfg(test)]
+impl PolicyReader for NoPolicyReader {
+    fn read_values(&self, _: PolicyRoot, _: bool) -> Result<Vec<(String, RawValue)>, reader::ReadError> {
+        Ok(Vec::new())
+    }
+}
+#[cfg(test)]
+type ActiveReader = NoPolicyReader;
+#[cfg(not(test))]
+type ActiveReader = RegistryReader;
+
+fn engine() -> &'static PolicyEngine<ActiveReader, SystemClock> {
+    static ENGINE: OnceLock<PolicyEngine<ActiveReader, SystemClock>> = OnceLock::new();
+    #[cfg(test)]
+    let reader = NoPolicyReader;
+    #[cfg(not(test))]
+    let reader = RegistryReader;
+    ENGINE.get_or_init(|| PolicyEngine::new(reader, SystemClock::new()))
+}
+
+/// Contract view: every policy name set by Group Policy, else Fleet.
+pub fn effective_policy() -> wincmd_rollout::EffectivePolicy {
+    engine().effective_policy()
+}
+
+/// Is the policy registry name (for example "HideShred") set by Group Policy
+/// or Fleet? A set value of 0 still counts: Group Policy decided.
+pub fn is_policy_locked(name: &str) -> bool {
+    effective_policy().is_locked(name)
 }
 
 /// Lock state of one setting path ("app.persona"). Cheap: served from a
-/// short-lived cache. `confirmed == false` means policy state could not be
-/// determined; treat it as "cannot confirm", not as free.
+/// cache. `confirmed == false` means policy state could not be determined;
+/// treat it as "cannot confirm", not as free.
 #[allow(dead_code)]
 pub fn is_setting_locked(path: &str) -> LockState {
     engine().lock_state(path)
 }
 
 /// `Err` with a message naming the source when `path` is locked (or its policy
-/// state cannot be confirmed). For handlers that change one setting.
+/// state cannot be confirmed). Re-reads policy first. For handlers that change
+/// one setting.
 #[allow(dead_code)]
 pub fn refuse_if_locked(path: &str) -> Result<(), String> {
+    engine().invalidate();
     match resolve::write_refusal(path, &engine().lock_state(path), None, None) {
         Some(msg) => Err(msg),
         None => Ok(()),
     }
 }
 
-/// Like `refuse_if_locked` but lets an unchanged value through, for whole-
-/// document saves that echo back fields the user did not touch.
-#[allow(dead_code)]
-pub fn refuse_changed_if_locked(
-    path: &str,
-    current: Option<&Value>,
-    proposed: Option<&Value>,
+/// The settings write path: refuse a change that touches any policy-locked
+/// setting. `documents` yields the full settings JSON before and after the
+/// change; it only runs when a policy is active or its state is doubtful, so
+/// an unmanaged PC pays one cached check. Re-reads policy first.
+pub fn refuse_locked_changes(
+    documents: impl FnOnce() -> Result<(Value, Value), String>,
 ) -> Result<(), String> {
-    match resolve::write_refusal(path, &engine().lock_state(path), current, proposed) {
+    let engine = engine();
+    engine.invalidate();
+    if !engine.needs_checking() {
+        return Ok(());
+    }
+    let (before, after) = documents()?;
+    match resolve::locked_change_refusal(&engine.snapshot(), &before, &after) {
         Some(msg) => Err(msg),
         None => Ok(()),
     }
 }
 
 /// The value to show and act on: the policy overlay when locked, else the
-/// user's own value.
+/// user's own value. Never persist the result.
 #[allow(dead_code)]
 pub fn effective_setting_value(path: &str, user: Option<&Value>) -> Option<Value> {
     resolve::effective_value(&engine().lock_state(path), user)
@@ -120,8 +157,9 @@ pub fn fix_all_excluded_finding_ids() -> Vec<String> {
     }
 }
 
-/// IPC wrapper (not registered yet; see the handoff). Named differently from
-/// `settings::is_setting_locked`, which answers for signed-epoch locks.
+/// IPC wrapper for the path-level lock view (not registered yet; see the
+/// handoff). Named differently from `settings::is_setting_locked`, which
+/// answers for signed-epoch locks.
 #[allow(dead_code)]
 #[tauri::command]
 pub fn get_policy_lock(path: String) -> LockState {

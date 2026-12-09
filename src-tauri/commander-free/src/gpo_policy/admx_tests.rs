@@ -82,9 +82,13 @@ fn every_policy_has_the_right_shape_for_its_kind() {
                 assert!(!block.contains("<elements>"), "{name}");
                 assert!(attr(&block, "presentation").is_none(), "{name}");
             }
-            Some(Kind::Url { max_len }) | Some(Kind::Text { max_len }) => {
+            Some(Kind::Text { max_len }) => {
                 assert!(block.contains(&format!("<text id=\"{name}_Value\" valueName=\"{name}\"")), "{name}");
                 assert!(block.contains(&format!("maxLength=\"{max_len}\"")), "{name}: maxLength");
+            }
+            Some(Kind::Count { min, max }) => {
+                assert!(block.contains(&format!("<decimal id=\"{name}_Value\" valueName=\"{name}\"")), "{name}");
+                assert!(block.contains(&format!("minValue=\"{min}\" maxValue=\"{max}\"")), "{name}: range");
             }
             None => {
                 assert_eq!(name, LIST_POLICY);

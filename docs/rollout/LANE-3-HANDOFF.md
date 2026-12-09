@@ -1,70 +1,37 @@
-# Lane 3 handoff: Group Policy engine (Free)
+# Lane 3 handoff: Group Policy / Fleet policy engine (Free)
 
-Branch `lane/370-l3-policy`. Touches only `commander-free/src/gpo_policy.rs`, `gpo_policy/`, `resources/gpo/*`, this file.
-Nothing is registered or wired yet; the items below are the integration step.
+Branch `lane/370-l3-policy-r2` (on `feat/rollout-370`). Files: `gpo_policy.rs`, `gpo_policy/`, `rollout_policy.rs`, `resources/gpo/*`, one hook in `settings_local_write.rs`, this file. `lib.rs` untouched.
 
-## Decided contract
+## Contract alignment
 
-| Item | Value |
-| --- | --- |
-| Group Policy key | `HKLM\SOFTWARE\Policies\ServaLabs\WinCommander` |
-| Fleet key | `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy` (same value names) |
-| Generic locks | subkey `LockedSettings` under either key; value name = setting path (`app.persona`), REG_SZ data `true`/`false`/text |
-| Precedence | Group Policy value set (any non-empty value, including 0) > Fleet > user value. Fleet cannot override GP; GP binds admins. |
-| Flag type | REG_DWORD, non-zero enforces, 0 = "not enforced" (and masks the same name from Fleet) |
-| Lock kind | overlay only: the user's stored value is never changed |
+- Keys, value names, types, `fleet_settable` and the merge rule are the contract's (`wincmd_rollout::POLICY_REGISTRY` / `merge_policy`). Tests assert the Rust catalogue contains every contract policy with the same type and that `effective_policy` equals `merge_policy` on the same inputs.
+- An invalid value (wrong type, out of range, over 1024 chars) counts as "not set" for that layer, as the contract says. Consequence: a mistyped Group Policy value silently leaves the setting to Fleet or the user.
+- Group Policy value 0 still beats Fleet (per policy name).
+- Fleet cannot set `UpdateSharePath`, `FleetServerUrl`, `EnableMachineMode`.
 
-Policies (value name -> what it locks, as settings paths):
+## Implemented
 
-- `LockTelemetryOff` -> `ideal.privacy.telemetry.windowsDisabled` = true
-- `ForceSecureDNS` (REG_SZ, https only, <=512) -> `ideal.network.dns.forcedResolverUrl` = the URL (virtual path: no such field exists yet)
-- `DisableSelfDestruct` -> `ideal.privacy.selfDestruct.enabled` = false
-- `RequireStartupPin` -> `ideal.privacy.startupPin.enabled` = true
-- `ManagedBannerText` (REG_SZ) -> no lock, banner text
-- `ForceCasualPersona` -> `app.persona` = "casual"
-- `ForceGuidedInterface` -> `app.density` = "guided", `app.experienceLevel` = "simple"
-- `SkipFirstRunTour` -> `app.hasSeenMandatoryTour` = true, `app.hideTour` = true
-- `UpdatesManagedByIT` -> `app.disableUpdates` = true, `app.autoUpdate` = false
-- `HideSavedSitesPanel` / `HideFlowsPanel` / `HideProductivityPanel` -> items `server-apps` / `flows` / `productivity` required in `app.permanentlyHiddenPanels`
-- `HideLockdownAction` / `HideShredderAction` / `HideTraceWipeActions` -> items `lockdown` / `delete` / `scrubMeta` required in `app.hiddenSidebarActions` ("trace wipes" is read as the Scrub Metadata action; confirm with owner)
-- `FixAllExcludeServiceProfile` / `FixAllExcludeClipboardHistory` / `FixAllExcludeClipboardSync` -> items required in virtual list `app.fixAllExcludedFindingIds`: `services-profile`; `clipboardHistory` + `drift:clipboardHistory`; `cloudClipboard` + `drift:cloudClipboard`
+- `rollout_policy::get_effective_policy` / `is_setting_locked(name)` / `is_setting_locked_cmd`: real (policy-name level, any set value incl. 0 counts as locked).
+- Path-level locks (what a policy locks in the settings document): `gpo_policy::is_setting_locked(path) -> LockState {locked, confirmed, source: groupPolicy|fleet|none, mode: replace|requireItems|subtree, value, policy}`.
+- Write refusal: `settings_local_write.rs::validate` now calls `gpo_policy::refuse_locked_changes`, which re-reads policy and refuses any changed locked path with a message naming Group Policy or Fleet. Unchanged echoed fields pass. Locks are an overlay: nothing here ever rewrites the user's stored value, so removing a policy returns the user's own value.
+- Cache 60 s (contract), re-read on every settings write. Unreadable key: last good locks stay (stale), other catalogue settings are refused as "can't confirm" until a read succeeds (retry after 1 s). Never panics on a poisoned lock.
 
-Lock modes in the result: `replace` (value is the forced value), `requireItems` (value is the list of forced items; the user's own items stay editable and are unioned in), `subtree` (an ancestor path is locked via `LockedSettings`).
+## Policies beyond the contract registry (need adding to `POLICY_REGISTRY` by the integrator, or they stay Group Policy / registry only)
 
-## Rust API (`gpo_policy`)
+`ForceCasualPersona`, `ForceGuidedInterface`, `SkipFirstRunTour`, `UpdatesManagedByIT`, `HideSavedSitesPanel`, `HideFlowsPanel`, `HideProductivityPanel`, `FixAllExcludeServiceProfile`, `FixAllExcludeClipboardHistory`, `FixAllExcludeClipboardSync` (all DWORD flags, Fleet settable), plus the `LockedSettings` subkey (Group Policy only; Fleet ignores it).
 
-- `is_setting_locked(path) -> LockState { locked, confirmed, source: groupPolicy|fleet|none, mode, value, policy }`. `confirmed == false` means "cannot confirm" (unreadable key or malformed policy value); never treat it as free.
-- `refuse_if_locked(path) -> Result<(), String>`; `refuse_changed_if_locked(path, current, proposed)` lets unchanged values through for whole-document saves.
-- `effective_setting_value(path, user) -> Option<Value>`.
-- `fix_all_excluded_finding_ids() -> Vec<String>`.
-- `#[tauri::command] get_policy_lock(path)`. Deliberately NOT named `is_setting_locked`: `settings::is_setting_locked` already exists (signed-epoch locks, used by `useSettings.ts`).
-- `get_managed_policy` is unchanged in shape; it now also reports the new names (canonical case).
-- Cache: 5 s on success, 1 s retry after a failed read; a failed read keeps the last good locks (stale) and reports other paths as unconfirmed.
+What each locks (settings paths): see `gpo_policy/model.rs` (`POLICIES`). Notable: `HideLockdown`/`HideShred`/`HideTraceWipes` require items `lockdown`/`delete`/`scrubMeta` in `app.hiddenSidebarActions` (trace wipes read as the Scrub Metadata action; confirm); `ForceSecureDNS` locks virtual path `ideal.network.dns.forcedResolverUrl` (no such settings field yet); Fix All exclusions are the virtual list `app.fixAllExcludedFindingIds` (`gpo_policy::fix_all_excluded_finding_ids()`: `services-profile`, `clipboardHistory`, `cloudClipboard` and their `drift:` variants).
 
-## Integration needed (not done here)
+## Integration still needed (not done here)
 
-lib.rs
-1. Register `gpo_policy::get_policy_lock` next to `gpo_policy::get_managed_policy` (line ~3144).
+1. `lib.rs`: register `gpo_policy::get_policy_lock` (path-level lock view for the UI) next to `get_managed_policy`. Not registered by this lane.
+2. `settings::is_path_locked` (signed-epoch locks) is separate; `gpo_policy::is_setting_locked` is deliberately a different name.
+3. `updater.rs` ~220 reads `settings.app.disable_updates` directly and bypasses the overlay: use `gpo_policy::effective_setting_value("app.disableUpdates", ..)` (and `app.autoUpdate`).
+4. `RequireStartupPin` forces `startupPin.enabled = true`; `settings.rs` ~3410 rejects enabling with no PIN hash, so the app must prompt PIN setup.
+5. Frontend (Lane 4): `useManagedPolicy.ts` `LOCK_MAP`; panel/sidebar visibility unions (`requireItems` values) into `permanentlyHiddenPanels` / `hiddenSidebarActions`; persona/interface switches disabled when `app.persona` / `app.density` locked (both density and legacy `experienceLevel` are locked together); Fix All filter by excluded ids; tour via `app.hideTour`.
+6. Backend entry-point guards for Lockdown / Shred / trace wipes (Lane 4) should call `rollout_policy::is_setting_locked("HideLockdown")` style checks plus admin mode.
+7. Fleet agent (Lane 5): the FleetPolicy key must be SYSTEM/Administrators write only. Free reads it with the 64-bit view.
 
-settings.rs (write path)
-2. `is_path_locked` (line ~3556) should also OR in `gpo_policy::is_setting_locked(path).locked`.
-3. Call `gpo_policy::refuse_changed_if_locked(path, current, proposed)` for every changed leaf in `patch_settings`/`local_write` (return the Err string to the UI as-is; it names the source). Importing a settings file and profile import go through the same check.
-4. On read, apply `effective_setting_value` as an overlay for returned settings (do not persist it).
-5. `RequireStartupPin` with no `real_hash` is rejected at settings.rs ~3410: the policy forces enabled=true, so the app must prompt PIN setup instead of failing.
+## Template
 
-updater.rs
-6. Line ~220 reads `settings.app.disable_updates` directly and would bypass the overlay: use the effective value (`app.disableUpdates`) there and for `app.autoUpdate`.
-
-Frontend
-7. `useManagedPolicy.ts` `LOCK_MAP` only maps `LockTelemetryOff -> telemetry`; extend it or (better) call `get_policy_lock` per setting path.
-8. Fix All (`automaticFixAll.ts`, manual Fix All in the dashboard): filter out findings whose id is in `fix_all_excluded_finding_ids()` (ids include `drift:` variants).
-9. Panel and sidebar visibility (`visibilityDefaults.ts`, `RightSidebar.tsx`, `VisibilityTable.tsx`): union forced items into `permanentlyHiddenPanels` / `hiddenSidebarActions` and show those rows as locked.
-10. `PersonaSwitch.tsx` / `ExperienceLevelSwitch.tsx`: disable and show "managed" when `app.persona` / `app.density` are locked. Both `app.density` and legacy `app.experienceLevel` are locked together.
-11. Tour: respect `app.hideTour` / `app.hasSeenMandatoryTour` overlay in `GuideHost.tsx`.
-
-Fleet side
-12. Whatever writes `FleetPolicy` (commander-svc / Fleet agent) should ACL the key admin/SYSTEM-write only and use the same value names. Free only reads it. GP and Fleet are read with the 64-bit registry view.
-
-## Template install
-
-`resources/gpo/commander.admx` + `en-US/commander.adml` -> `%SystemRoot%\PolicyDefinitions` or the central store. Namespace, `supportedOn` child element (`windows:SUPPORTED_Windows_10_0`) and the ADML `presentationTable` were corrected in this lane; the old file used a non-Microsoft namespace and would not load. A real load in Group Policy Management / `gpedit.msc` is still unverified: do it on a VM (not on the live-enrolled PC).
+`resources/gpo/commander.admx` + `en-US/commander.adml`: Microsoft namespace, `supportedOn` as a child element (`windows:SUPPORTED_Windows_10_0`), presentation table, `decimal`/`text`/`list` elements. 24 policies = 23 catalogue + `LockedSettings`. Not yet loaded in a real Group Policy console: verify on a VM (never on the live-enrolled PC).

@@ -25,11 +25,12 @@ pub const FIX_ALL_EXCLUSIONS_PATH: &str = "app.fixAllExcludedFindingIds";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// DWORD; non-zero enforces. 0 or absent = not enforced.
+    /// REG_DWORD, non-zero is true. Effects apply only when true; a 0 is still
+    /// "set" (it wins over Fleet) but locks nothing.
     Flag,
-    /// REG_SZ that must be an https:// URL.
-    Url { max_len: usize },
-    /// Free text, informational.
+    /// REG_DWORD within an inclusive range.
+    Count { min: u32, max: u32 },
+    /// REG_SZ / REG_EXPAND_SZ, at most `max_len` characters.
     Text { max_len: usize },
 }
 
@@ -65,6 +66,8 @@ impl Effect {
 pub struct PolicyDef {
     pub name: &'static str,
     pub kind: Kind,
+    /// May the Fleet layer set it? Provisioning inputs may not.
+    pub fleet_settable: bool,
     pub effects: &'static [Effect],
 }
 
@@ -72,6 +75,16 @@ const fn flag(name: &'static str, effects: &'static [Effect]) -> PolicyDef {
     PolicyDef {
         name,
         kind: Kind::Flag,
+        fleet_settable: true,
+        effects,
+    }
+}
+
+const fn text(name: &'static str, fleet_settable: bool, effects: &'static [Effect]) -> PolicyDef {
+    PolicyDef {
+        name,
+        kind: Kind::Text { max_len: 1024 },
+        fleet_settable,
         effects,
     }
 }
@@ -97,19 +110,22 @@ const fn set_str(path: &'static str, v: &'static str) -> Effect {
 pub const HIDDEN_PANELS_PATH: &str = "app.permanentlyHiddenPanels";
 pub const HIDDEN_ACTIONS_PATH: &str = "app.hiddenSidebarActions";
 
+/// The first 13 rows are the 3.7.0 contract registry
+/// (`wincmd_rollout::POLICY_REGISTRY`; a test keeps them identical). The rest
+/// are Lane 3 additions that the contract registry does not list yet.
 pub const POLICIES: &[PolicyDef] = &[
     flag(
         "LockTelemetryOff",
         &[set_bool("ideal.privacy.telemetry.windowsDisabled", true)],
     ),
-    PolicyDef {
-        name: "ForceSecureDNS",
-        kind: Kind::Url { max_len: 512 },
-        effects: &[Effect::Set {
+    text(
+        "ForceSecureDNS",
+        true,
+        &[Effect::Set {
             path: "ideal.network.dns.forcedResolverUrl",
             value: Forced::FromPolicy,
         }],
-    },
+    ),
     flag(
         "DisableSelfDestruct",
         &[set_bool("ideal.privacy.selfDestruct.enabled", false)],
@@ -118,11 +134,26 @@ pub const POLICIES: &[PolicyDef] = &[
         "RequireStartupPin",
         &[set_bool("ideal.privacy.startupPin.enabled", true)],
     ),
+    text("ManagedBannerText", true, &[]),
+    flag("HideLockdown", &[require(HIDDEN_ACTIONS_PATH, &["lockdown"])]),
+    flag("HideShred", &[require(HIDDEN_ACTIONS_PATH, &["delete"])]),
+    flag("HideTraceWipes", &[require(HIDDEN_ACTIONS_PATH, &["scrubMeta"])]),
+    flag("AdminModeAllowed", &[]),
     PolicyDef {
-        name: "ManagedBannerText",
-        kind: Kind::Text { max_len: 256 },
+        name: "AdminModeIdleMinutes",
+        kind: Kind::Count { min: 1, max: 60 },
+        fleet_settable: true,
         effects: &[],
     },
+    text("UpdateSharePath", false, &[]),
+    text("FleetServerUrl", false, &[]),
+    PolicyDef {
+        name: "EnableMachineMode",
+        kind: Kind::Flag,
+        fleet_settable: false,
+        effects: &[],
+    },
+    // ── Lane 3 additions ────────────────────────────────────────────────────
     flag("ForceCasualPersona", &[set_str("app.persona", "casual")]),
     // density wins when set; experienceLevel is the legacy fallback it reads.
     flag(
@@ -154,18 +185,6 @@ pub const POLICIES: &[PolicyDef] = &[
     flag(
         "HideProductivityPanel",
         &[require(HIDDEN_PANELS_PATH, &["productivity"])],
-    ),
-    flag(
-        "HideLockdownAction",
-        &[require(HIDDEN_ACTIONS_PATH, &["lockdown"])],
-    ),
-    flag(
-        "HideShredderAction",
-        &[require(HIDDEN_ACTIONS_PATH, &["delete"])],
-    ),
-    flag(
-        "HideTraceWipeActions",
-        &[require(HIDDEN_ACTIONS_PATH, &["scrubMeta"])],
     ),
     flag(
         "FixAllExcludeServiceProfile",
