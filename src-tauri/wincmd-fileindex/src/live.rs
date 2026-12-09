@@ -67,6 +67,12 @@ impl LiveVolume {
         self.table.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// True while no reader holds the table: a writer could start now.
+    #[cfg(test)]
+    pub(crate) fn can_be_written_now(&self) -> bool {
+        self.table.try_write().is_ok()
+    }
+
     fn write(&self) -> RwLockWriteGuard<'_, Table> {
         self.table.write().unwrap_or_else(|e| e.into_inner())
     }

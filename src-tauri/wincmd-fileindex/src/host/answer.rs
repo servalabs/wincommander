@@ -6,9 +6,7 @@ use super::state::Volume;
 use super::walk;
 use super::{HostAnswer, HostKind, HostOrder, HostQuery};
 use crate::gate::FolderGate;
-use crate::index::VolumeIndex;
 use crate::query::{self, Clock, Kind, Order, Query};
-use crate::FileHit;
 
 /// Typed filters replace the same limit typed in the text, so a caller's own controls
 /// always win over what a person happened to type.
@@ -73,29 +71,10 @@ pub(super) fn answer(
     let wanted = offset.saturating_add(limit).saturating_add(1);
     let now = request.now_unix.min(u32::MAX as u64) as u32;
 
-    // Rows are read through these guards after the merge, so each volume's table stays
-    // fixed for the whole answer, gate checks included.
-    let tables: Vec<_> = volumes.iter().map(|volume| volume.live.read()).collect();
-    let indexes: Vec<&VolumeIndex> = tables.iter().map(|table| &table.index).collect();
-    let visible = walk::visible_hits(&indexes, &query, wanted, now, gate);
+    // No table lock is held across the gate; see `walk`.
+    let visible = walk::visible_hits(volumes, &query, wanted, now, gate);
     let has_more = visible.len() > offset.saturating_add(limit);
-    let hits = visible
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|(number, hit)| {
-            let index = indexes[number];
-            let row = hit.row as usize;
-            FileHit {
-                path: index.path(row),
-                name: index.name(row).to_owned(),
-                size: index.size(row),
-                modified: index.modified(row),
-                is_directory: index.is_directory(row),
-                score: hit.score,
-            }
-        })
-        .collect();
+    let hits = visible.into_iter().skip(offset).take(limit).collect();
     HostAnswer::Ready {
         hits,
         has_more,

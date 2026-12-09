@@ -20,6 +20,12 @@ pub enum Verdict {
 /// holds it, e.g. `C:\Users\Meera\Documents`, or `C:\` for a volume root.
 pub trait FolderGate {
     fn check(&mut self, folder: &str) -> Verdict;
+
+    /// Asked before the host repeats a scan to look deeper. `false` once the gate's budget
+    /// is spent, so a slow gate cannot also buy extra scans. It must not start a clock.
+    fn has_budget(&mut self) -> bool {
+        true
+    }
 }
 
 /// For callers whose rights need no per-folder check (elevated administrators).

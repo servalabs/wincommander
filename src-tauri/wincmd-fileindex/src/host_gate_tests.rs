@@ -7,33 +7,60 @@ use super::*;
 use crate::gate::{FolderGate, Verdict};
 
 /// Answers from a deny list and records every folder it was asked about.
-struct Counting {
+struct Counting<'a> {
     denied: Vec<String>,
     asked: Vec<String>,
     stop_after: Option<usize>,
+    /// When set, only this folder is allowed (whatever `denied` says).
+    only_allowed: Option<String>,
+    /// For each check: were the tables free for a writer while the gate ran?
+    tables_free: Option<&'a FileIndexHost>,
+    free_during: Vec<bool>,
+    /// What `has_budget` answers.
+    budget_left: bool,
 }
 
-impl Counting {
+impl Counting<'_> {
     fn denying(denied: &[&str]) -> Self {
         Self {
             denied: denied.iter().map(|d| (*d).to_owned()).collect(),
             asked: Vec::new(),
             stop_after: None,
+            only_allowed: None,
+            tables_free: None,
+            free_during: Vec::new(),
+            budget_left: true,
         }
+    }
+
+    fn allowing_only(folder: &str) -> Self {
+        let mut gate = Self::denying(&[]);
+        gate.only_allowed = Some(folder.to_owned());
+        gate
     }
 }
 
-impl FolderGate for Counting {
+impl FolderGate for Counting<'_> {
     fn check(&mut self, folder: &str) -> Verdict {
         if self.stop_after.is_some_and(|n| self.asked.len() >= n) {
             return Verdict::Stop;
         }
         self.asked.push(folder.to_owned());
+        if let Some(host) = self.tables_free {
+            self.free_during.push(host.tables_are_free());
+        }
+        if let Some(only) = &self.only_allowed {
+            return if only.eq_ignore_ascii_case(folder) { Verdict::Allow } else { Verdict::Deny };
+        }
         if self.denied.iter().any(|d| d.eq_ignore_ascii_case(folder)) {
             Verdict::Deny
         } else {
             Verdict::Allow
         }
+    }
+
+    fn has_budget(&mut self) -> bool {
+        self.budget_left
     }
 }
 
@@ -225,4 +252,70 @@ fn one_match_per_folder_costs_one_check_per_hit_plus_one_for_more() {
     assert_eq!(paths.len(), 5);
     assert!(has_more);
     assert_eq!(gate.asked.len(), 6);
+}
+
+#[test]
+fn no_table_lock_is_held_while_the_gate_runs() {
+    let rig = rig(&broad_rows(40, 10));
+    // Wait for the build with an open gate, then watch the locks from inside a gate.
+    rig.paths(&query("report"));
+    let mut gate = Counting::denying(&[]);
+    gate.tables_free = Some(&rig.host);
+    let mut request = query("report");
+    request.limit = 20;
+    let (paths, _) = ask_gated(&rig, &request, &mut gate);
+    assert!(!paths.is_empty());
+    assert!(!gate.free_during.is_empty());
+    assert!(gate.free_during.iter().all(|free| *free), "a table was locked during a gate call");
+}
+
+#[test]
+fn a_deep_page_is_filled_from_the_ranked_list() {
+    let rig = rig(&broad_rows(40, 40));
+    let mut request = query("report");
+    request.limit = 5;
+    request.offset = 30;
+    let (paths, has_more) = ask_gated(&rig, &request, &mut Counting::denying(&[]));
+    assert_eq!(paths.len(), 5);
+    assert!(has_more);
+}
+
+#[test]
+fn the_ceiling_ends_the_search_with_a_short_page_and_never_shows_unchecked_names() {
+    let folders = (super::walk::MAX_CANDIDATES + 808) as u64;
+    let rig = rig(&broad_rows(folders, folders));
+    let last = format!(r"C:\dir{}", folders - 1);
+    let mut gate = Counting::allowing_only(&last);
+    let mut request = query("report");
+    request.limit = 5;
+    let (paths, has_more) = ask_gated(&rig, &request, &mut gate);
+    // The one visible name ranks beyond the candidate ceiling, so it is not offered.
+    assert!(paths.is_empty() && !has_more);
+    assert!(gate.asked.len() <= super::walk::MAX_CANDIDATES);
+    assert!(!gate.asked.contains(&last));
+}
+
+#[test]
+fn a_stop_during_the_deeper_round_leaves_the_page_empty_not_unchecked() {
+    let rig = rig(&broad_rows(60, 60));
+    let mut gate = Counting::allowing_only(r"C:\dir59");
+    gate.stop_after = Some(10);
+    let mut request = query("report");
+    request.limit = 5;
+    let (paths, has_more) = ask_gated(&rig, &request, &mut gate);
+    // Six folders are decided in the first round; the deeper round stops after ten.
+    assert_eq!(gate.asked.len(), 10);
+    assert!(paths.is_empty() && !has_more);
+}
+
+#[test]
+fn a_spent_budget_forbids_the_deeper_scan() {
+    let rig = rig(&broad_rows(60, 60));
+    let mut gate = Counting::allowing_only(r"C:\dir59");
+    gate.budget_left = false;
+    let mut request = query("report");
+    request.limit = 5;
+    let (paths, has_more) = ask_gated(&rig, &request, &mut gate);
+    assert_eq!(gate.asked.len(), 6, "only the first round's candidates were checked");
+    assert!(paths.is_empty() && !has_more);
 }

@@ -297,15 +297,22 @@ the check. Both rules are applied after ranking and before paging, so neither a
 page nor its "more results" flag reveals an excluded name. Each distinct
 folder is checked at most once per search and only as far as needed to fill the
 page and learn whether more remain, so the cost follows the page, not the
-number of matches; at most 8192 ranked candidates are examined per search.
+number of matches. No lock on the file-name table is held while a folder is
+checked, so a slow check cannot stall the journal or other searches. A search
+looks at the first 8192 ranked candidates, or at the first offset + limit + 1
+when a deep page needs more; if the page is still short it repeats the ranked
+scan once, at that depth, and no more than that.
 
 Semantics, stated deliberately. Only the immediate parent is tested. A caller
 who can list a folder but not its parent sees the folder's entries, as in
 Explorer, because Windows grants traversal through ancestors by default; a
 caller whose token lacks that traversal privilege fails the open and sees less.
 The check fails closed: an impersonation, open or path failure, a folder that no
-longer exists, or a budget overrun (1.5 seconds of folder checks per search)
-hides the result. When the budget runs out the search stops checking and hides
+longer exists, a path containing U+FFFD (the index's stand-in for an unpaired
+surrogate, which could name a different folder), or a budget overrun hides the
+result. The budget is 1.5 seconds of wall-clock time from a search's first
+folder check to its end, so it also covers the repeated scan, which is not
+started once the budget is spent. When the budget runs out the search stops checking and hides
 every result whose folder was not yet checked, and the reply stays well formed;
 a very broad query on a caller who can list little may therefore return a short
 page and no "more results" flag. Elevated administrators skip the check. There

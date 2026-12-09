@@ -21,6 +21,10 @@
 //! passes, as they would in Explorer, because Windows grants traverse through ancestors by
 //! default (`SeChangeNotifyPrivilege`). A token without that privilege fails the open, which
 //! only hides more. Every failure of any kind is a refusal. Paths and names are never logged.
+//!
+//! The budget is wall-clock time from the first folder check of a search to the end of that
+//! search, so it also covers any deeper re-scan the engine makes in between. The engine asks
+//! `has_budget` before such a re-scan and does not start one once the budget is spent.
 use std::time::{Duration, Instant};
 
 use wincmd_fileindex::{FolderGate, Verdict};
@@ -68,9 +72,15 @@ struct Budget {
 }
 
 impl Budget {
+    /// Starts the clock if it has not started.
     fn is_spent(&mut self, now: Instant) -> bool {
         let length = self.length;
         now >= *self.deadline.get_or_insert(now + length)
+    }
+
+    /// Never starts the clock: a search that has not asked yet has spent nothing.
+    fn has_run_out(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
     }
 }
 
@@ -119,17 +129,23 @@ impl FolderGate for CallerFolderGate {
             _ => Verdict::Deny,
         }
     }
+
+    fn has_budget(&mut self) -> bool {
+        !self.budget.has_run_out(Instant::now())
+    }
 }
 
 /// `C:\Users\x` as `\GLOBAL??\C:\Users\x`, in UTF-16. Only drive-absolute folders exist on
 /// an indexed volume; anything else, and anything too long for a native name, is `None`.
+/// So is any path containing U+FFFD: the index decodes an unpaired surrogate in a file name
+/// as U+FFFD, so such a path could name a different real folder than the one it came from.
 pub(crate) fn global_path(folder: &str) -> Option<Vec<u16>> {
     let bytes = folder.as_bytes();
     let is_drive_absolute = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && bytes[2] == b'\\';
-    if !is_drive_absolute || folder.contains('\0') {
+    if !is_drive_absolute || folder.contains(['\0', '\u{FFFD}']) {
         return None;
     }
     let rooted = format!(r"\GLOBAL??\{}:{}", bytes[0].to_ascii_uppercase() as char, &folder[2..]);

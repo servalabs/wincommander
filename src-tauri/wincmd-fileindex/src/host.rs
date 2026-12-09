@@ -165,6 +165,17 @@ impl FileIndexHost {
         answer::answer(&ready, request, gate)
     }
 
+    /// True when no loaded table is held by a reader, i.e. a journal writer could run.
+    #[cfg(test)]
+    pub(crate) fn tables_are_free(&self) -> bool {
+        use state::Slot;
+        let state = self.inner.lock();
+        state.slots.values().all(|slot| match slot {
+            Slot::Ready(volume) => volume.live.can_be_written_now(),
+            _ => true,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn loaded_drives(&self) -> Vec<char> {
         use state::Slot;
