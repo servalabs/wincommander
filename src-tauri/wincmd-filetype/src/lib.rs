@@ -216,7 +216,7 @@ pub fn detect_head(b: &[u8]) -> Option<&'static str> {
 fn bmff_brand(b: &[u8]) -> &'static str {
     let size = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
     let end = size.clamp(16, b.len());
-    let compatible: Vec<&[u8]> = b.get(16..end).unwrap_or(&[]).chunks_exact(4).collect();
+    let compatible: Vec<&[u8; 4]> = b.get(16..end).unwrap_or(&[]).as_chunks::<4>().0.iter().collect();
     match &b[8..12] {
         b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" => "heic",
         b"mif1" | b"msf1" => {
