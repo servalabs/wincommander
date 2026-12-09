@@ -278,6 +278,10 @@ export interface ToggleDef {
    *  manual switch in its panel. */
   excludeFromFixAll?: boolean;
 
+  /** Like `excludeFromFixAll`, but only for the listed personas: the toggle stays in Fix All
+   *  for everyone else. Casual Fix All does not touch Disable Clipboard Sync. */
+  excludeFromFixAllPersonas?: ThreatPersona[];
+
   /** Radar finding category. Only used when radar: true.
    *  Determines grouping in the scan results. */
   radarCategory?: "privacy" | "performance" | "annoyance";

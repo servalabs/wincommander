@@ -6,6 +6,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { showSuccess, showError } from "../../utils/toast";
 import useBackend from "../../hooks/useBackend";
 import { usePatchSettings, useSettingsQuery } from "../../hooks/queries/useSettingsQuery";
+import { getRolloutAccess } from "../../lib/rolloutStore";
+import { ACCESS_OPEN, isFeatureShown, type RolloutAccess } from "../../lib/rolloutPolicy";
+import { withoutHiddenTraceWipes } from "./traceWipePolicy";
 import { STANDARD_CATEGORIES, DEEP_DFIR_CATEGORIES, VIEW_ONLY_CATEGORIES, ACTION_CATEGORIES, SCHEDULABLE_CATEGORIES, type CleanupCategory } from "./cleanupCategories";
 import { getAutoScheduleInterval } from "./autoSchedulePolicy";
 import { createCleanupScheduleReadGate } from "./cleanupScheduleReadGate";
@@ -199,9 +202,11 @@ interface CleanupScanOptions {
     entitlementsReady: boolean;
     migrationEnabled: boolean;
     auxiliaryStateEnabled?: boolean;
+    /** Policy and administrator state, passed by the panel (a hook-free default keeps test harnesses simple). */
+    rolloutAccess?: RolloutAccess;
 }
 
-export function useCleanupScan({ schedulesEnabled, entitlementsReady, migrationEnabled, auxiliaryStateEnabled = true }: CleanupScanOptions) {
+export function useCleanupScan({ schedulesEnabled, entitlementsReady, migrationEnabled, auxiliaryStateEnabled = true, rolloutAccess = ACCESS_OPEN }: CleanupScanOptions) {
     const requestConfirm = useAppConfirm();
     const backend = useBackend(true);
     const { data: settings } = useSettingsQuery();
@@ -718,14 +723,15 @@ export function useCleanupScan({ schedulesEnabled, entitlementsReady, migrationE
         // VIEW_ONLY_CATEGORIES (Process Review + SRUM) render in their own
         // dedicated "System Monitoring — view only" section below; including
         // them here would duplicate the cards in the main scan grid.
-        const merged = [...STANDARD_CATEGORIES, ...DEEP_DFIR_CATEGORIES];
+        // HideTraceWipes (policy) removes the forensic trace categories for staff.
+        const merged = withoutHiddenTraceWipes([...STANDARD_CATEGORIES, ...DEEP_DFIR_CATEGORIES], rolloutAccess);
         const fast = merged.filter((category) => !slowIds.has(category.id));
         const slow = merged.filter((category) => slowIds.has(category.id));
         return [...fast, ...slow];
-    }, []);
+    }, [rolloutAccess]);
     const allTraceCategories = useMemo(
-        () => [...STANDARD_CATEGORIES, ...DEEP_DFIR_CATEGORIES, ...VIEW_ONLY_CATEGORIES],
-        []
+        () => [...withoutHiddenTraceWipes([...STANDARD_CATEGORIES, ...DEEP_DFIR_CATEGORIES], rolloutAccess), ...VIEW_ONLY_CATEGORIES],
+        [rolloutAccess]
     );
 
     // Summary stats for the cleanup header bar — counts across all scan categories
@@ -1004,6 +1010,11 @@ export function useCleanupScan({ schedulesEnabled, entitlementsReady, migrationE
             skipped: 0,
             failed: 0,
         };
+        // The shortcut creates recurring trace wipes; HideTraceWipes removes it for staff.
+        if (!isFeatureShown(getRolloutAccess(), "traceWipes")) {
+            summary.skipped = SCHEDULABLE_CATEGORIES.length;
+            return summary;
+        }
         if (scheduleMutationBusy.current || otherUserClearBusy.current || !canAutoSetCleanupSchedules(schedulesEnabled, visibleScheduleState, migrationIncomplete, autoSetScheduleIds.size > 0)) {
             if (migrationIncomplete) showError("Resolve the scheduled cleanup upgrade before using Auto-set.");
             summary.skipped = SCHEDULABLE_CATEGORIES.length;

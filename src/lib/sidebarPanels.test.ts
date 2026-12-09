@@ -6,6 +6,7 @@ import type { CapabilityBundle, Density } from "../types/persona";
 import { getPersona, type AppSettings, type ThreatPersona } from "../types/settings";
 import { getCapabilitiesForSettings, getDensityForSettings } from "./personaMigration";
 import { isSidebarPanelShown } from "./sidebarPanels";
+import { deriveAccess } from "./rolloutPolicy";
 import { normalizeStartupSettings } from "./startupHydration";
 import { DEFAULT_ALWAYS_PANELS } from "./visibilityDefaults";
 
@@ -99,5 +100,36 @@ describe("always-hidden panels on a new install", () => {
 
     const rail = railPanels(revealed);
     for (const id of ALWAYS_HIDDEN) expect(rail).toContain(id);
+  });
+});
+
+describe("3.7.0 rollout: panels hidden by policy", () => {
+  const state = {
+    permanentlyHiddenPanels: [] as string[],
+    lockedPanelIds: [] as string[],
+    borrowedActive: false,
+    showUnlockedPanels: false,
+    isAdmin: true,
+    secretSettingsRevealed: true,
+  };
+  const staff = deriveAccess(
+    { values: { HideLockdown: { value: true, source: "group" } }, lockedByGroup: ["HideLockdown"], lockedByFleet: [] },
+    { active: false, available: true },
+  );
+  const admin = deriveAccess(staff.policy, { active: true, available: true });
+
+  test("staff lose Saved Sites, Flows, Productivity and Secret Settings even when the person revealed them", () => {
+    for (const id of ["server-apps", "flows", "productivity", "secret"] as const) {
+      expect(isSidebarPanelShown(id, { ...state, rollout: staff })).toBe(false);
+    }
+    expect(isSidebarPanelShown("dashboard", { ...state, rollout: staff })).toBe(true);
+    expect(isSidebarPanelShown("privacy", { ...state, rollout: staff })).toBe(true);
+  });
+
+  test("an administrator session reveals them; no rollout state changes nothing", () => {
+    for (const id of ["server-apps", "flows", "productivity", "secret"] as const) {
+      expect(isSidebarPanelShown(id, { ...state, rollout: admin })).toBe(true);
+      expect(isSidebarPanelShown(id, state)).toBe(true);
+    }
   });
 });

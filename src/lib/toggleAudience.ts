@@ -7,6 +7,8 @@ import { getByPath, getToggleVisibility, type Tier, type ToggleDef } from "../ty
 import { getCapabilitiesForSettings, getDensityForSettings } from "./personaMigration";
 import { isPanelSurfaceVisible, type PanelSurface } from "./panelSurfaces";
 import { isVisible, type VisibilityCtx } from "./visibility";
+import { toggleLockInfo, type RolloutAccess } from "./rolloutPolicy";
+import { getRolloutAccess } from "./rolloutStore";
 
 /** False only when the probe confirmed the product the toggle controls is absent. */
 export function isToggleApplicable(
@@ -54,6 +56,10 @@ export interface ToggleAudience extends VisibilityCtx {
   canUse: (tier: Tier) => boolean;
   /** Settings the audience was built from; used for product-applicability gates. */
   settings: AppSettings | null | undefined;
+  /** Group Policy / Fleet locks and the administrator session (3.7.0 rollout). */
+  rollout: RolloutAccess;
+  /** Staff on a managed PC cannot run administrator-only changes, so Fix All skips them. */
+  skipAdminOnly: boolean;
 }
 
 /** Without a licence check, only free toggles are usable (fail closed). */
@@ -61,8 +67,16 @@ const FREE_ONLY = (tier: Tier) => tier === "free";
 
 export function getToggleAudience(
   appSettings: AppSettings | null | undefined,
-  options: { canUse?: (tier: Tier) => boolean; dependencies?: Set<string> } = {},
+  options: {
+    canUse?: (tier: Tier) => boolean;
+    dependencies?: Set<string>;
+    /** Defaults to the shared rollout state. */
+    rollout?: RolloutAccess;
+    /** Whether this window runs with an administrator token. Unknown counts as not elevated. */
+    isAdmin?: boolean | null;
+  } = {},
 ): ToggleAudience {
+  const rollout = options.rollout ?? getRolloutAccess();
   return {
     density: getDensityForSettings(appSettings),
     persona: getPersona(appSettings),
@@ -72,6 +86,8 @@ export function getToggleAudience(
     isServerSku: appSettings?.current?.tweaks?.server?.isServerSku === true,
     canUse: options.canUse ?? FREE_ONLY,
     settings: appSettings,
+    rollout,
+    skipAdminOnly: rollout.staffRestricted && options.isAdmin !== true,
   };
 }
 
@@ -104,6 +120,8 @@ export function isToggleShownTo(audience: ToggleAudience, toggle: ToggleDef): bo
 
 /** Shown and switchable by this user: the basis for scores and Auto Heal. */
 export function isToggleUsableBy(audience: ToggleAudience, toggle: ToggleDef): boolean {
+  // A value Group Policy or Fleet locked cannot be switched here, by anyone.
+  if (toggleLockInfo(audience.rollout.policy, toggle.id).locked) return false;
   return isToggleShownTo(audience, toggle) && audience.canUse(toggle.tier);
 }
 
@@ -113,7 +131,10 @@ export function isToggleUsableBy(audience: ToggleAudience, toggle: ToggleDef): b
  * from Fix All is never listed or applied there.
  */
 export function isToggleOfferedTo(audience: ToggleAudience, toggle: ToggleDef): boolean {
-  return !toggle.excludeFromFixAll && isToggleUsableBy(audience, toggle);
+  if (toggle.excludeFromFixAll) return false;
+  if (toggle.excludeFromFixAllPersonas?.includes(audience.persona)) return false;
+  if (audience.skipAdminOnly && toggle.needsAdmin) return false;
+  return isToggleUsableBy(audience, toggle);
 }
 
 /**

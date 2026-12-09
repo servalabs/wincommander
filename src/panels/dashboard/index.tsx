@@ -4,6 +4,9 @@ import { useAppState } from "../../context/AppContext";
 import { useCameraPresence } from "../../hooks/useCameraPresence";
 import { reportSettingsWriteFailure } from "../../lib/settingsWriteRecovery";
 import useVisibility from "../../hooks/useVisibility";
+import { useRolloutAccess } from "../../lib/rolloutStore";
+import { areUpdatesManagedByIt } from "../../lib/rolloutPolicy";
+import UpdatesManagedByIt from "../../components/UpdatesManagedByIt";
 import { executeBackendCommand, useBackend } from "../../hooks/useBackend";
 import { useServiceChanges } from "../../hooks/useServiceChanges";
 import { beginOperation } from "../../context/OperationContext";
@@ -142,9 +145,15 @@ export default function DashboardPanel() {
   });
   // One gate for every toggle this dashboard lists or applies; rebuilt on any
   // persona, density, capability, module or licence change.
+  const rolloutAccess = useRolloutAccess();
   const toggleAudience = useMemo(
-    () => getToggleAudience(appSettings, { canUse, dependencies: visibility.dependencies }),
-    [appSettings, canUse, visibility.dependencies],
+    () => getToggleAudience(appSettings, {
+      canUse,
+      dependencies: visibility.dependencies,
+      rollout: rolloutAccess,
+      isAdmin: systemInfo?.isAdmin,
+    }),
+    [appSettings, canUse, visibility.dependencies, rolloutAccess, systemInfo?.isAdmin],
   );
   const toggleAudienceRef = useRef(toggleAudience);
   toggleAudienceRef.current = toggleAudience;
@@ -348,7 +357,9 @@ export default function DashboardPanel() {
   // Attention shows a single row instead of a separate Free + Pro row; its Fix
   // opens the combined Free→Pro UpdateFlowDialog. "available" = auto-update OFF,
   // "staged" = downloaded+verified, "ready" = installed, awaiting relaunch.
+  const updatesManagedByIt = areUpdatesManagedByIt(rolloutAccess);
   const combinedUpdateFinding = useMemo<ScanFinding | null>(() => {
+    if (updatesManagedByIt) return null;
     if (!freeUpdatePending && !proUpdateAvailable) return null;
     return {
       id: "wincommander-update",
@@ -360,10 +371,11 @@ export default function DashboardPanel() {
       severity: "warning",
       safeDefault: true,
     };
-  }, [freeUpdatePending, proUpdateAvailable, updater.version, updater.currentVersion]);
+  }, [updatesManagedByIt, freeUpdatePending, proUpdateAvailable, updater.version, updater.currentVersion]);
   // pro-sidecar now covers ONLY not-installed / unverifiable-repair — an actual
   // Pro version upgrade is represented by combinedUpdateFinding above.
   const proFinding = useMemo<ScanFinding | null>(() => {
+    if (updatesManagedByIt) return null;
     if (!canUpdatePro || !pro.status || pro.manifestError) return null;
     if (!pro.status.installed) {
       return {
@@ -393,7 +405,7 @@ export default function DashboardPanel() {
       };
     }
     return null;
-  }, [canUpdatePro, pro.manifest?.sha256, pro.manifestError, pro.status]);
+  }, [updatesManagedByIt, canUpdatePro, pro.manifest?.sha256, pro.manifestError, pro.status]);
   const registryDriftFindings = useMemo<ScanFinding[]>(() => {
     if (!appSettings) return [];
     const level = toggleAudience.density === "expert" ? "advanced" : "standard";
@@ -1028,7 +1040,7 @@ export default function DashboardPanel() {
                   />
                   {!hideCenterChrome && (
                     <div className="dashboard-radar-updates">
-                      <UpdaterStatus />
+                      {updatesManagedByIt ? <UpdatesManagedByIt /> : <UpdaterStatus />}
                     </div>
                   )}
                   </div>
