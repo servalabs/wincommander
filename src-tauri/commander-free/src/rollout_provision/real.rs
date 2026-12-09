@@ -153,6 +153,14 @@ impl Env for RealEnv {
         crate::pro_install::pro_resolve_path().is_some()
     }
 
+    fn policy_machine_mode(&self) -> bool {
+        crate::gpo_policy::read_registry_policy()
+            .into_iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("EnableMachineMode"))
+            .filter_map(|(name, raw)| wincmd_rollout::normalise("EnableMachineMode", &raw).map(|v| (name, v)))
+            .any(|(_, value)| value == serde_json::Value::Bool(true))
+    }
+
     fn run_pro(&mut self, subcommand: &str) -> Option<i32> {
         let path = crate::pro_install::pro_resolve_path()?;
         let mut child = std::process::Command::new(path).arg(subcommand).creation_flags(CREATE_NO_WINDOW).spawn().ok()?;

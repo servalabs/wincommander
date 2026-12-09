@@ -36,6 +36,7 @@ pub struct FakeEnv {
     pub launch_fails: bool,
     pub events: Vec<String>,
     pub policy_share: Option<String>,
+    pub policy_machine_mode: bool,
     pub manifest: Result<Vec<u8>, String>,
     pub stage_mode: StageMode,
     pub staged: Vec<(String, String, StageKind)>,
@@ -68,6 +69,7 @@ impl FakeEnv {
             launch_fails: false,
             events: Vec::new(),
             policy_share: None,
+            policy_machine_mode: false,
             manifest: Err("no manifest".into()),
             stage_mode: StageMode::Ok,
             staged: Vec::new(),
@@ -177,6 +179,10 @@ impl Env for FakeEnv {
     fn pro_present(&self) -> bool {
         self.pro_present
     }
+    fn policy_machine_mode(&self) -> bool {
+        self.policy_machine_mode
+    }
+
     fn run_pro(&mut self, subcommand: &str) -> Option<i32> {
         self.pro_runs.push(subcommand.to_string());
         self.pro_exit

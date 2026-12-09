@@ -5,7 +5,7 @@ use super::fake::{args, FakeEnv, StageMode};
 use super::markers::{ProvisionState, STATE_FILE};
 use super::ports::ActivateReply;
 use wincmd_rollout::{
-    EnrolToken, StepStatus, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_HASH_MISMATCH, EXIT_OK, EXIT_PRO_INSTALL_FAILED, EXIT_REJECTED,
+    EnrolToken, StepStatus, REJECTED_MARKER_FILE, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_HASH_MISMATCH, EXIT_OK, EXIT_PRO_INSTALL_FAILED, EXIT_REJECTED,
     EXIT_RETRY_LATER, EXIT_UPDATE_FAILED,
 };
 
@@ -151,6 +151,50 @@ fn an_already_enrolled_pc_is_not_enrolled_again_and_machine_mode_only_runs_when_
     env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
     assert_eq!(env.run(&args(&["--machine-mode"])), EXIT_OK);
     assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
+}
+
+#[test]
+fn group_policy_enable_machine_mode_asks_for_it_without_the_flag_and_absence_never_does() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    env.policy_machine_mode = true;
+    assert_eq!(env.run(&args(&[])), EXIT_OK);
+    assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
+
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    assert_eq!(env.run(&args(&[])), EXIT_OK);
+    assert!(env.pro_runs.is_empty(), "machine mode is never a default");
+    assert_eq!(env.last_result().machine_mode.code.as_deref(), Some("not_requested"));
+}
+
+#[test]
+fn a_dry_run_never_runs_machine_mode_even_when_policy_asks() {
+    let mut env = FakeEnv::new();
+    env.policy_machine_mode = true;
+    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    env.run(&args(&["--dry-run"]));
+    assert!(env.pro_runs.is_empty());
+}
+
+#[test]
+fn a_licence_answer_of_update_required_runs_the_update_step_even_without_the_update_flag() {
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(410, Some("rejected"), Some("client_update_required"), None));
+    with_manifest(&mut env, "3.7.0");
+    assert_eq!(env.run(&args(&["--source", "S"])), EXIT_RETRY_LATER);
+    assert_eq!(env.events, ["launch after 1 results"]);
+    assert_eq!(env.last_result().update.code.as_deref(), Some("installer_started"));
+    assert!(!env.has(REJECTED_MARKER_FILE), "an update-required answer is never a rejection");
+}
+
+#[test]
+fn update_required_without_a_share_stays_a_plain_retry_later() {
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(410, Some("rejected"), Some("client_update_required"), None));
+    assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+    assert!(env.events.is_empty());
+    let result = env.last_result();
+    assert_eq!(result.licence.code.as_deref(), Some("client_update_required"));
+    assert_eq!(result.update.code.as_deref(), Some("not_requested"));
 }
 
 #[test]

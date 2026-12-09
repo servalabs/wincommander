@@ -138,6 +138,16 @@ pub fn run_pass(env: &mut dyn Env, args: &ProvisionArgs) -> i32 {
         Decision::Done(outcome) => outcome,
         Decision::Activate(key) => licence_step::execute(env, &mut state, &key),
     };
+    // INTERFACES.md section 4: `client_update_required` means "run the update step, then retry".
+    // `--update` already ran it above; without that flag run it now if a share is known. Anything
+    // the update cannot do (no share, already current) leaves the licence's own retry-later.
+    if licence.result.code.as_deref() == Some("client_update_required") && !args.update && !args.dry_run {
+        let forced = ProvisionArgs { update: true, ..args.clone() };
+        let forced_update = rollout_update::silent_update(env, &forced, &mut state, &version);
+        if let Some(installer) = forced_update.launch {
+            return start_update(env, args, started, &state, forced_update.step, &installer);
+        }
+    }
     let enrolment = handoff::enrolment(env, args, &licence);
     let machine = handoff::machine_mode(env, args, &enrolment);
     write_outputs(env, args, started, Steps { update: update.step, pro, licence, enrolment, machine }, Some(&state))

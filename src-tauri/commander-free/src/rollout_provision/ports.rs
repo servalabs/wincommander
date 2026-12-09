@@ -52,6 +52,9 @@ pub trait Env: ShareOps {
     fn activate(&mut self, key: &str) -> ActivateReply;
 
     fn pro_present(&self) -> bool;
+    /// Group Policy `EnableMachineMode` = 1: provisioning is asked to turn machine mode on even
+    /// without `--machine-mode` (INTERFACES.md decision 4). Absent or 0 means not asked.
+    fn policy_machine_mode(&self) -> bool;
     /// Runs `wincommander-pro.exe <subcommand>`. `None` = it could not be started or timed out.
     fn run_pro(&mut self, subcommand: &str) -> Option<i32>;
 }

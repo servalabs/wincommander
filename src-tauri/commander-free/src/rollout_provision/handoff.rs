@@ -55,8 +55,9 @@ pub fn enrolment(env: &mut dyn Env, args: &ProvisionArgs, licence: &StepOutcome)
 }
 
 pub fn machine_mode(env: &mut dyn Env, args: &ProvisionArgs, enrol: &StepOutcome) -> StepOutcome {
-    if !args.machine_mode {
-        return StepOutcome::skipped("not_requested", "--machine-mode was not given.");
+    // Opt-in only: the flag, or Group Policy `EnableMachineMode` = 1. Never a default.
+    if !args.machine_mode && !env.policy_machine_mode() {
+        return StepOutcome::skipped("not_requested", "Neither --machine-mode nor the EnableMachineMode policy asked for it.");
     }
     if enrol.status() != StepStatus::Ok || !env.pro_present() {
         return StepOutcome::skipped("earlier_step_not_done", NOT_READY);
