@@ -10,8 +10,10 @@ import {
   isToggleOfferedTo,
   isToggleRowVisible,
   isToggleShownTo,
+  isToggleUsableBy,
   TOGGLE_SECTION_PLACEMENT,
 } from "./toggleAudience";
+import { ACCESS_OPEN, deriveAccess } from "./rolloutPolicy";
 import { buildRadarReport } from "./radarScan";
 import { automaticFixAllCandidates } from "./automaticFixAll";
 import { mayAutoHeal } from "./autoHeal";
@@ -252,5 +254,75 @@ describe("product applicability", () => {
       const audience = getToggleAudience(withOffice(value), { canUse: ALL_LICENSED });
       expect(isToggleOfferedTo(audience, officeLog)).toBe(true);
     }
+  });
+});
+
+describe("3.7.0 rollout: Fix All on a managed PC", () => {
+  const AVAILABLE = { active: false, available: true, idleMinutes: 10 };
+  const managed = (extra: Record<string, { value: boolean; source: "group" | "fleet" }> = {}) => deriveAccess({
+    values: { HideShred: { value: true, source: "group" }, ...extra },
+    lockedByGroup: ["HideShred"],
+    lockedByFleet: [],
+  }, AVAILABLE);
+
+  test("Casual Fix All no longer offers Disable Clipboard Sync, and keeps the rest of the privacy set", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN });
+    expect(isToggleOfferedTo(audience, toggle("cloudClipboard"))).toBe(false);
+    expect(isToggleOfferedTo(audience, toggle("telemetry"))).toBe(true);
+    // Still a visible panel row: only Fix All skips it.
+    expect(isToggleShownTo(audience, toggle("cloudClipboard"))).toBe(true);
+  });
+
+  test("Secure Fix All still offers Disable Clipboard Sync", () => {
+    const settings = settingsFor("secure", "expert", PROFILE_SETS[2]);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN });
+    expect(isToggleOfferedTo(audience, toggle("cloudClipboard"))).toBe(true);
+  });
+
+  test("a value Group Policy or Fleet locked is never offered or auto-healed", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const locked = deriveAccess({
+      values: { LockTelemetryOff: { value: true, source: "fleet" } },
+      lockedByGroup: [],
+      lockedByFleet: ["LockTelemetryOff"],
+    }, AVAILABLE);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: locked });
+    expect(isToggleOfferedTo(audience, toggle("telemetry"))).toBe(false);
+    expect(isToggleUsableBy(audience, toggle("telemetry"))).toBe(false);
+    expect(isFindingOfferedTo(audience, "telemetry")).toBe(false);
+    expect(isFindingOfferedTo(audience, "drift:telemetry")).toBe(false);
+  });
+
+  test("administrator-only items are skipped for staff and offered in an elevated administrator window", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const adminOnly = ALL_TOGGLES.find((t) => t.needsAdmin && t.tier === "free" && !t.excludeFromFixAll
+      && isToggleUsableBy(getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN }), t));
+    if (!adminOnly) throw new Error("no administrator-only toggle to test with");
+    const staff = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: managed(), isAdmin: false });
+    expect(staff.skipAdminOnly).toBe(true);
+    expect(isToggleOfferedTo(staff, adminOnly)).toBe(false);
+
+    const adminWindow = getToggleAudience(settings, {
+      canUse: ALL_LICENSED,
+      rollout: deriveAccess(managed().policy, { active: true, available: true }),
+      isAdmin: true,
+    });
+    expect(adminWindow.skipAdminOnly).toBe(false);
+    expect(isToggleOfferedTo(adminWindow, adminOnly)).toBe(true);
+  });
+
+  test("an ordinary PC keeps offering administrator items as before", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN, isAdmin: false });
+    expect(audience.skipAdminOnly).toBe(false);
+  });
+
+  test("Service Profile and clipboard-history cleanup are not registry toggles, so they pass through unchanged", () => {
+    const audience = getToggleAudience(settingsFor("casual", "guided", PROFILE_SETS[0]), {
+      canUse: ALL_LICENSED, rollout: managed(), isAdmin: false,
+    });
+    expect(isFindingOfferedTo(audience, "services-profile")).toBe(true);
+    expect(isFindingOfferedTo(audience, "disk-cleanup")).toBe(true);
   });
 });
