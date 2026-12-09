@@ -72,5 +72,142 @@
         <text id="ManagedBannerText_Value" valueName="ManagedBannerText" required="false" maxLength="256" />
       </elements>
     </policy>
+    <policy name="ForceCasualPersona" class="Machine" displayName="$(string.ForceCasualPersona_Name)" explainText="$(string.ForceCasualPersona_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="ForceCasualPersona">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ForceGuidedInterface" class="Machine" displayName="$(string.ForceGuidedInterface_Name)" explainText="$(string.ForceGuidedInterface_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="ForceGuidedInterface">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="SkipFirstRunTour" class="Machine" displayName="$(string.SkipFirstRunTour_Name)" explainText="$(string.SkipFirstRunTour_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="SkipFirstRunTour">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="UpdatesManagedByIT" class="Machine" displayName="$(string.UpdatesManagedByIT_Name)" explainText="$(string.UpdatesManagedByIT_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="UpdatesManagedByIT">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="HideSavedSitesPanel" class="Machine" displayName="$(string.HideSavedSitesPanel_Name)" explainText="$(string.HideSavedSitesPanel_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideSavedSitesPanel">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="HideFlowsPanel" class="Machine" displayName="$(string.HideFlowsPanel_Name)" explainText="$(string.HideFlowsPanel_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideFlowsPanel">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="HideProductivityPanel" class="Machine" displayName="$(string.HideProductivityPanel_Name)" explainText="$(string.HideProductivityPanel_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideProductivityPanel">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="HideLockdownAction" class="Machine" displayName="$(string.HideLockdownAction_Name)" explainText="$(string.HideLockdownAction_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideLockdownAction">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="HideShredderAction" class="Machine" displayName="$(string.HideShredderAction_Name)" explainText="$(string.HideShredderAction_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideShredderAction">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="HideTraceWipeActions" class="Machine" displayName="$(string.HideTraceWipeActions_Name)" explainText="$(string.HideTraceWipeActions_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="HideTraceWipeActions">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="FixAllExcludeServiceProfile" class="Machine" displayName="$(string.FixAllExcludeServiceProfile_Name)" explainText="$(string.FixAllExcludeServiceProfile_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="FixAllExcludeServiceProfile">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="FixAllExcludeClipboardHistory" class="Machine" displayName="$(string.FixAllExcludeClipboardHistory_Name)" explainText="$(string.FixAllExcludeClipboardHistory_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="FixAllExcludeClipboardHistory">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="FixAllExcludeClipboardSync" class="Machine" displayName="$(string.FixAllExcludeClipboardSync_Name)" explainText="$(string.FixAllExcludeClipboardSync_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="FixAllExcludeClipboardSync">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="LockedSettings" class="Machine" displayName="$(string.LockedSettings_Name)" explainText="$(string.LockedSettings_Explain)" presentation="$(presentation.LockedSettings)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <list id="LockedSettings_List" key="SOFTWARE\Policies\ServaLabs\WinCommander\LockedSettings" additive="true" explicitValue="true" />
+      </elements>
+    </policy>
   </policies>
 </policyDefinitions>

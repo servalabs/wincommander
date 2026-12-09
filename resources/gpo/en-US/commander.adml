@@ -55,6 +55,106 @@ If not configured or empty, WinCommander shows its default text. This setting do
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ManagedBannerText
 Type: REG_SZ   (empty or absent = Not configured)</string>
+      <string id="ForceCasualPersona_Name">Force the Casual persona</string>
+      <string id="ForceCasualPersona_Explain">When enabled, WinCommander runs in the Casual persona and the persona switch is locked. Users cannot change it.
+
+When disabled or not configured, the user chooses the persona.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceCasualPersona
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="ForceGuidedInterface_Name">Force the Guided interface</string>
+      <string id="ForceGuidedInterface_Explain">When enabled, WinCommander uses the Guided interface (simple wording, fewer controls) and the interface switch is locked. Users cannot move to the Expert interface.
+
+When disabled or not configured, the user chooses the interface.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceGuidedInterface
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="SkipFirstRunTour_Name">Skip the first-run tour</string>
+      <string id="SkipFirstRunTour_Explain">When enabled, the first-run guided tour is marked as seen and the tour is hidden, so new users are not interrupted by it. The setting is locked.
+
+When disabled or not configured, the tour behaves as normal.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\SkipFirstRunTour
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="UpdatesManagedByIT_Name">Updates are managed by IT</string>
+      <string id="UpdatesManagedByIT_Explain">When enabled, WinCommander does not check for, download or offer its own updates, and the automatic-update settings are locked. Deploy new versions with your software distribution tool.
+
+When disabled or not configured, WinCommander updates itself as normal.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\UpdatesManagedByIT
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideSavedSitesPanel_Name">Hide the Saved Sites panel</string>
+      <string id="HideSavedSitesPanel_Explain">When enabled, the Saved Sites panel is hidden from the sidebar and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideSavedSitesPanel
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideFlowsPanel_Name">Hide the Flows panel</string>
+      <string id="HideFlowsPanel_Explain">When enabled, the Flows panel is hidden and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideFlowsPanel
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideProductivityPanel_Name">Hide the Productivity panel</string>
+      <string id="HideProductivityPanel_Explain">When enabled, the Productivity panel is hidden and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideProductivityPanel
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideLockdownAction_Name">Hide the Lockdown action</string>
+      <string id="HideLockdownAction_Explain">When enabled, the Lockdown quick action is hidden from the sidebar and users cannot reveal it.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideLockdownAction
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideShredderAction_Name">Hide the Secure Shredder action</string>
+      <string id="HideShredderAction_Explain">When enabled, the Secure Shredder quick action is hidden from the sidebar and users cannot reveal it.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideShredderAction
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="HideTraceWipeActions_Name">Hide the trace-wipe actions</string>
+      <string id="HideTraceWipeActions_Explain">When enabled, the Scrub Metadata quick action (the trace-wipe action in the sidebar) is hidden and users cannot reveal it.
+
+When disabled or not configured, the user decides.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideTraceWipeActions
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="FixAllExcludeServiceProfile_Name">Exclude the Service Profile from Fix All</string>
+      <string id="FixAllExcludeServiceProfile_Explain">When enabled, Fix All (manual and automatic) never applies the Windows Service Profile recommendation. The exclusion is locked.
+
+When disabled or not configured, Fix All may apply it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeServiceProfile
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="FixAllExcludeClipboardHistory_Name">Exclude clipboard history from Fix All</string>
+      <string id="FixAllExcludeClipboardHistory_Explain">When enabled, Fix All (manual and automatic) never changes the Windows clipboard history setting. The exclusion is locked.
+
+When disabled or not configured, Fix All may change it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeClipboardHistory
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="FixAllExcludeClipboardSync_Name">Exclude clipboard sync from Fix All</string>
+      <string id="FixAllExcludeClipboardSync_Explain">When enabled, Fix All (manual and automatic) never changes the Windows cloud clipboard sync setting. The exclusion is locked.
+
+When disabled or not configured, Fix All may change it.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeClipboardSync
+Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+      <string id="LockedSettings_Name">Lock individual settings</string>
+      <string id="LockedSettings_Explain">Locks any WinCommander per-user setting to a value you choose. Users and local administrators cannot change a locked setting in WinCommander; removing the entry returns the user's own stored value.
+
+Click Show, then add one row per setting. Value name = the setting path (for example app.persona). Value = the locked value: true or false for toggles, or the text value for text settings.
+
+A setting that is also locked by another policy in this template follows that policy. Entries with unusable names are ignored.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\LockedSettings
+Type: REG_SZ per setting</string>
     </stringTable>
     <presentationTable>
       <presentation id="ForceSecureDNS">
@@ -66,6 +166,9 @@ Type: REG_SZ   (empty or absent = Not configured)</string>
         <textBox refId="ManagedBannerText_Value">
           <label>Banner message:</label>
         </textBox>
+      </presentation>
+      <presentation id="LockedSettings">
+        <listBox refId="LockedSettings_List">Locked settings (setting path and value)</listBox>
       </presentation>
     </presentationTable>
   </resources>
