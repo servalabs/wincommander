@@ -142,6 +142,10 @@ fn main() {
     if let Some(exit_code) = wincommander_lib::run_license_seat_release_if_requested(&args) {
         std::process::exit(exit_code);
     }
+    // Unattended AD rollout pass (scheduled task / GPO startup script). No window, no CLI.
+    if let Some(exit_code) = wincommander_lib::run_provision_if_requested(&args) {
+        std::process::exit(exit_code);
+    }
     #[cfg(all(feature = "autonomous-test", debug_assertions))]
     if wincommander_lib::autonomous_test::is_invocation(&args) {
         attach_parent_console();

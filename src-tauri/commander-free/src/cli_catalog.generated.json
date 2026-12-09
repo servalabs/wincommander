@@ -7481,6 +7481,36 @@
       "frontendReferences": []
     },
     {
+      "id": "tauri:admin_mode_lock",
+      "name": "admin_mode_lock",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/lib/rolloutApi.ts"
+      ]
+    },
+    {
+      "id": "tauri:admin_mode_status",
+      "name": "admin_mode_status",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/lib/rolloutApi.ts"
+      ]
+    },
+    {
+      "id": "tauri:admin_mode_unlock",
+      "name": "admin_mode_unlock",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/lib/rolloutApi.ts"
+      ]
+    },
+    {
       "id": "tauri:adopt_current_state",
       "name": "adopt_current_state",
       "transport": "tauri",
@@ -9322,6 +9352,16 @@
       ]
     },
     {
+      "id": "tauri:get_effective_policy",
+      "name": "get_effective_policy",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/lib/rolloutApi.ts"
+      ]
+    },
+    {
       "id": "tauri:get_file_icon_data",
       "name": "get_file_icon_data",
       "transport": "tauri",
@@ -10178,6 +10218,16 @@
       "debugOnly": false,
       "frontendReferences": [
         "src/hooks/useSettings.ts"
+      ]
+    },
+    {
+      "id": "tauri:is_setting_locked_cmd",
+      "name": "is_setting_locked_cmd",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/lib/rolloutApi.ts"
       ]
     },
     {
