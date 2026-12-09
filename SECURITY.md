@@ -286,12 +286,43 @@ remain in service memory.
 The search verb requires a caller in the active interactive session. The
 caller's identity comes from the authenticated pipe peer. A caller who is not
 an elevated administrator does not receive names inside another user's profile
-folder, and that exclusion is applied before results are paged, so neither a
-page nor its "more results" flag reveals an excluded name. This is weaker than
-a per-file access check: names in other folders that the caller cannot list
-are returned, as with the Everything service. The reply carries no match
-count. The desktop app additionally applies the private-volume row policy
-described above. Queries, paths and names are not logged.
+folder, and does not receive a name whose parent folder that caller cannot
+list. The second rule is decided by Windows as the caller: for each parent
+folder the service impersonates the authenticated pipe client and opens the
+folder for listing, so ACLs, group membership, deny entries and filter drivers
+all apply. The open claims no backup intent, so a token that holds the backup
+privilege gets no bypass, and the path is rooted in the global device
+namespace, so a drive letter the caller defines for themselves cannot redirect
+the check. Both rules are applied after ranking and before paging, so neither a
+page nor its "more results" flag reveals an excluded name. Each distinct
+folder is checked at most once per search and only as far as needed to fill the
+page and learn whether more remain, so the cost follows the page, not the
+number of matches; at most 8192 ranked candidates are examined per search.
+
+Semantics, stated deliberately. Only the immediate parent is tested. A caller
+who can list a folder but not its parent sees the folder's entries, as in
+Explorer, because Windows grants traversal through ancestors by default; a
+caller whose token lacks that traversal privilege fails the open and sees less.
+The check fails closed: an impersonation, open or path failure, a folder that no
+longer exists, or a budget overrun (1.5 seconds of folder checks per search)
+hides the result. When the budget runs out the search stops checking and hides
+every result whose folder was not yet checked, and the reply stays well formed;
+a very broad query on a caller who can list little may therefore return a short
+page and no "more results" flag. Elevated administrators skip the check. There
+is no cache between searches, so a permission change applies to the next
+search. The reply carries no match count.
+
+What remains weaker than a per-file access check: a name is shown if the caller
+can list its folder even when they cannot read the file; the full path of a
+shown result includes the names of ancestor folders the caller cannot list;
+and a word that matches only an ancestor folder's name can still make a visible
+file match. The permission check and the later use of a result are separate
+moments, so a folder whose rights change in between is judged by the earlier
+answer. The desktop app additionally applies the
+private-volume row policy described above. Queries, paths and names are not
+logged. Not verified here: an installed service answering as a standard user on
+a real machine; the checks are covered by unit tests and a temporary-folder ACL
+test.
 
 ## Privacy and managed monitoring
 

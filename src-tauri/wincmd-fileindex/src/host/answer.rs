@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use super::state::Volume;
+use super::walk;
 use super::{HostAnswer, HostKind, HostOrder, HostQuery};
+use crate::gate::FolderGate;
+use crate::index::VolumeIndex;
 use crate::query::{self, Clock, Kind, Order, Query};
 use crate::FileHit;
 
@@ -50,7 +53,11 @@ fn query_for(request: &HostQuery) -> Result<Query, String> {
     Ok(query)
 }
 
-pub(super) fn answer(volumes: &[Arc<Volume>], request: &HostQuery) -> HostAnswer {
+pub(super) fn answer(
+    volumes: &[Arc<Volume>],
+    request: &HostQuery,
+    gate: &mut dyn FolderGate,
+) -> HostAnswer {
     let covered: Vec<String> = volumes
         .iter()
         .map(|volume| format!("{}:", volume.live.drive()))
@@ -67,24 +74,17 @@ pub(super) fn answer(volumes: &[Arc<Volume>], request: &HostQuery) -> HostAnswer
     let now = request.now_unix.min(u32::MAX as u64) as u32;
 
     // Rows are read through these guards after the merge, so each volume's table stays
-    // fixed for the whole answer.
+    // fixed for the whole answer, gate checks included.
     let tables: Vec<_> = volumes.iter().map(|volume| volume.live.read()).collect();
-    let mut merged: Vec<(usize, query::Hit)> = Vec::new();
-    for (number, table) in tables.iter().enumerate() {
-        let found = query::search(&table.index, &query, wanted, now);
-        merged.extend(found.hits.into_iter().map(|hit| (number, hit)));
-    }
-    merged.sort_unstable_by_key(|(number, hit)| {
-        let (key, row) = hit.sort_key(query.order);
-        (key, *number, row)
-    });
-    let has_more = merged.len() > offset.saturating_add(limit);
-    let hits = merged
+    let indexes: Vec<&VolumeIndex> = tables.iter().map(|table| &table.index).collect();
+    let visible = walk::visible_hits(&indexes, &query, wanted, now, gate);
+    let has_more = visible.len() > offset.saturating_add(limit);
+    let hits = visible
         .into_iter()
         .skip(offset)
         .take(limit)
         .map(|(number, hit)| {
-            let index = &tables[number].index;
+            let index = indexes[number];
             let row = hit.row as usize;
             FileHit {
                 path: index.path(row),

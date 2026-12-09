@@ -228,7 +228,8 @@ the backend and private component before execution.
   parent folder, `*`/`?` patterns, kind, type, size and date limits, ranked
   results. The index follows the NTFS change journal, writes nothing to disk and
   is released after 30 idle minutes. A caller who is not an elevated
-  administrator never receives names inside another user's profile folder.
+  administrator never receives names inside another user's profile folder, nor a
+  name in a folder that caller cannot list (checked by Windows as that caller).
   Tests cover the engine, including a create/rename/move/delete round trip on a
   real volume; an installed release build is not verified here.
 - When the built-in index cannot answer (service absent, no eligible volume),

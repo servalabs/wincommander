@@ -6,10 +6,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::disk::Disk;
+use crate::gate::FolderGate;
 use crate::FileHit;
 
 mod answer;
 mod state;
+mod walk;
 
 use state::{spawn_idle_watch, Eligibility, Inner, MillisClock, State};
 
@@ -138,7 +140,9 @@ impl FileIndexHost {
         Self { inner, stop }
     }
 
-    pub fn search(&self, request: &HostQuery) -> HostAnswer {
+    /// `gate` decides which folders' contents may be named in the answer. It is required:
+    /// a caller whose rights need no check passes [`crate::AllowAll`] on purpose.
+    pub fn search(&self, request: &HostQuery, gate: &mut dyn FolderGate) -> HostAnswer {
         let inner = &self.inner;
         let now = (inner.clock)();
         let (mut ready, mut is_building) = inner.reconcile(&(inner.eligibility)(), now);
@@ -158,7 +162,7 @@ impl FileIndexHost {
                 HostAnswer::Unavailable
             };
         }
-        answer::answer(&ready, request)
+        answer::answer(&ready, request, gate)
     }
 
     #[cfg(test)]

@@ -10,6 +10,11 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- File-name search in the WinCommander service no longer returns the name of a
+  file or folder whose parent folder you cannot list. Windows makes that check
+  as you, only for the folders a page of results needs, and any doubt hides the
+  name. Administrators are unaffected. Names of files you can list but not read
+  are still shown; [SECURITY.md](SECURITY.md) lists what remains.
 - On a PC joined to an Active Directory domain, WinCommander no longer writes
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also
