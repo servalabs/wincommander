@@ -85,9 +85,14 @@ pub struct SourceLocks {
     pub policies: BTreeMap<String, Value>,
     /// Setting paths locked by those policies and by LockedSettings entries.
     pub locks: BTreeMap<String, PathLock>,
-    /// Names of values that were present but unusable. Per the contract an
-    /// invalid value counts as "not set" for this layer.
+    /// Names of values that were present but unusable. Such a value is not
+    /// enforced ("not set" for this layer), and for Group Policy it also closes the
+    /// name to Fleet (see `defined`).
     pub malformed: Vec<String>,
+    /// Policy names this source DEFINES, usable or not (a blank string is "not configured" and
+    /// does not count). Group Policy's set closes those names to Fleet: a wrong-typed or
+    /// out-of-range Group Policy value enforces nothing, but Fleet must never fill the gap.
+    pub defined: BTreeSet<String>,
     pub banner: Option<String>,
 }
 
@@ -183,6 +188,7 @@ pub fn parse_source(
             // A blank string is just "not configured".
             if !matches!(raw, RawValue::Str(s) if s.trim().is_empty()) {
                 out.malformed.push(def.name.to_string());
+                out.defined.insert(def.name.to_string());
             }
             continue;
         };
@@ -192,6 +198,7 @@ pub fn parse_source(
         if def.name == "ManagedBannerText" {
             out.banner = value.as_str().map(str::to_string);
         }
+        out.defined.insert(def.name.to_string());
         out.policies.insert(def.name.to_string(), value.clone());
 
         if value != Value::Bool(true) && !matches!(def.kind, Kind::Text { .. }) {

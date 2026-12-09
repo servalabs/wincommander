@@ -564,12 +564,41 @@ fn contract_raw(values: &Values) -> Vec<(String, Value)> {
 }
 
 #[test]
+fn a_wrong_typed_group_policy_value_enforces_nothing_and_fleet_cannot_fill_the_name() {
+    let r = rig();
+    // HideShred is a DWORD flag; Group Policy wrote a string (or a different letter case).
+    r.set(|h| {
+        h.gp = vec![sz("HideShred", "junk"), sz("hidelockdown", "yes")];
+        h.fleet = vec![dw("HideShred", 1), dw("HideLockdown", 1), dw("HideTraceWipes", 1)];
+    });
+    let p = r.engine.effective_policy();
+    assert!(!p.is_locked("HideShred"));
+    assert!(!p.is_locked("HideLockdown"));
+    assert_eq!(p.values["HideTraceWipes"].source, PolicySource::Fleet, "names Group Policy left alone still come from Fleet");
+    // Only Fleet's HideTraceWipes reaches the hidden-actions list; the two Group Policy names stay out.
+    assert_eq!(r.engine.lock_state(HIDDEN_ACTIONS_PATH).value, Some(json!(["scrubMeta"])));
+}
+
+#[test]
+fn group_policy_names_match_the_registry_in_any_letter_case() {
+    let r = rig();
+    r.set(|h| {
+        h.gp = vec![dw("hideshred", 0)];
+        h.fleet = vec![dw("HideShred", 1)];
+    });
+    let p = r.engine.effective_policy();
+    assert_eq!(p.values["HideShred"].value, json!(false));
+    assert_eq!(p.values["HideShred"].source, PolicySource::Group);
+}
+
+#[test]
 fn effective_policy_matches_the_contract_merge_rule() {
     let cases: Vec<(Values, Values)> = vec![
         (vec![dw("HideShred", 0)], vec![dw("HideShred", 1)]),
         (vec![dw("HideShred", 1)], vec![dw("HideLockdown", 1), dw("HideShred", 0)]),
         (vec![], vec![dw("EnableMachineMode", 1), sz("FleetServerUrl", "https://x")]),
         (vec![sz("HideShred", "junk")], vec![dw("HideShred", 1)]),
+        (vec![dw("hideshred", 0)], vec![dw("HideShred", 1)]),
         (vec![dw("AdminModeIdleMinutes", 99)], vec![dw("AdminModeIdleMinutes", 15)]),
         (vec![sz("ManagedBannerText", "Call IT"), dw("LockTelemetryOff", 1)], vec![sz("ManagedBannerText", "Fleet")]),
         (vec![sz("UpdateSharePath", "\\\\srv\\share")], vec![sz("UpdateSharePath", "other")]),

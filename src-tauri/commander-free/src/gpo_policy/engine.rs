@@ -84,7 +84,9 @@ impl<R: PolicyReader, C: Clock> PolicyEngine<R, C> {
         let gp = match gp_raw {
             Ok((named, list)) => {
                 let locks = parse_source(&named, &list, &BTreeSet::new(), false);
-                masked = locks.policies.keys().cloned().collect();
+                // Every name Group Policy defines is closed to Fleet, usable or not.
+                masked = locks.policies.keys().chain(locks.defined.iter()).cloned().collect();
+                warn_about_unusable(previous.map(|p| &p.gp), &locks);
                 SourceState::Ok(locks)
             }
             Err(e) => degrade(previous.map(|p| &p.gp), e),
@@ -142,6 +144,21 @@ impl<R: PolicyReader, C: Clock> PolicyEngine<R, C> {
             SourceState::Ok(l) | SourceState::Stale(l) => l.banner.clone(),
             SourceState::Unreadable(_) => None,
         }
+    }
+}
+
+/// Tells the administrator (once per change, not once per refresh) that Group Policy holds a value
+/// the product cannot use. It is not enforced, and Fleet may not fill the name either.
+fn warn_about_unusable(previous: Option<&SourceState>, now: &SourceLocks) {
+    let before = match previous {
+        Some(SourceState::Ok(l)) | Some(SourceState::Stale(l)) => Some(&l.malformed),
+        _ => None,
+    };
+    if !now.malformed.is_empty() && before != Some(&now.malformed) {
+        eprintln!(
+            "[Policy] Group Policy value(s) with the wrong type or range were not applied and Fleet may not override them: {}",
+            now.malformed.join(", ")
+        );
     }
 }
 

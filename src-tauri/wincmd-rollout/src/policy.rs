@@ -73,8 +73,9 @@ pub const POLICY_REGISTRY: &[PolicyDef] = &[
     def("FixAllExcludeClipboardSync", PolicyKind::Flag, true),
 ];
 
+/// Registry value names are case-insensitive, so the lookup is too.
 pub fn policy_def(name: &str) -> Option<&'static PolicyDef> {
-    POLICY_REGISTRY.iter().find(|d| d.name == name)
+    POLICY_REGISTRY.iter().find(|d| d.name.eq_ignore_ascii_case(name))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,20 +128,32 @@ pub fn normalise(name: &str, raw: &Value) -> Option<Value> {
 /// The merge rule, in one place. `group` and `fleet` are raw (name, value)
 /// reads of the two registry keys. A name set by Group Policy is never taken
 /// from Fleet, even when Fleet's value would be "more restrictive".
+///
+/// Group Policy always wins, also when its value is unusable. A name that Group Policy DEFINES
+/// (present in its key, in any letter case) is closed to Fleet whether or not the value passes
+/// `normalise`: a wrong type, an out-of-range count or an over-long text from the domain
+/// administrator is a mistake to fix in Group Policy, and must never hand the setting to Fleet.
+/// Such a value enforces nothing (the user's own setting stands) and is reported by
+/// `invalid_group_names` so the caller can warn. This refines the earlier contract line
+/// "an invalid value counts as not set": that still holds for what is ENFORCED, and for Fleet's
+/// own invalid values, but no longer lets Fleet fill a name Group Policy has defined.
 pub fn merge_policy(group: &[(String, Value)], fleet: &[(String, Value)]) -> EffectivePolicy {
     let mut out = EffectivePolicy::default();
+    let mut defined_by_group = std::collections::BTreeSet::new();
     for (name, raw) in group {
-        if let Some(value) = normalise(name, raw) {
-            out.values.insert(name.clone(), EffectiveEntry { value, source: PolicySource::Group });
+        let Some(def) = policy_def(name) else { continue };
+        defined_by_group.insert(def.name);
+        if let Some(value) = normalise(def.name, raw) {
+            out.values.insert(def.name.to_string(), EffectiveEntry { value, source: PolicySource::Group });
         }
     }
     for (name, raw) in fleet {
         let Some(def) = policy_def(name) else { continue };
-        if !def.fleet_settable || out.values.contains_key(name) {
+        if !def.fleet_settable || defined_by_group.contains(def.name) || out.values.contains_key(def.name) {
             continue;
         }
-        if let Some(value) = normalise(name, raw) {
-            out.values.insert(name.clone(), EffectiveEntry { value, source: PolicySource::Fleet });
+        if let Some(value) = normalise(def.name, raw) {
+            out.values.insert(def.name.to_string(), EffectiveEntry { value, source: PolicySource::Fleet });
         }
     }
     for (name, entry) in &out.values {
@@ -150,6 +163,19 @@ pub fn merge_policy(group: &[(String, Value)], fleet: &[(String, Value)]) -> Eff
         }
     }
     out
+}
+
+/// Names Group Policy defines with a value that cannot be used (wrong type, range or length).
+/// They enforce nothing but still close the name to Fleet (see `merge_policy`); show them to the
+/// administrator instead of dropping them silently.
+pub fn invalid_group_names(group: &[(String, Value)]) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = group
+        .iter()
+        .filter_map(|(name, raw)| policy_def(name).filter(|d| normalise(d.name, raw).is_none()).map(|d| d.name))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 #[cfg(test)]
@@ -210,8 +236,29 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_group_value_does_not_block_a_good_fleet_value() {
-        let p = merge_policy(&[kv("HideShred", json!("junk"))], &[kv("HideShred", json!(1))]);
-        assert_eq!(p.values["HideShred"].source, PolicySource::Fleet);
+    fn a_bad_group_value_enforces_nothing_but_still_blocks_fleet() {
+        let p = merge_policy(&[kv("HideShred", json!("junk"))], &[kv("HideShred", json!(1)), kv("HideLockdown", json!(1))]);
+        assert!(!p.is_locked("HideShred"), "an unusable value is not enforced and Fleet may not fill the name");
+        assert_eq!(p.values["HideLockdown"].source, PolicySource::Fleet);
+        assert_eq!(invalid_group_names(&[kv("hideshred", json!("junk")), kv("HideLockdown", json!(1))]), vec!["HideShred"]);
+    }
+
+    #[test]
+    fn a_bad_fleet_value_is_still_just_not_set() {
+        let p = merge_policy(&[], &[kv("HideShred", json!("junk"))]);
+        assert!(p.values.is_empty());
+    }
+
+    #[test]
+    fn registry_value_names_are_case_insensitive() {
+        // The registry treats `hideshred` and `HideShred` as one value: Group Policy still wins.
+        let p = merge_policy(&[kv("hideshred", json!(0))], &[kv("HIDESHRED", json!(1))]);
+        assert_eq!(p.values["HideShred"].value, json!(false));
+        assert_eq!(p.values["HideShred"].source, PolicySource::Group);
+        let p = merge_policy(&[kv("HIDESHRED", json!("junk"))], &[kv("HideShred", json!(1))]);
+        assert!(p.values.is_empty());
+        let p = merge_policy(&[], &[kv("hidelockdown", json!(1))]);
+        assert_eq!(p.values["HideLockdown"].source, PolicySource::Fleet);
+        assert_eq!(p.locked_by_fleet, vec!["HideLockdown"]);
     }
 }
