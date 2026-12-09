@@ -24,10 +24,24 @@ fn claims_are_active_paid(claims: &LicenseClaims, last_verified_at: u64, now: u6
 }
 
 pub(crate) fn record_licence_removed() {
-    let Ok(dir) = rollout_dir() else { return };
     let marker = RemovedMarker { schema_version: 1, removed_at: now_unix() as i64 };
-    if let (Ok(bytes), Ok(())) = (serde_json::to_vec_pretty(&marker), fs::create_dir_all(&dir)) {
-        let _ = atomic_write(&dir.join(REMOVED_MARKER_FILE), &bytes);
+    let Ok(bytes) = serde_json::to_vec_pretty(&marker) else { return };
+    // The marker is only read back when an administrator owns it and its folder.
+    #[cfg(windows)]
+    if let Ok(dir) = crate::rollout_provision::protected_fs::ensure_rollout_dir() {
+        let _ = crate::rollout_provision::protected_fs::write_plain(
+            &mut crate::rollout_provision::protected_fs::RealFs,
+            &dir,
+            REMOVED_MARKER_FILE,
+            &bytes,
+            atomic_write,
+        );
+    }
+    #[cfg(not(windows))]
+    if let Ok(dir) = rollout_dir() {
+        if fs::create_dir_all(&dir).is_ok() {
+            let _ = atomic_write(&dir.join(REMOVED_MARKER_FILE), &bytes);
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 // Ordering, exit-code precedence, the update hand-off and the Pro hand-offs, through `run_pass`.
 
 use super::fake::{args, FakeEnv, StageMode};
-use super::markers::{ProvisionState, STATE_FILE};
+use super::markers::{ProvisionState, REMOVED_MARKER_FILE, STATE_FILE};
 use super::ports::ActivateReply;
 use wincmd_rollout::{
     EnrolToken, StepStatus, REJECTED_MARKER_FILE, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_HASH_MISMATCH, EXIT_OK, EXIT_PRO_INSTALL_FAILED, EXIT_REJECTED,
@@ -218,4 +218,73 @@ fn a_dry_run_runs_no_pro_command_and_no_installer() {
     assert_eq!(env.run(&args(&all)), EXIT_OK);
     assert!(env.pro_runs.is_empty() && env.launched.is_empty() && env.installs.is_empty() && env.staged.is_empty());
     assert_eq!(ProvisionState::parse(env.files.get(STATE_FILE).cloned()), ProvisionState::default());
+}
+
+#[test]
+fn enrolling_a_pc_does_not_turn_machine_mode_on_by_itself() {
+    // Fleet enrolment (a token) and machine mode are separate opt-ins.
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.external.insert("T".into(), token(&env, 3600));
+    assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_OK);
+    assert_eq!(env.pro_runs, ["rollout-enrol"], "no rollout-machine-enable without --machine-mode or the policy");
+    assert_eq!(env.last_result().machine_mode.code.as_deref(), Some("not_requested"));
+}
+
+#[test]
+fn a_planted_removal_marker_cannot_stop_licensing_and_the_run_reports_it_as_untrusted() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.files.insert(REMOVED_MARKER_FILE.into(), b"{}".to_vec());
+    env.untrusted.insert(REMOVED_MARKER_FILE.into());
+    assert_eq!(env.run(&args(&[])), EXIT_OK);
+    assert_eq!(env.activate_calls.len(), 1, "the untrusted marker was not acted on");
+    assert!(env.last_result().licence.detail.contains("untrusted") && env.last_result().licence.detail.contains(REMOVED_MARKER_FILE));
+}
+
+#[test]
+fn a_planted_rejected_marker_is_ignored_not_obeyed() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.untrusted.insert(REJECTED_MARKER_FILE.into());
+    assert_eq!(env.run(&args(&[])), EXIT_OK);
+    assert!(env.last_result().licence.detail.contains(REJECTED_MARKER_FILE));
+}
+
+#[test]
+fn a_planted_provision_state_is_ignored_and_reported() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    let far = ProvisionState { next_licence_attempt_at: env.now + 3600, ..ProvisionState::default() };
+    env.files.insert(STATE_FILE.into(), serde_json::to_vec(&far).unwrap());
+    env.untrusted.insert(STATE_FILE.into());
+    assert_eq!(env.run(&args(&[])), EXIT_OK, "the planted backoff did not hold the licence back");
+    assert!(env.last_result().licence.detail.contains(STATE_FILE));
+}
+
+#[test]
+fn an_untrusted_enrol_result_or_token_file_runs_nothing_and_says_untrusted() {
+    for name in [ENROL_RESULT_FILE, ENROL_TOKEN_FILE] {
+        let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+        env.files.insert(name.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+        env.untrusted.insert(name.into());
+        env.run(&args(&["--machine-mode"]));
+        assert!(env.pro_runs.is_empty(), "{name}: nothing acted on an untrusted file");
+        assert_eq!(env.last_result().enrolment.code.as_deref(), Some("untrusted"), "{name}");
+    }
+}
+
+#[test]
+fn an_untrusted_token_file_on_the_command_line_is_refused_before_it_is_stored() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.external.insert("T".into(), token(&env, 3600));
+    env.untrusted.insert("T".into());
+    assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_ENROL_FAILED);
+    assert!(env.pro_runs.is_empty() && !env.has(ENROL_TOKEN_FILE));
+    assert_eq!(env.last_result().enrolment.code.as_deref(), Some("untrusted"));
+}
+
+#[test]
+fn an_untrusted_default_key_file_is_never_sent_to_the_server() {
+    let mut env = FakeEnv::new();
+    env.untrusted.insert("licence-key-file".into());
+    assert_eq!(env.run(&args(&[])), wincmd_rollout::EXIT_USAGE);
+    assert!(env.activate_calls.is_empty());
+    assert_eq!(env.last_result().licence.code.as_deref(), Some("untrusted"));
 }

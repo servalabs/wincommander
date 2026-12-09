@@ -2,7 +2,7 @@
 // Enrolment and machine-mode hand-offs: Free only checks the preconditions and runs the two Pro
 // commands from INTERFACES.md section 6 (exit 0 ok, 75 retry later, anything else failed).
 
-use super::ports::{Env, StepOutcome};
+use super::ports::{Env, FileRead, StepOutcome};
 use wincmd_rollout::{EnrolToken, ProvisionArgs, StepStatus, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_RETRY_LATER};
 
 const NOT_READY: &str = "An earlier step (licence or Pro) is not done.";
@@ -16,8 +16,11 @@ fn run_pro(env: &mut dyn Env, subcommand: &str, ok_code: &str) -> StepOutcome {
     }
 }
 
+const UNTRUSTED: &str = "A rollout file is a link, is owned by a non-administrator or can be changed by other accounts, so it was ignored. Nothing was run.";
+
 fn already_enrolled(env: &dyn Env) -> bool {
     env.read_file(ENROL_RESULT_FILE)
+        .data()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|v| v.get("state").and_then(|s| s.as_str()) == Some("enrolled"))
 }
@@ -25,7 +28,11 @@ fn already_enrolled(env: &dyn Env) -> bool {
 /// Puts the token where the Pro command reads it, after checking it is still usable.
 fn place_token(env: &mut dyn Env, path: &str) -> Result<(), StepOutcome> {
     let bad = |code: &str, detail: &str| StepOutcome::failed(code, detail, EXIT_ENROL_FAILED);
-    let bytes = env.read_external(path).ok_or_else(|| bad("token_unreadable", "The enrolment token file could not be read."))?;
+    let bytes = match env.read_external(path) {
+        FileRead::Data(bytes) => bytes,
+        FileRead::Untrusted => return Err(bad("untrusted", "The enrolment token file is a link, is owned by a non-administrator or is readable by other accounts, so it was ignored.")),
+        FileRead::Missing => return Err(bad("token_unreadable", "The enrolment token file could not be read.")),
+    };
     let token: EnrolToken = serde_json::from_slice(&bytes).map_err(|_| bad("token_invalid", "The enrolment token file is not valid."))?;
     if !token.is_valid_at(env.now()) {
         return Err(bad("token_expired", "The enrolment token has expired or its lifetime is not allowed."));
@@ -34,11 +41,18 @@ fn place_token(env: &mut dyn Env, path: &str) -> Result<(), StepOutcome> {
 }
 
 pub fn enrolment(env: &mut dyn Env, args: &ProvisionArgs, licence: &StepOutcome) -> StepOutcome {
+    if env.read_file(ENROL_RESULT_FILE).is_untrusted() {
+        return StepOutcome::skipped("untrusted", UNTRUSTED);
+    }
     if already_enrolled(env) {
         return StepOutcome::ok("already_enrolled", "This PC is already enrolled.");
     }
-    if args.enrol_token_file.is_none() && env.read_file(ENROL_TOKEN_FILE).is_none() {
-        return StepOutcome::skipped("no_token", "No enrolment token was given.");
+    if args.enrol_token_file.is_none() {
+        match env.read_file(ENROL_TOKEN_FILE) {
+            FileRead::Missing => return StepOutcome::skipped("no_token", "No enrolment token was given."),
+            FileRead::Untrusted => return StepOutcome::skipped("untrusted", UNTRUSTED),
+            FileRead::Data(_) => {}
+        }
     }
     if licence.status() != StepStatus::Ok || !env.pro_present() {
         return StepOutcome::skipped("earlier_step_not_done", NOT_READY);

@@ -12,11 +12,17 @@ mod licence_step;
 pub(crate) mod markers;
 mod pass;
 pub(crate) mod ports;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod protected_fs;
 #[cfg(windows)]
 mod real;
 mod stage;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(test)]
+mod protected_fs_fake;
+#[cfg(test)]
+mod protected_fs_tests;
 #[cfg(test)]
 mod pass_tests;
 #[cfg(test)]

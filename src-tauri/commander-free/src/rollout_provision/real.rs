@@ -2,9 +2,10 @@
 // The real machine behind `Env`: files under %ProgramData%, the licence server, Pro, the installer.
 // Nothing here decides anything; every decision is in `pass`/`licence_step`/`rollout_update`.
 
-use super::keyfile::read_key_file;
-use super::markers::{default_key_path, rollout_dir};
-use super::ports::{ActivateReply, Env, KeyFile};
+use super::keyfile::{parse_key_bytes, read_key_file, MAX_FILE_BYTES as MAX_KEY_FILE};
+use super::markers::default_key_path;
+use super::ports::{ActivateReply, Env, FileRead, KeyFile};
+use super::protected_fs::{ensure_dir, ensure_rollout_dir, read_trusted, write_plain, write_secret, ProtectedFs, RealFs};
 use super::stage::copy_and_verify;
 use crate::rollout_update::{ShareOps, StageError, StageKind};
 use std::os::windows::process::CommandExt;
@@ -17,51 +18,28 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const PRO_COMMAND_TIMEOUT: Duration = Duration::from_secs(240);
 const MAX_SMALL_FILE: usize = 64 * 1024;
-/// SYSTEM and Administrators only (the enrolment token is a secret to present, not to share).
-const SECRET_DIR_GRANTS: [&str; 2] = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
 
 pub struct RealEnv {
     runtime: tokio::runtime::Runtime,
     proxy: Option<String>,
+    /// The rollout folder, verified (owner, rights, no link) or taken over once per run.
+    dir: std::cell::OnceCell<Result<PathBuf, String>>,
 }
 
 impl RealEnv {
     pub fn new(proxy: Option<String>) -> Result<Self, String> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-        Ok(Self { runtime, proxy })
+        Ok(Self { runtime, proxy, dir: std::cell::OnceCell::new() })
     }
 
-    fn rollout_file(name: &str) -> Result<PathBuf, String> {
-        Ok(rollout_dir()?.join(name))
+    fn dir(&self) -> Result<&Path, String> {
+        self.dir.get_or_init(ensure_rollout_dir).as_deref().map_err(Clone::clone)
     }
 }
 
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     let bytes = std::fs::read(path).ok()?;
     (bytes.len() <= MAX_SMALL_FILE).then_some(bytes)
-}
-
-/// The temp file is created inside a folder that is already restricted to SYSTEM and
-/// Administrators, then renamed into place: a rename keeps the file's own permissions, so the token
-/// is never readable by another account, not even for the moment between write and restrict.
-fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let private = path.parent().ok_or("no parent")?.join("private");
-    std::fs::create_dir_all(&private).map_err(|e| e.to_string())?;
-    let status = std::process::Command::new(crate::paths::system_directory()?.join("icacls.exe"))
-        .arg(&private)
-        .args(["/inheritance:r", "/grant:r", SECRET_DIR_GRANTS[0], SECRET_DIR_GRANTS[1]])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("could not restrict the private folder".to_string());
-    }
-    let temp = private.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let outcome = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path)).map_err(|e| e.to_string());
-    if outcome.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    outcome
 }
 
 impl Env for RealEnv {
@@ -89,30 +67,34 @@ impl Env for RealEnv {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
-    fn read_file(&self, name: &str) -> Option<Vec<u8>> {
-        read_bounded(&Self::rollout_file(name).ok()?)
+    fn read_file(&self, name: &str) -> FileRead {
+        match self.dir() {
+            Ok(dir) => read_trusted(&mut RealFs, dir, name, name == ENROL_TOKEN_FILE, MAX_SMALL_FILE),
+            // A folder that cannot be verified makes everything in it untrusted.
+            Err(_) => FileRead::Untrusted,
+        }
     }
 
     fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = Self::rollout_file(name)?;
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
+        let dir = self.dir()?.to_path_buf();
         if name == ENROL_TOKEN_FILE {
-            write_secret_file(&path, bytes)
+            write_secret(&mut RealFs, &dir, name, bytes, &uuid::Uuid::new_v4().to_string())
         } else {
-            crate::datastore_io::atomic_write(&path, bytes)
+            write_plain(&mut RealFs, &dir, name, bytes, crate::datastore_io::atomic_write)
         }
     }
 
     fn remove_file(&mut self, name: &str) -> Result<(), String> {
-        match std::fs::remove_file(Self::rollout_file(name)?) {
+        match std::fs::remove_file(self.dir()?.join(name)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
         }
     }
 
-    fn read_external(&self, path: &str) -> Option<Vec<u8>> {
-        read_bounded(Path::new(path))
+    fn read_external(&self, path: &str) -> FileRead {
+        // The enrolment token names the server to enrol with and is a secret: held to the secret-file rules.
+        RealFs.read_protected(Path::new(path), true, MAX_SMALL_FILE)
     }
 
     fn launch_installer(&mut self, staged: &Path) -> Result<(), String> {
@@ -125,19 +107,28 @@ impl Env for RealEnv {
     }
 
     fn write_result(&mut self, override_path: Option<&str>, bytes: &[u8]) -> Result<(), String> {
-        let path = match override_path {
-            Some(path) => PathBuf::from(path),
-            None => Self::rollout_file(RESULT_FILE)?,
-        };
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
-        crate::datastore_io::atomic_write(&path, bytes)
+        if let Some(path) = override_path {
+            let path = PathBuf::from(path);
+            std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
+            return crate::datastore_io::atomic_write(&path, bytes);
+        }
+        let dir = self.dir()?.to_path_buf();
+        write_plain(&mut RealFs, &dir, RESULT_FILE, bytes, crate::datastore_io::atomic_write)
     }
 
     fn read_key(&self, path: Option<&str>) -> KeyFile {
-        match path.map(PathBuf::from).map_or_else(default_key_path, Ok) {
-            Ok(path) => read_key_file(&path),
-            Err(_) => KeyFile::Missing,
-        }
+        let Some(explicit) = path else {
+            // The default folder can be pre-created by a standard user: its key file must be an administrator's.
+            return match default_key_path() {
+                Ok(path) => match RealFs.read_protected(&path, false, MAX_KEY_FILE) {
+                    FileRead::Data(bytes) => parse_key_bytes(&bytes),
+                    FileRead::Untrusted => KeyFile::Untrusted,
+                    FileRead::Missing => KeyFile::Missing,
+                },
+                Err(_) => KeyFile::Missing,
+            };
+        };
+        read_key_file(Path::new(explicit))
     }
 
     fn holds_paid_licence(&self) -> bool {
@@ -182,7 +173,7 @@ impl ShareOps for RealEnv {
     fn policy_share(&self) -> Option<String> {
         crate::gpo_policy::read_registry_policy()
             .into_iter()
-            .find(|(name, _)| name == "UpdateSharePath")
+            .find(|(name, _)| name.eq_ignore_ascii_case("UpdateSharePath"))
             .and_then(|(_, value)| value.as_str().map(str::to_string))
             .filter(|path| !path.trim().is_empty() && path.len() <= 1024)
     }
@@ -194,8 +185,9 @@ impl ShareOps for RealEnv {
     fn stage_from_share(&mut self, source: &str, file: &str, sha256: &str, kind: StageKind) -> Result<PathBuf, StageError> {
         let dest = match kind {
             StageKind::Installer => {
-                let dir = rollout_dir().map_err(|_| StageError::Io)?.join("staging");
-                std::fs::create_dir_all(&dir).map_err(|_| StageError::Io)?;
+                // SYSTEM runs this installer: its folder must be administrator-only, or a user could swap the file.
+                let dir = self.dir().map_err(|_| StageError::Io)?.join("staging");
+                ensure_dir(&mut RealFs, &dir, true).map_err(|_| StageError::Io)?;
                 // Earlier installers are 100 MB+ each; only the one about to run is kept.
                 for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                     let _ = std::fs::remove_file(entry.path());

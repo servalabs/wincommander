@@ -2,9 +2,9 @@
 // Test double for `Env`: in-memory files, a manual clock, a scripted licence server. No network,
 // no registry, no real files, no sleeping.
 
-use super::ports::{ActivateReply, Env, KeyFile};
+use super::ports::{ActivateReply, Env, FileRead, KeyFile};
 use crate::rollout_update::{ShareOps, StageError, StageKind};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use wincmd_rollout::{ProvisionArgs, ProvisionResult, RESULT_FILE};
 
@@ -23,6 +23,8 @@ pub struct FakeEnv {
     pub version: String,
     pub files: BTreeMap<String, Vec<u8>>,
     pub external: BTreeMap<String, Vec<u8>>,
+    /// Names (rollout files, key file, external paths) that exist but fail the owner/permission check.
+    pub untrusted: BTreeSet<String>,
     pub results: Vec<(Option<String>, Vec<u8>)>,
     pub key: Option<String>,
     pub key_unusable: bool,
@@ -56,6 +58,7 @@ impl FakeEnv {
             version: "3.6.9".into(),
             files: BTreeMap::new(),
             external: BTreeMap::new(),
+            untrusted: BTreeSet::new(),
             results: Vec::new(),
             key: Some("WC-TEST-KEY-0001".into()),
             key_unusable: false,
@@ -132,8 +135,11 @@ impl Env for FakeEnv {
     fn app_version(&self) -> String {
         self.version.clone()
     }
-    fn read_file(&self, name: &str) -> Option<Vec<u8>> {
-        self.files.get(name).cloned()
+    fn read_file(&self, name: &str) -> FileRead {
+        if self.untrusted.contains(name) {
+            return FileRead::Untrusted;
+        }
+        self.files.get(name).cloned().map_or(FileRead::Missing, FileRead::Data)
     }
     fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.files.insert(name.to_string(), bytes.to_vec());
@@ -143,8 +149,11 @@ impl Env for FakeEnv {
         self.files.remove(name);
         Ok(())
     }
-    fn read_external(&self, path: &str) -> Option<Vec<u8>> {
-        self.external.get(path).cloned()
+    fn read_external(&self, path: &str) -> FileRead {
+        if self.untrusted.contains(path) {
+            return FileRead::Untrusted;
+        }
+        self.external.get(path).cloned().map_or(FileRead::Missing, FileRead::Data)
     }
     fn launch_installer(&mut self, staged: &Path) -> Result<(), String> {
         self.events.push(format!("launch after {} results", self.results.len()));
@@ -159,6 +168,9 @@ impl Env for FakeEnv {
         Ok(())
     }
     fn read_key(&self, _path: Option<&str>) -> KeyFile {
+        if self.untrusted.contains("licence-key-file") {
+            return KeyFile::Untrusted;
+        }
         match (&self.key, self.key_unusable) {
             (_, true) => KeyFile::Unusable,
             (Some(key), false) => KeyFile::Key(zeroize::Zeroizing::new(key.clone())),

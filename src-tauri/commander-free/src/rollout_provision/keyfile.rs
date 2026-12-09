@@ -3,7 +3,7 @@
 
 use super::ports::KeyFile;
 
-const MAX_FILE_BYTES: usize = 4096;
+pub const MAX_FILE_BYTES: usize = 4096;
 const MAX_KEY_CHARS: usize = 256;
 
 pub fn parse_key_bytes(bytes: &[u8]) -> KeyFile {

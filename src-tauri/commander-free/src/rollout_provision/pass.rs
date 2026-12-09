@@ -129,9 +129,14 @@ pub fn run_pass(env: &mut dyn Env, args: &ProvisionArgs) -> i32 {
     if !env.is_admin() {
         return not_admin(env, args, started);
     }
-    let mut state = ProvisionState::parse(env.read_file(STATE_FILE));
+    let mut notes = Vec::new();
+    let state_file = env.read_file(STATE_FILE);
+    if state_file.is_untrusted() {
+        notes.push(STATE_FILE.to_string());
+    }
+    let mut state = ProvisionState::parse(state_file.data());
     state.schema_version = 1;
-    let decision = licence_step::decide(env, args, &mut state);
+    let decision = licence_step::decide(env, args, &mut state, &mut notes);
 
     // Only a pass that will really contact the licence server waits, and only once per PC: 80 PCs
     // at 5 activations a minute per office IP need the spread (INTERFACES.md section 4).
@@ -164,9 +169,19 @@ pub fn run_pass(env: &mut dyn Env, args: &ProvisionArgs) -> i32 {
             return start_update(env, args, started, &state, forced_update.step, &installer);
         }
     }
+    let mut licence = licence;
+    report_untrusted(&mut licence, &notes);
     let enrolment = handoff::enrolment(env, args, &licence);
     let machine = handoff::machine_mode(env, args, &enrolment);
     write_outputs(env, args, started, Steps { update: update.step, pro, licence, enrolment, machine }, Some(&state))
+}
+
+/// Files that failed the owner/permission check were ignored; the licence step says which ones.
+fn report_untrusted(licence: &mut StepOutcome, notes: &[String]) {
+    if notes.is_empty() {
+        return;
+    }
+    licence.result.detail = format!("{} Ignored as untrusted (link, wrong owner or writable by others): {}.", licence.result.detail, notes.join(", "));
 }
 
 /// A Free installer replaces this process, so the result is written first and the installer is

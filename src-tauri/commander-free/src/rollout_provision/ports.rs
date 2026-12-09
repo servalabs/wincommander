@@ -9,7 +9,31 @@ use wincmd_rollout::{StepResult, StepStatus, EXIT_OK, EXIT_RETRY_LATER};
 pub enum KeyFile {
     Missing,
     Unusable,
+    /// The default key file is a link, wrongly owned or writable by other accounts.
+    Untrusted,
     Key(zeroize::Zeroizing<String>),
+}
+
+/// A rollout file as read from disk. `Untrusted` = present but a link, hard link, wrongly owned,
+/// writable (or for a secret, readable) by other accounts, or too large: never act on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileRead {
+    Missing,
+    Untrusted,
+    Data(Vec<u8>),
+}
+
+impl FileRead {
+    /// The content of a trusted file, else nothing.
+    pub fn data(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Data(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+    pub fn is_untrusted(&self) -> bool {
+        *self == Self::Untrusted
+    }
 }
 
 /// The raw answer of one activation call.
@@ -35,11 +59,11 @@ pub trait Env: ShareOps {
     fn app_version(&self) -> String;
 
     /// Files in the rollout folder, by fixed name.
-    fn read_file(&self, name: &str) -> Option<Vec<u8>>;
+    fn read_file(&self, name: &str) -> FileRead;
     fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String>;
     fn remove_file(&mut self, name: &str) -> Result<(), String>;
-    /// A file named on the command line (the enrolment token). Bounded; `None` if unreadable.
-    fn read_external(&self, path: &str) -> Option<Vec<u8>>;
+    /// A file named on the command line (the enrolment token), held to the same secret-file rules.
+    fn read_external(&self, path: &str) -> FileRead;
     /// Starts the staged Free installer without waiting for it.
     fn launch_installer(&mut self, staged: &std::path::Path) -> Result<(), String>;
     /// `provision-result.json`, or the `--result-file` override.
