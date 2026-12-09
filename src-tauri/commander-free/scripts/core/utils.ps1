@@ -1092,6 +1092,13 @@ function _WC-RemoveRegKeyOwnershipAware {
     return (-not (Test-Path $Path))
 }
 
+function Test-WCShredFailureSilenced {
+    # Callers that pass -ErrorAction SilentlyContinue to Remove-ItemSecure asked
+    # for a best-effort erase; honour that for an erase that did not take, but
+    # never for other refusals (Group Policy, a missing file).
+    param([Parameter(Mandatory = $true)]$ErrorRecord)
+    return ($ErrorRecord.Exception.Data['WCShredFailed'] -eq $true -and $ErrorActionPreference -in @('SilentlyContinue', 'Ignore'))
+}
 function Remove-ItemSecure {
     <#
     .SYNOPSIS
@@ -1116,7 +1123,8 @@ function Remove-ItemSecure {
     foreach ($p in $Path) {
         if ($Name) {
             # Registry property erase
-            Invoke-7Erase -Path $p -Type "RegistryProperty" -Name $Name
+            try { Invoke-7Erase -Path $p -Type "RegistryProperty" -Name $Name }
+            catch { if (Test-WCShredFailureSilenced $_) { continue }; throw }
             continue
         }
 
@@ -1133,7 +1141,8 @@ function Remove-ItemSecure {
         }
 
         # Use original input path ($p) — $item.FullName is empty for registry keys
-        Invoke-7Erase -Path $p -Type $type
+        try { Invoke-7Erase -Path $p -Type $type }
+        catch { if (Test-WCShredFailureSilenced $_) { continue }; throw }
     }
 }
 
@@ -1179,6 +1188,14 @@ function ConvertTo-WCRegistryProviderPath {
     return $p
 }
 
+function New-WCShredFailure {
+    # Tagged so Remove-ItemSecure can tell "this erase did not take" from the
+    # Group Policy refusal, which must always propagate.
+    param([Parameter(Mandatory = $true)][string]$Message)
+    $exception = [System.InvalidOperationException]::new($Message)
+    $exception.Data['WCShredFailed'] = $true
+    return $exception
+}
 function Get-WCRegistryKeyIfPresent {
     # Opens a key read-only. $null means the key is absent; any other failure
     # (access denied, bad path) throws so a protected key is not mistaken for a
@@ -1187,7 +1204,7 @@ function Get-WCRegistryKeyIfPresent {
     $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue -ErrorVariable getError
     if ($null -ne $key) { return $key }
     if ($getError -and $getError[0].CategoryInfo.Category -ne 'ObjectNotFound') {
-        throw "Could not open registry key '$Path': $($getError[0].Exception.Message)"
+        throw (New-WCShredFailure "Could not open registry key '$Path': $($getError[0].Exception.Message)")
     }
     return $null
 }
@@ -1409,7 +1426,7 @@ function Invoke-7Erase {
             # Read back independently of the cmdlets above, which are silenced.
             if ($null -ne (Get-WCRegistryKeyIfPresent -Path $Path)) {
                 $detail = if ($lastError) { " ($lastError)" } else { '' }
-                throw "Shred failed - registry key still present: $Path$detail"
+                throw (New-WCShredFailure "Shred failed - registry key still present: $Path$detail")
             }
         }
         elseif ($Type -eq "RegistryProperty") {
@@ -1460,7 +1477,7 @@ function Invoke-7Erase {
             $after = Get-WCRegistryKeyIfPresent -Path $Path
             if ($null -ne $after) {
                 try { $stillThere = @($after.GetValueNames()) -contains $Name } finally { $after.Close() }
-                if ($stillThere) { throw "Shred failed - registry value still present: $Path [$Name]" }
+                if ($stillThere) { throw (New-WCShredFailure "Shred failed - registry value still present: $Path [$Name]") }
             }
         }
     }

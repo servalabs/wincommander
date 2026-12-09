@@ -123,8 +123,21 @@ try {
 
     $script:blockDelete = $true
     Assert-Throws { Invoke-7Erase -Path $root -Type Registry } 'Shred failed.*registry key still present' 'Registry throws when the key survives'
+    # Callers of Remove-ItemSecure that pass -ErrorAction SilentlyContinue asked for a best-effort erase.
+    $silent = $true
+    try { Remove-ItemSecure -Path $root -Name 'TestString' -ErrorAction SilentlyContinue; Remove-ItemSecure -Path $root -ErrorAction SilentlyContinue } catch { $silent = $false }
+    Assert-That $silent 'Remove-ItemSecure -ErrorAction SilentlyContinue does not abort when an erase does not take'
+    Assert-Throws { Remove-ItemSecure -Path $root -Name 'TestString' } 'Shred failed' 'Remove-ItemSecure without -ErrorAction SilentlyContinue reports a failed erase'
     $script:blockDelete = $false
     Assert-That (Test-Path -LiteralPath $root) 'the surviving key is still there after the reported failure'
+    Remove-ItemSecure -Path $root -Name 'TestString'
+    Assert-That (-not (Test-ValuePresent $root 'TestString')) 'Remove-ItemSecure removes a registry value'
+    Remove-ItemSecure -Path $root
+    Assert-That (-not (Test-Path -LiteralPath $root)) 'Remove-ItemSecure removes a registry key'
+    Remove-Fixture; New-Fixture
+    $script:blockDelete = $true
+    try { Invoke-7Erase -Path $root -Type Registry } catch {}
+    $script:blockDelete = $false
 
     Invoke-7Erase -Path $root -Type Registry
     Assert-That (-not (Test-Path -LiteralPath $root)) 'a retry after the failure removes the key'
