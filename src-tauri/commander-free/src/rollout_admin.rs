@@ -28,10 +28,14 @@ use std::time::{Duration, Instant};
 use wincmd_rollout::{AdminModeEnd, AdminModeStatus, EffectivePolicy};
 
 mod session;
+mod trace_wipes;
+pub use trace_wipes::is_trace_wipe_call;
 pub use session::{
-    admin_mode_allowed, feature_decision, feature_hidden, idle_minutes, is_managed_profile,
-    should_auto_start, AdminSession, HiddenFeature, Millis, Observation, HIDDEN_BY_POLICY_MESSAGE,
+    admin_mode_allowed, feature_decision, idle_minutes, is_managed_profile, should_auto_start,
+    AdminSession, HiddenFeature, Millis, Observation,
 };
+#[cfg(test)]
+pub use session::{feature_hidden, HIDDEN_BY_POLICY_MESSAGE};
 #[cfg(test)]
 mod tests;
 
@@ -76,6 +80,20 @@ pub fn require_feature_allowed(feature: HiddenFeature) -> Result<(), String> {
     let policy = current_policy();
     let admin_active = admin_mode_allowed(&policy) && with_session(|s| s.is_active(now_ms()));
     feature_decision(&policy, feature, admin_active)
+}
+
+/// Backend guard for the generic backend dispatcher (`run_backend_script`): a trace wipe, or a
+/// schedule that would create one, is refused while policy `HideTraceWipes` hides trace wipes
+/// from staff and no administrator session is active. Every other command passes untouched.
+pub fn require_backend_call_allowed(
+    command: &str,
+    params: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    if is_trace_wipe_call(command, params) {
+        require_feature_allowed(HiddenFeature::TraceWipes)
+    } else {
+        Ok(())
+    }
 }
 
 /// True when a foreground launch must not offer the "sign in as an administrator" prompt. Staff

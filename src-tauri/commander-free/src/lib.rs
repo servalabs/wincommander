@@ -3152,6 +3152,7 @@ pub fn run() {
             backend::run_bleachbit_clean,
             // ── F9 Group Policy / ADMX managed-policy overlay (Free-side, read-only) ──
             gpo_policy::get_managed_policy,
+            gpo_policy::get_policy_lock,
             // ── 3.7.0 AD rollout skeleton (Lane 3 / Lane 4; stubs until those lanes land) ──
             rollout_policy::get_effective_policy,
             rollout_policy::is_setting_locked_cmd,

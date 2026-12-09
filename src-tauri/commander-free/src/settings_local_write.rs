@@ -96,6 +96,26 @@ fn restore_policy_echoes(current: &AppSettings, candidate: AppSettings) -> Resul
     }
 }
 
+fn refuse_locked_policy_changes(current: &AppSettings, candidate: &AppSettings) -> Result<(), String> {
+    crate::gpo_policy::refuse_locked_changes(|| {
+        Ok((
+            serde_json::to_value(current).map_err(|e| e.to_string())?,
+            serde_json::to_value(candidate).map_err(|e| e.to_string())?,
+        ))
+    })
+}
+
+/// The policy-lock step for user-driven writers that do not go through `prepare` (the full-object
+/// `write_settings` and the calculator-lock toggle): put back an echoed forced value, then refuse
+/// any other change to a locked setting. Internal and Fleet writers (`patch_settings`, epochs,
+/// enrolment) are deliberately not routed here: a Fleet-mirrored value that policy also locks must
+/// not wedge Fleet's retry queue, and policy still wins when the value is read.
+pub(super) fn enforce_policy_locks(current: &AppSettings, candidate: AppSettings) -> Result<AppSettings, String> {
+    let candidate = restore_policy_echoes(current, candidate)?;
+    refuse_locked_policy_changes(current, &candidate)?;
+    Ok(candidate)
+}
+
 fn at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.')
         .try_fold(value, |parent, component| parent.get(component))
@@ -155,12 +175,7 @@ fn validate(current: &AppSettings, candidate: &AppSettings) -> Result<(), String
         return Err("Device identity is owned by WinCommander, not settings input".into());
     }
     // Group Policy / Fleet locks bind every local user, including administrators.
-    crate::gpo_policy::refuse_locked_changes(|| {
-        Ok((
-            serde_json::to_value(current).map_err(|e| e.to_string())?,
-            serde_json::to_value(candidate).map_err(|e| e.to_string())?,
-        ))
-    })?;
+    refuse_locked_policy_changes(current, candidate)?;
     if !managed(current) {
         return Ok(());
     }
@@ -215,3 +230,7 @@ fn validate(current: &AppSettings, candidate: &AppSettings) -> Result<(), String
 #[cfg(test)]
 #[path = "settings_local_write_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "settings_local_write_policy_tests.rs"]
+mod policy_tests;

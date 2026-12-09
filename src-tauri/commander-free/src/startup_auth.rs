@@ -128,7 +128,14 @@ fn ct_eq(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn gate_enabled(sp: &crate::settings::StartupPinSettings) -> bool {
-    sp.enabled.unwrap_or(true) && sp.real_hash.is_some()
+    // `RequireStartupPin` (Group Policy or Fleet) forces the gate on whenever a real PIN exists; the
+    // user's stored switch is never rewritten, so dropping the policy returns their own choice.
+    let own = sp.enabled.map(serde_json::Value::Bool);
+    let enabled = match crate::gpo_policy::effective_setting_value("ideal.privacy.startupPin.enabled", own.as_ref()) {
+        Some(serde_json::Value::Bool(flag)) => flag,
+        _ => true,
+    };
+    enabled && sp.real_hash.is_some()
 }
 
 /// "real" | "decoy" | "destroy" | "open" | "wrong"

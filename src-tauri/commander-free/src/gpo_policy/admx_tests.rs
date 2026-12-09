@@ -30,9 +30,9 @@ fn attr(block: &str, name: &str) -> Option<String> {
 
 #[test]
 fn both_files_are_well_formed() {
+    let tag = Regex::new(r"<(/?)([A-Za-z][\w:.-]*)([^>]*?)(/?)>").unwrap();
     for (label, xml) in [("admx", ADMX), ("adml", ADML)] {
         let clean = strip_comments(xml);
-        let tag = Regex::new(r"<(/?)([A-Za-z][\w:.-]*)([^>]*?)(/?)>").unwrap();
         let mut stack: Vec<String> = Vec::new();
         for c in tag.captures_iter(&clean) {
             let (closing, name, selfclose) = (&c[1] == "/", c[2].to_string(), &c[4] == "/");
@@ -103,6 +103,7 @@ fn every_policy_has_the_right_shape_for_its_kind() {
 
 #[test]
 fn policy_children_follow_schema_order() {
+    let r = Regex::new(r#"<supportedOn ref="([^"]+)""#).unwrap();
     for (name, block) in policy_blocks(&strip_comments(ADMX)) {
         let pos = |needle: &str| block.find(needle);
         let cat = pos("<parentCategory").unwrap_or_else(|| panic!("{name}: parentCategory"));
@@ -114,7 +115,6 @@ fn policy_children_follow_schema_order() {
                 assert!(sup < p, "{name}: supportedOn must precede {later}");
             }
         }
-        let r = Regex::new(r#"<supportedOn ref="([^"]+)""#).unwrap();
         let reference = r.captures(&block).map(|c| c[1].to_string()).unwrap();
         let prefix = reference.split(':').next().unwrap();
         assert_eq!(prefix, "windows", "{name}: supportedOn must use a declared prefix");

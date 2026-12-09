@@ -7487,7 +7487,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/lib/rolloutApi.ts"
+        "src/hooks/rolloutApi.ts"
       ]
     },
     {
@@ -7497,7 +7497,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/lib/rolloutApi.ts"
+        "src/hooks/rolloutApi.ts"
       ]
     },
     {
@@ -7507,7 +7507,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/lib/rolloutApi.ts"
+        "src/hooks/rolloutApi.ts"
       ]
     },
     {
@@ -9358,7 +9358,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/lib/rolloutApi.ts"
+        "src/hooks/rolloutApi.ts"
       ]
     },
     {
@@ -9631,6 +9631,14 @@
       "frontendReferences": [
         "src/hooks/usePortGuardFirewall.ts"
       ]
+    },
+    {
+      "id": "tauri:get_policy_lock",
+      "name": "get_policy_lock",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": []
     },
     {
       "id": "tauri:get_print_audit_log",
@@ -10227,7 +10235,7 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/lib/rolloutApi.ts"
+        "src/hooks/rolloutApi.ts"
       ]
     },
     {

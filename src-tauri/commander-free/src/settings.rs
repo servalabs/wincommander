@@ -3361,6 +3361,9 @@ fn write_settings_with(
     {
         return Err("Settings changed; reload before saving".into());
     }
+    // 3.7.0 rollout: Group Policy / Fleet locks apply to this full-object write too (it is how the
+    // startup PIN commands save), not only to the renderer's patch / replace / import.
+    let settings = &local_write::enforce_policy_locks(&current, settings.clone())?;
     if let Err(error) = persist(settings) {
         // A transport timeout or later machine-store failure can follow a committed personal CAS.
         invalidate_cache_locked();
@@ -3415,9 +3418,15 @@ fn prepare_calculator_lock(settings: &AppSettings, enabled: bool) -> Result<AppS
     Ok(updated)
 }
 
+/// `RequireStartupPin` locks the startup-PIN switch on: a user cannot turn the lock off here.
+fn prepare_calculator_lock_under_policy(settings: &AppSettings, enabled: bool) -> Result<AppSettings, String> {
+    let updated = prepare_calculator_lock(settings, enabled)?;
+    local_write::enforce_policy_locks(settings, updated)
+}
+
 pub(crate) fn set_calculator_lock_enabled(enabled: bool) -> Result<AppSettings, String> {
     mutate_settings_with(
-        |settings| prepare_calculator_lock(settings, enabled),
+        |settings| prepare_calculator_lock_under_policy(settings, enabled),
         crate::license::has_paid_entitlement(),
         write_settings_internal,
         crate::flow_bridge::on_settings_written,

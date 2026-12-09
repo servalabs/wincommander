@@ -5,6 +5,9 @@
 use tauri::AppHandle;
 
 pub(crate) fn execute_cli(raw_paths: Vec<String>) -> Result<(), String> {
+    // The `--context-shred` Explorer verb comes straight here: a verb installed before policy hid
+    // Shred must not work for staff. (An administrator uses the in-app Shred instead.)
+    crate::rollout_admin::require_feature_allowed(crate::rollout_admin::HiddenFeature::Shred)?;
     commander_context_shred::execute_cli(raw_paths)
 }
 

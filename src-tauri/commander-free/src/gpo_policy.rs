@@ -60,18 +60,30 @@ use reader::{PolicyReader, PolicyRoot, RawValue, RegistryReader};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 // ── Process-wide engine ──────────────────────────────────────────────────────
 
-/// Tests never read the real registry: the process-wide engine sees an empty
-/// hive. Policy behaviour is tested with injected readers (engine_tests.rs).
+/// Tests never read the real registry. The test engine is per thread (each test runs on its own
+/// thread) and sees an empty hive unless the test sets one with `test_support`, so a test that
+/// pretends a policy is set cannot leak into another test. Policy behaviour itself is tested
+/// with injected readers (engine_tests.rs).
 #[cfg(test)]
 struct NoPolicyReader;
 #[cfg(test)]
+thread_local! {
+    static TEST_GROUP_POLICY: std::cell::RefCell<Vec<(String, RawValue)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEST_FLEET_POLICY: std::cell::RefCell<Vec<(String, RawValue)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(test)]
 impl PolicyReader for NoPolicyReader {
-    fn read_values(&self, _: PolicyRoot, _: bool) -> Result<Vec<(String, RawValue)>, reader::ReadError> {
-        Ok(Vec::new())
+    fn read_values(&self, root: PolicyRoot, locked_settings: bool) -> Result<Vec<(String, RawValue)>, reader::ReadError> {
+        if locked_settings {
+            return Ok(Vec::new());
+        }
+        Ok(match root {
+            PolicyRoot::GroupPolicy => TEST_GROUP_POLICY.with(|v| v.borrow().clone()),
+            PolicyRoot::Fleet => TEST_FLEET_POLICY.with(|v| v.borrow().clone()),
+        })
     }
 }
 #[cfg(test)]
@@ -79,13 +91,47 @@ type ActiveReader = NoPolicyReader;
 #[cfg(not(test))]
 type ActiveReader = RegistryReader;
 
+/// Test-only: set the policy the process-wide engine reads, for the calling thread.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::{engine, RawValue, TEST_FLEET_POLICY, TEST_GROUP_POLICY};
+
+    fn to_raw(values: &[(&str, u32)]) -> Vec<(String, RawValue)> {
+        values.iter().map(|(name, value)| ((*name).to_string(), RawValue::Dword(*value))).collect()
+    }
+
+    /// DWORD values of the Group Policy key (replaces the previous ones).
+    pub(crate) fn set_group_policy(values: &[(&str, u32)]) {
+        TEST_GROUP_POLICY.with(|v| *v.borrow_mut() = to_raw(values));
+        engine().invalidate();
+    }
+
+    /// DWORD values of the Fleet key (replaces the previous ones).
+    pub(crate) fn set_fleet_policy(values: &[(&str, u32)]) {
+        TEST_FLEET_POLICY.with(|v| *v.borrow_mut() = to_raw(values));
+        engine().invalidate();
+    }
+
+    pub(crate) fn clear() {
+        set_group_policy(&[]);
+        set_fleet_policy(&[]);
+    }
+}
+
 fn engine() -> &'static PolicyEngine<ActiveReader, SystemClock> {
-    static ENGINE: OnceLock<PolicyEngine<ActiveReader, SystemClock>> = OnceLock::new();
-    #[cfg(test)]
-    let reader = NoPolicyReader;
     #[cfg(not(test))]
-    let reader = RegistryReader;
-    ENGINE.get_or_init(|| PolicyEngine::new(reader, SystemClock::new()))
+    {
+        static ENGINE: std::sync::OnceLock<PolicyEngine<ActiveReader, SystemClock>> = std::sync::OnceLock::new();
+        ENGINE.get_or_init(|| PolicyEngine::new(RegistryReader, SystemClock::new()))
+    }
+    #[cfg(test)]
+    {
+        thread_local! {
+            static ENGINE: &'static PolicyEngine<ActiveReader, SystemClock> =
+                Box::leak(Box::new(PolicyEngine::new(NoPolicyReader, SystemClock::new())));
+        }
+        ENGINE.with(|engine| *engine)
+    }
 }
 
 /// Contract view: every policy name set by Group Policy, else Fleet.
@@ -174,10 +220,9 @@ pub fn fix_all_excluded_finding_ids() -> Vec<String> {
     }
 }
 
-/// IPC wrapper for the path-level lock view (not registered yet; see the
-/// handoff). Named differently from `settings::is_setting_locked`, which
-/// answers for signed-epoch locks.
-#[allow(dead_code)]
+/// IPC wrapper for the path-level lock view (registered in lib.rs). Named
+/// differently from `settings::is_setting_locked`, which answers for
+/// signed-epoch locks.
 #[tauri::command]
 pub fn get_policy_lock(path: String) -> LockState {
     is_setting_locked(&path)
