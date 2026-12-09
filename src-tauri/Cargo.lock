@@ -998,6 +998,7 @@ dependencies = [
  "wincmd-clip-rules",
  "wincmd-filetype",
  "wincmd-pq-experiment",
+ "wincmd-rollout",
  "wincmd-search",
  "wincmd-service-auth",
  "wincmd-shared",
@@ -7839,6 +7840,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "zeroize",
+]
+
+[[package]]
+name = "wincmd-rollout"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
