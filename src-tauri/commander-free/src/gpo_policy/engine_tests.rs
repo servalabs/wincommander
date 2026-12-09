@@ -325,18 +325,16 @@ fn require_lists_never_refuse_the_users_own_edits() {
     assert!(write_refusal(HIDDEN_PANELS_PATH, &s, None, None).is_none());
 }
 
-// ── malformed values (contract: an invalid value is "not set" for its layer) ──
+// ── malformed values: not enforced, and Group Policy's name stays closed to Fleet ──
 
 #[test]
-fn malformed_gp_value_is_not_set_so_fleet_applies() {
+fn malformed_gp_value_enforces_nothing_and_fleet_cannot_take_the_name() {
     let r = rig();
     r.set(|h| {
         h.gp = vec![sz("ForceCasualPersona", "maybe")];
         h.fleet = vec![dw("ForceCasualPersona", 1)];
     });
-    let s = r.engine.lock_state("app.persona");
-    assert!(s.locked && s.confirmed);
-    assert_eq!(s.source, LockSource::Fleet);
+    assert_free(&r.engine.lock_state("app.persona"));
 }
 
 #[test]
