@@ -5831,7 +5831,7 @@ function Invoke-CleanupClearForUser {
                         "$HiveRoot\Software\Microsoft\Terminal Server Client\Servers",
                         "$HiveRoot\Software\Microsoft\Terminal Server Client\LocalDevices"
                     )) {
-                        if (Test-Path $k) { Remove-ItemSecure -Path $k }
+                        if (Test-Path $k) { Remove-ItemSecure -Path $k -ErrorAction SilentlyContinue }
                     }
                     Erase-OneFile (Join-Path $docs 'Default.rdp')
                     Erase-OneFile (Join-Path $appData 'Microsoft\Windows\Recent\AutomaticDestinations\1b4dd67f29cb1962.automaticDestinations-ms')
@@ -5948,7 +5948,7 @@ function Invoke-CleanupClearForUser {
                         "$HiveRoot\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags",
                         "$HiveRoot\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU"
                     )) {
-                        if (Test-Path $k) { Remove-ItemSecure -Path $k }
+                        if (Test-Path $k) { Remove-ItemSecure -Path $k -ErrorAction SilentlyContinue }
                     }
                     $stillThere = @(
                         "$HiveRoot\Software\Microsoft\Windows\Shell\Bags",
@@ -6059,7 +6059,7 @@ function Invoke-CleanupClearForUser {
                 }
                 'networkWizardHistory' {
                     $networkWizard = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Network\Network Connection Wizard"
-                    if (Test-Path $networkWizard -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $networkWizard }
+                    if (Test-Path $networkWizard -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $networkWizard -ErrorAction SilentlyContinue }
                     $catResults[$cat] = if (Test-Path $networkWizard -ErrorAction SilentlyContinue) { 'failed' } else { 'cleaned' }
                 }
                 'ntUserTraces' {
@@ -6540,13 +6540,13 @@ function Invoke-CleanupClearForUser {
                     $targets = @()
                     if (Test-Path $readerRoot -ErrorAction SilentlyContinue) {
                         Get-ChildItem -Path $readerRoot -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                            foreach ($suffix in @('AVGeneral\\cRecentFiles','AVGeneral\\cDigitalSignatures')) {
+                            foreach ($suffix in @('AVGeneral\cRecentFiles','AVGeneral\cDigitalSignatures')) {
                                 $path = Join-Path $_.PSPath $suffix
                                 if (Test-Path $path -ErrorAction SilentlyContinue) { $targets += $path }
                             }
                         }
                     }
-                    foreach ($target in $targets) { Remove-ItemSecure -Path $target }
+                    foreach ($target in $targets) { Remove-ItemSecure -Path $target -ErrorAction SilentlyContinue }
                     $leftover = @($targets | Where-Object { Test-Path $_ -ErrorAction SilentlyContinue }).Count
                     $catResults[$cat] = if ($leftover -eq 0) { 'cleaned' } else { 'failed' }
                 }
@@ -6582,7 +6582,7 @@ function Invoke-CleanupClearForUser {
                 }
                 'proxyCache' {
                     $connections = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections"
-                    if (Test-Path $connections -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $connections }
+                    if (Test-Path $connections -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $connections -ErrorAction SilentlyContinue }
                     $catResults[$cat] = if (Test-Path $connections -ErrorAction SilentlyContinue) { 'failed' } else { 'cleaned' }
                 }
                 'cloudPlaceholders' {
