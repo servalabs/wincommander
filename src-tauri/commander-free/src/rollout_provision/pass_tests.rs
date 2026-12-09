@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ordering, exit-code precedence, the update hand-off and the Pro hand-offs, through `run_pass`.
+
+use super::fake::{args, FakeEnv, StageMode};
+use super::markers::{ProvisionState, STATE_FILE};
+use super::ports::ActivateReply;
+use wincmd_rollout::{
+    EnrolToken, StepStatus, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_HASH_MISMATCH, EXIT_OK, EXIT_PRO_INSTALL_FAILED, EXIT_REJECTED,
+    EXIT_RETRY_LATER, EXIT_UPDATE_FAILED,
+};
+
+const SHA: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+fn with_manifest(env: &mut FakeEnv, version: &str) {
+    let value = serde_json::json!({"schemaVersion": 1, "version": version, "free": {"file": "setup.exe", "sha256": SHA}, "pro": {"file": "pro.exe", "sha256": SHA}});
+    env.manifest = Ok(serde_json::to_vec(&value).unwrap());
+}
+
+fn token(env: &FakeEnv, lifetime: i64) -> Vec<u8> {
+    serde_json::to_vec(&EnrolToken {
+        schema_version: 1,
+        kind: "bulk-ad".into(),
+        server_url: "https://fleet.example".into(),
+        org_id: "o".into(),
+        token: "secret-token".into(),
+        issued_at: env.now - 10,
+        expires_at: env.now + lifetime,
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_newer_free_installer_is_started_only_after_the_result_is_written_and_the_rest_waits() {
+    let mut env = FakeEnv::new();
+    with_manifest(&mut env, "3.7.0");
+    assert_eq!(env.run(&args(&["--update", "--source", "S"])), EXIT_RETRY_LATER);
+    assert_eq!(env.events, ["launch after 1 results"], "the installer replaces this process, so the result comes first");
+    let result = env.last_result();
+    assert_eq!(result.overall, StepStatus::RetryLater);
+    assert_eq!(result.licence.code.as_deref(), Some("update_pending"));
+    assert!(env.activate_calls.is_empty());
+    assert!(env.has(STATE_FILE), "the attempt counter survives the restart");
+}
+
+#[test]
+fn an_installer_that_cannot_be_started_is_reported_failed_31() {
+    let mut env = FakeEnv::new();
+    with_manifest(&mut env, "3.7.0");
+    env.launch_fails = true;
+    assert_eq!(env.run(&args(&["--update", "--source", "S"])), EXIT_UPDATE_FAILED);
+    assert_eq!(env.last_result().update.code.as_deref(), Some("installer_failed"));
+}
+
+#[test]
+fn a_failed_update_or_pro_install_never_blocks_the_licence() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    with_manifest(&mut env, "3.7.0");
+    env.stage_mode = StageMode::Mismatch;
+    assert_eq!(env.run(&args(&["--update", "--install-pro", "--source", "S"])), EXIT_HASH_MISMATCH);
+    assert_eq!(env.activate_calls.len(), 1, "the PC is still licensed");
+    let result = env.last_result();
+    assert_eq!((result.overall, result.licence.status), (StepStatus::Failed, StepStatus::Ok));
+}
+
+#[test]
+fn the_licence_exit_code_wins_over_a_pro_failure_and_a_pro_failure_wins_over_retry_later() {
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(401, Some("rejected"), None, None));
+    with_manifest(&mut env, "3.6.9");
+    env.install_ok = false;
+    assert_eq!(env.run(&args(&["--install-pro", "--source", "S"])), EXIT_REJECTED);
+    assert_eq!(env.last_result().pro.code.as_deref(), Some("install_failed"));
+
+    let mut env = FakeEnv::new().reply(ActivateReply::Unreachable);
+    with_manifest(&mut env, "3.6.9");
+    env.install_ok = false;
+    assert_eq!(env.run(&args(&["--install-pro", "--source", "S"])), EXIT_PRO_INSTALL_FAILED);
+}
+
+#[test]
+fn a_retry_later_pass_reports_how_long_to_wait() {
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(429, Some("rate_limited"), None, Some(120)));
+    assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+    let result = env.last_result();
+    assert_eq!((result.overall, result.exit_code), (StepStatus::RetryLater, EXIT_RETRY_LATER));
+    assert!(result.retry_after_secs.unwrap() >= 120);
+    let mut ok = FakeEnv::new().reply(ActivateReply::Activated);
+    ok.run(&args(&[]));
+    assert_eq!(ok.last_result().retry_after_secs, None);
+}
+
+#[test]
+fn enrolment_waits_for_the_licence_and_pro_then_hands_the_token_to_pro() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.external.insert("C:\\t\\token.json".into(), token(&env, 3600));
+    assert_eq!(env.run(&args(&["--enrol-token-file", "C:\\t\\token.json"])), EXIT_OK);
+    assert_eq!(env.pro_runs, ["rollout-enrol"]);
+    assert!(env.has(ENROL_TOKEN_FILE));
+    assert_eq!(env.last_result().enrolment.status, StepStatus::Ok);
+    assert!(!env.last_result_text().contains("secret-token"));
+}
+
+#[test]
+fn enrolment_is_skipped_when_the_licence_is_not_done_or_pro_is_missing_or_there_is_no_token() {
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(503, None, None, None));
+    env.external.insert("T".into(), token(&env, 3600));
+    env.run(&args(&["--enrol-token-file", "T"]));
+    assert!(env.pro_runs.is_empty());
+    assert_eq!(env.last_result().enrolment.code.as_deref(), Some("earlier_step_not_done"));
+
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.pro_present = false;
+    env.external.insert("T".into(), token(&env, 3600));
+    env.run(&args(&["--enrol-token-file", "T"]));
+    assert!(env.pro_runs.is_empty());
+
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.run(&args(&[]));
+    assert_eq!(env.last_result().enrolment.code.as_deref(), Some("no_token"));
+}
+
+#[test]
+fn an_expired_or_garbled_token_fails_enrolment_40_without_running_pro() {
+    for (name, bytes) in [("expired", token(&FakeEnv::new(), -5)), ("garbled", b"{nope".to_vec())] {
+        let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+        env.external.insert("T".into(), bytes);
+        assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_ENROL_FAILED, "{name}");
+        assert!(env.pro_runs.is_empty() && !env.has(ENROL_TOKEN_FILE));
+    }
+}
+
+#[test]
+fn pro_exit_75_is_retry_later_and_any_other_non_zero_is_an_enrolment_failure() {
+    for (pro_exit, expected_exit) in [(Some(75), EXIT_RETRY_LATER), (Some(3), EXIT_ENROL_FAILED), (None, EXIT_ENROL_FAILED)] {
+        let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+        env.pro_exit = pro_exit;
+        env.external.insert("T".into(), token(&env, 3600));
+        assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), expected_exit, "{pro_exit:?}");
+    }
+}
+
+#[test]
+fn an_already_enrolled_pc_is_not_enrolled_again_and_machine_mode_only_runs_when_asked() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    env.external.insert("T".into(), token(&env, 3600));
+    assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_OK);
+    assert!(env.pro_runs.is_empty());
+    assert_eq!(env.last_result().machine_mode.code.as_deref(), Some("not_requested"));
+
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    assert_eq!(env.run(&args(&["--machine-mode"])), EXIT_OK);
+    assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
+}
+
+#[test]
+fn a_dry_run_runs_no_pro_command_and_no_installer() {
+    let mut env = FakeEnv::new();
+    with_manifest(&mut env, "3.7.0");
+    env.external.insert("T".into(), token(&env, 3600));
+    env.paid = true;
+    let all = ["--dry-run", "--update", "--install-pro", "--machine-mode", "--source", "S", "--enrol-token-file", "T"];
+    assert_eq!(env.run(&args(&all)), EXIT_OK);
+    assert!(env.pro_runs.is_empty() && env.launched.is_empty() && env.installs.is_empty() && env.staged.is_empty());
+    assert_eq!(ProvisionState::parse(env.files.get(STATE_FILE).cloned()), ProvisionState::default());
+}
