@@ -179,3 +179,12 @@ fn an_unreachable_share_for_pro_is_retry_later_not_a_failure() {
     env.stage_mode = StageMode::Io;
     assert_eq!(pro(&mut env).status(), StepStatus::RetryLater);
 }
+
+#[test]
+fn the_silent_installer_runs_in_update_mode_so_it_never_releases_the_licence_seat() {
+    assert!(INSTALLER_ARGS.contains(&"/UPDATE") && INSTALLER_ARGS.contains(&"/S"));
+    let hooks = include_str!("../../nsis/hooks.nsh");
+    let preuninstall = &hooks[hooks.find("!macro NSIS_HOOK_PREUNINSTALL").expect("hook exists")..];
+    let guard = &preuninstall[..preuninstall.find("WC_RELEASE_LICENSE_SEAT_OR_ABORT").expect("release call")];
+    assert!(guard.contains(r#"GetOptions} $CMDLINE "/UPDATE""#), "the seat release must stay behind the /UPDATE check");
+}

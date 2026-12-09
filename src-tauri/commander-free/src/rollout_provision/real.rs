@@ -18,7 +18,7 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const PRO_COMMAND_TIMEOUT: Duration = Duration::from_secs(240);
 const MAX_SMALL_FILE: usize = 64 * 1024;
 /// SYSTEM and Administrators only (the enrolment token is a secret to present, not to share).
-const SECRET_FILE_GRANTS: [&str; 2] = ["*S-1-5-18:F", "*S-1-5-32-544:F"];
+const SECRET_DIR_GRANTS: [&str; 2] = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
 
 pub struct RealEnv {
     runtime: tokio::runtime::Runtime,
@@ -41,21 +41,23 @@ fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_SMALL_FILE).then_some(bytes)
 }
 
+/// The temp file is created inside a folder that is already restricted to SYSTEM and
+/// Administrators, then renamed into place: a rename keeps the file's own permissions, so the token
+/// is never readable by another account, not even for the moment between write and restrict.
 fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let outcome = (|| {
-        std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-        let status = std::process::Command::new(crate::paths::system_directory()?.join("icacls.exe"))
-            .arg(&temp)
-            .args(["/inheritance:r", "/grant:r", SECRET_FILE_GRANTS[0], SECRET_FILE_GRANTS[1]])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err("could not restrict the file".to_string());
-        }
-        std::fs::rename(&temp, path).map_err(|e| e.to_string())
-    })();
+    let private = path.parent().ok_or("no parent")?.join("private");
+    std::fs::create_dir_all(&private).map_err(|e| e.to_string())?;
+    let status = std::process::Command::new(crate::paths::system_directory()?.join("icacls.exe"))
+        .arg(&private)
+        .args(["/inheritance:r", "/grant:r", SECRET_DIR_GRANTS[0], SECRET_DIR_GRANTS[1]])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("could not restrict the private folder".to_string());
+    }
+    let temp = private.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let outcome = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path)).map_err(|e| e.to_string());
     if outcome.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
@@ -115,7 +117,7 @@ impl Env for RealEnv {
 
     fn launch_installer(&mut self, staged: &Path) -> Result<(), String> {
         std::process::Command::new(staged)
-            .arg("/S")
+            .args(crate::rollout_update::INSTALLER_ARGS)
             .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
             .spawn()
             .map(|_| ())
@@ -186,6 +188,10 @@ impl ShareOps for RealEnv {
             StageKind::Installer => {
                 let dir = rollout_dir().map_err(|_| StageError::Io)?.join("staging");
                 std::fs::create_dir_all(&dir).map_err(|_| StageError::Io)?;
+                // Earlier installers are 100 MB+ each; only the one about to run is kept.
+                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
                 dir.join(format!("WinCommander-setup-{}.exe", uuid::Uuid::new_v4()))
             }
             StageKind::Pro => crate::pro_install::share_install::staging_path().map_err(|_| StageError::Io)?,

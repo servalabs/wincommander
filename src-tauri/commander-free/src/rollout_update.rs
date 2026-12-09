@@ -11,6 +11,12 @@ use crate::rollout_provision::ports::StepOutcome;
 use std::path::{Path, PathBuf};
 use wincmd_rollout::{ProvisionArgs, RolloutManifest, EXIT_HASH_MISMATCH, EXIT_PRO_INSTALL_FAILED, EXIT_UPDATE_FAILED, MANIFEST_FILE};
 
+/// Arguments for the Free installer. `/UPDATE` is what the in-app updater passes: without it the
+/// installer runs the OLD uninstaller (`nsis/hooks.nsh` NSIS_HOOK_PREUNINSTALL), which releases this
+/// PC's licence seat, and an update then also relaunches the app for the user via `--after-update`.
+/// `/S` keeps it silent.
+pub const INSTALLER_ARGS: [&str; 2] = ["/S", "/UPDATE"];
+
 /// A silent installer that did not change the version this many times is reported failed.
 const UPDATE_ATTEMPT_BUDGET: u32 = 3;
 
