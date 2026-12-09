@@ -253,6 +253,41 @@ fn a_stored_backoff_far_in_the_future_is_a_clock_jump_not_a_reason_to_stay_silen
     assert_eq!(env.run(&args(&[])), EXIT_OK);
 }
 
+#[test]
+fn a_huge_retry_after_is_cut_to_a_day_with_jitter_and_is_never_read_back_as_a_clock_jump() {
+    for (jitter, retry_after) in [(0.0, 90 * 24 * 3600), (0.999, u32::MAX), (0.5, 3 * 24 * 3600)] {
+        let mut env = FakeEnv::new().reply(FakeEnv::refused(429, Some("rate_limited"), None, Some(retry_after))).reply(ActivateReply::Activated);
+        env.jitter = jitter;
+        assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+        let wait = env.last_result().retry_after_secs.unwrap();
+        assert!((18 * 3600..=24 * 3600).contains(&wait), "{wait}s should be 18-24 hours");
+        let calls = env.activate_calls.len();
+        // Every hourly run inside the window stays quiet: no hammering.
+        for _ in 0..10 {
+            env.now += 3600;
+            assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+        }
+        assert_eq!(env.activate_calls.len(), calls, "no request while the cut backoff runs");
+        env.now += 25 * 3600;
+        assert_eq!(env.run(&args(&[])), EXIT_OK);
+    }
+}
+
+#[test]
+fn a_disputed_key_needs_an_administrator_is_not_a_rejected_marker_and_is_not_asked_hourly() {
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(403, Some("rejected"), Some("disputed"), None)).reply(ActivateReply::Activated);
+    assert_eq!(env.run(&args(&[])), EXIT_REJECTED);
+    let result = env.last_result();
+    assert_eq!((result.licence.status, result.licence.code.as_deref(), result.licence.http_status), (StepStatus::Failed, Some("key_disputed"), Some(403)));
+    assert!(!env.has(REJECTED_MARKER_FILE), "a dispute can clear by itself, so it is not a permanent marker");
+    env.now += 3600;
+    assert_eq!(env.run(&args(&[])), EXIT_REJECTED, "replayed during the recheck window");
+    assert_eq!(env.activate_calls.len(), 1, "not asked again within the hour");
+    assert_eq!(state(&env).licence_unclassified, 0);
+    env.now += 7 * 3600;
+    assert_eq!(env.run(&args(&[])), EXIT_OK, "the dispute was settled; the next recheck licenses the PC");
+}
+
 mod proxy {
     use super::super::{run_provision_if_requested, split_proxy_flag};
 

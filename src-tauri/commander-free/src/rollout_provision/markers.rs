@@ -71,6 +71,12 @@ pub fn refine_licence_code(status: u16, code: Option<&str>, reason: Option<&str>
     }
 }
 
+/// Worker answer `{code: "rejected", reason: "disputed"}`: the payment is under dispute. Not a bad
+/// key (so no rejected marker) and not something a retry loop can fix: it needs an administrator.
+pub fn is_disputed(status: u16, code: Option<&str>, reason: Option<&str>) -> bool {
+    LicenceCode::classify(status, code) == LicenceCode::Rejected && reason == Some("disputed")
+}
+
 pub fn rollout_dir() -> Result<std::path::PathBuf, String> {
     Ok(crate::paths::program_data_dir()?.join(ROLLOUT_DIR))
 }
@@ -88,9 +94,17 @@ mod tests {
         for reason in [None, Some("invalid_key"), Some("revoked"), Some("inactive"), Some("expired")] {
             assert_eq!(refine_licence_code(401, Some("rejected"), reason), LicenceCode::Rejected);
         }
-        for reason in ["bad_request", "conflict", "forbidden", "not_found", "refused", "invalid_token", "disputed"] {
+        for reason in ["bad_request", "conflict", "forbidden", "not_found", "refused", "invalid_token"] {
             assert_eq!(refine_licence_code(400, Some("rejected"), Some(reason)), LicenceCode::Unclassified);
         }
+    }
+
+    #[test]
+    fn a_disputed_key_is_its_own_state_not_an_unclassified_retry() {
+        assert!(is_disputed(403, Some("rejected"), Some("disputed")));
+        assert!(!is_disputed(403, Some("rejected"), Some("revoked")));
+        assert!(!is_disputed(403, None, Some("disputed")), "only an explicit rejected code counts");
+        assert!(!is_disputed(503, Some("server_error"), Some("disputed")));
     }
 
     #[test]

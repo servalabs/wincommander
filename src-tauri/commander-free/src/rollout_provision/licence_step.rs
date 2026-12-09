@@ -3,8 +3,8 @@
 // It never sleeps: a retry is a persisted `next_licence_attempt_at` plus exit 75, and the scheduled
 // task runs again. The key reaches `Env::activate` only; it is never logged or written anywhere.
 
-use super::markers::{key_fingerprint, refine_licence_code, LastLicence, ProvisionState, REMOVED_MARKER_FILE};
-use super::ports::{ActivateReply, Env, KeyFile, StepOutcome};
+use super::markers::{is_disputed, key_fingerprint, refine_licence_code, LastLicence, ProvisionState, REMOVED_MARKER_FILE};
+use super::ports::{ActivateReply, Env, FileRead, KeyFile, StepOutcome};
 use wincmd_rollout::{
     exit_code_for_licence, retry_delay_secs, LicenceCode, ProvisionArgs, RejectedMarker, StepResult, StepStatus,
     EXIT_RETRY_LATER, EXIT_USAGE, REJECTED_MARKER_FILE,
@@ -18,19 +18,43 @@ const UNCLASSIFIED_SLOW_RETRY_SECS: u32 = 3600;
 const ADMIN_ACTION_RECHECK_SECS: u32 = 4 * 3600;
 /// A stored `next attempt` further away than this is a clock jump, not a backoff.
 const MAX_PLAUSIBLE_BACKOFF_SECS: i64 = 48 * 3600;
+/// The longest wait this step ever stores, whatever `Retry-After` asks for. It must stay well under
+/// `MAX_PLAUSIBLE_BACKOFF_SECS`: a longer wait would be read back as a clock jump and retried at once.
+const MAX_BACKOFF_SECS: u32 = 24 * 3600;
+
+/// Bounds a wait to `MAX_BACKOFF_SECS`. A wait that had to be cut (a huge or hostile `Retry-After`)
+/// lands between 75% and 100% of the cap so PCs that all got the same answer do not return together.
+fn bounded_backoff(delay: u32, jitter: f64) -> u32 {
+    if delay <= MAX_BACKOFF_SECS {
+        return delay;
+    }
+    (f64::from(MAX_BACKOFF_SECS) * (0.75 + 0.25 * jitter.clamp(0.0, 0.999_999))) as u32
+}
 
 pub enum Decision {
     Done(StepOutcome),
     Activate(zeroize::Zeroizing<String>),
 }
 
-pub fn decide(env: &mut dyn Env, args: &ProvisionArgs, state: &mut ProvisionState) -> Decision {
+/// An untrusted marker is ignored, never acted on; the run says so in `notes`.
+fn marker_present(env: &dyn Env, name: &str, notes: &mut Vec<String>) -> bool {
+    match env.read_file(name) {
+        FileRead::Data(_) => true,
+        FileRead::Untrusted => {
+            notes.push(name.to_string());
+            false
+        }
+        FileRead::Missing => false,
+    }
+}
+
+pub fn decide(env: &mut dyn Env, args: &ProvisionArgs, state: &mut ProvisionState, notes: &mut Vec<String>) -> Decision {
     let now = env.now();
     if env.holds_paid_licence() {
         return Decision::Done(StepOutcome::ok("already_licensed", "A paid licence is already active; it was left as it is."));
     }
-    let removed = env.read_file(REMOVED_MARKER_FILE).is_some();
-    let rejected = env.read_file(REJECTED_MARKER_FILE).is_some();
+    let removed = marker_present(env, REMOVED_MARKER_FILE, notes);
+    let rejected = marker_present(env, REJECTED_MARKER_FILE, notes);
     if args.retry_rejected {
         if !args.dry_run {
             let _ = env.remove_file(REMOVED_MARKER_FILE);
@@ -63,6 +87,10 @@ pub fn decide(env: &mut dyn Env, args: &ProvisionArgs, state: &mut ProvisionStat
 
     let key = match env.read_key(args.licence_key_file.as_deref()) {
         KeyFile::Missing => return Decision::Done(StepOutcome::retry("no_key_file", "No licence key file is present yet.", None)),
+        KeyFile::Untrusted => {
+            notes.push("licence key file".to_string());
+            return Decision::Done(StepOutcome::failed("untrusted", "The licence key file is a link, is owned by a non-administrator or can be changed by other accounts, so it was ignored. Nothing was sent.", EXIT_USAGE));
+        }
         KeyFile::Unusable => return Decision::Done(StepOutcome::failed("bad_key_file", "The licence key file is empty, too long or not a single line.", EXIT_USAGE)),
         KeyFile::Key(key) => key,
     };
@@ -82,11 +110,15 @@ pub fn execute(env: &mut dyn Env, state: &mut ProvisionState, key: &str) -> Step
         ActivateReply::Unreachable => refused(env, state, LicenceCode::Unavailable, 0, None, "The licence server could not be reached."),
         ActivateReply::LocalFailure => refused(env, state, LicenceCode::Unclassified, 0, None, "The licence server accepted the key but the licence could not be saved on this PC."),
         ActivateReply::Refused { status, code, reason, retry_after_secs } => {
-            let kind = refine_licence_code(status, code.as_deref(), reason.as_deref());
-            if kind == LicenceCode::Rejected {
-                return rejected_outcome(env, state, key, status);
+            if is_disputed(status, code.as_deref(), reason.as_deref()) {
+                disputed_outcome(env, state, status)
+            } else {
+                let kind = refine_licence_code(status, code.as_deref(), reason.as_deref());
+                if kind == LicenceCode::Rejected {
+                    return rejected_outcome(env, state, key, status);
+                }
+                refused(env, state, kind, status, retry_after_secs, "The licence server did not accept the request.")
             }
-            refused(env, state, kind, status, retry_after_secs, "The licence server did not accept the request.")
         }
     };
     state.last_licence = Some(LastLicence { result: outcome.result.clone(), exit: outcome.exit });
@@ -113,6 +145,27 @@ fn rejected_outcome(env: &mut dyn Env, state: &mut ProvisionState, key: &str, st
     out
 }
 
+/// The payment behind the key is disputed. Only the licence owner can settle that, so it needs an
+/// administrator exactly like a full key: reported as failed with its own code, no marker (it
+/// clears by itself once the dispute is closed), and the server is asked again only every few hours.
+fn disputed_outcome(env: &mut dyn Env, state: &mut ProvisionState, status: u16) -> StepOutcome {
+    let mut out = StepOutcome::failed(
+        "key_disputed",
+        "The payment for this licence key is disputed, so the server will not activate new devices. An administrator must settle it with the licence owner.",
+        wincmd_rollout::EXIT_REJECTED,
+    )
+    .with_http(status);
+    out.retry_after_secs = Some(admin_recheck_secs(env));
+    state.licence_attempts = 0;
+    state.licence_unclassified = 0;
+    out
+}
+
+/// 2 to 6 hours: an administrator-fix state is rechecked, never looped on.
+fn admin_recheck_secs(env: &mut dyn Env) -> u32 {
+    (f64::from(ADMIN_ACTION_RECHECK_SECS) * (0.5 + env.jitter())) as u32
+}
+
 fn refused(env: &mut dyn Env, state: &mut ProvisionState, kind: LicenceCode, status: u16, retry_after: Option<u32>, detail: &str) -> StepOutcome {
     let exit = exit_code_for_licence(kind);
     let code = kind.as_str();
@@ -123,7 +176,7 @@ fn refused(env: &mut dyn Env, state: &mut ProvisionState, kind: LicenceCode, sta
         LicenceCode::DeviceBlocked => StepOutcome::failed(code, "This device was blocked for the key. An administrator must release it.", exit),
         _ => {
             state.licence_attempts += 1;
-            let mut delay = retry_delay_secs(state.licence_attempts - 1, env.jitter(), retry_after);
+            let mut delay = bounded_backoff(retry_delay_secs(state.licence_attempts - 1, env.jitter(), retry_after), env.jitter());
             let mut out = StepOutcome::retry(code, detail, None);
             if kind == LicenceCode::Unclassified {
                 state.licence_unclassified += 1;
@@ -137,7 +190,7 @@ fn refused(env: &mut dyn Env, state: &mut ProvisionState, kind: LicenceCode, sta
         }
     };
     if matches!(kind, LicenceCode::SeatsFull | LicenceCode::DeviceBlocked) {
-        out.retry_after_secs = Some((f64::from(ADMIN_ACTION_RECHECK_SECS) * (0.5 + env.jitter())) as u32);
+        out.retry_after_secs = Some(admin_recheck_secs(env));
     }
     let result: &mut StepResult = &mut out.result;
     result.http_status = (status != 0).then_some(status);
