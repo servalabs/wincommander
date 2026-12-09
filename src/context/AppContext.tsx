@@ -27,6 +27,8 @@ import { _getOperationHandlers } from './TaskStatusContext';
 import { getStartupStaggerStep } from '../lib/performancePolicy';
 import { isAppInventoryRefreshDue } from '../lib/appInventoryStartup';
 import { waitForSoftTimeout } from '../lib/softTimeout';
+import { applyStaffProfile } from '../lib/rolloutPolicy';
+import { useRolloutAccess } from '../lib/rolloutStore';
 import { joinInventoryScan, verifySavedInventory } from '../lib/appInventoryScanResult';
 import { continueStartupSettingsHydration, getStartupSettingsRecoveryMessage, normalizeModulesConfig, normalizeStartupSettings, readPersonalSettingsStatus, type PersonalSettingsStatus } from '../lib/startupHydration';
 import { canRunStartupJob, type StartupEligibility } from '../lib/startupJobPolicy';
@@ -238,6 +240,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const settingsMutationGenerationRef = useRef(0);
     const personalSettingsRecoveryReadRef = useRef<{ pending: Promise<void> | null }>({ pending: null });
     const appInventory: AppInventorySnapshot | null = appSettings?.current?.apps?.inventory ?? null;
+    // A managed PC shows staff the Casual persona and Guided interface; the saved choice is untouched.
+    const rolloutAccess = useRolloutAccess();
+    const staffSettings = useMemo(() => applyStaffProfile(appSettings, rolloutAccess), [appSettings, rolloutAccess]);
 
     // React Query client — kept in sync with AppContext so panels that read
     // via useSettingsQuery (e.g. ToggleSection) see patches immediately
@@ -1510,7 +1515,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         productivityStatus,
         // KT: in decoy mode return inert fake data so panels show a plausible PC, not a blank install
         appInventory: authMode === "decoy" ? DECOY_INVENTORY : appInventory,
-        appSettings: authMode === "decoy" ? DECOY_APP_SETTINGS : appSettings,
+        appSettings: authMode === "decoy" ? DECOY_APP_SETTINGS : staffSettings,
         personalSettingsStatus: authMode === "decoy" ? null : personalSettingsStatus,
         patchAppSettings,
         refreshSettings,
@@ -1553,7 +1558,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         productivityStatus,
         appInventory,
         authMode,
-        appSettings,
+        staffSettings,
         personalSettingsStatus,
         patchAppSettings,
         refreshSettings,

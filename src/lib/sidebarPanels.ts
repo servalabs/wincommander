@@ -6,6 +6,7 @@
 
 import type { PanelId } from "../types/panels";
 import { canOpenFleetNavigation } from "./fleetNavigationAccess";
+import { isPanelHiddenByPolicy, type RolloutAccess } from "./rolloutPolicy";
 import { DEFAULT_ALWAYS_PANELS, DEFAULT_BORROWED_PANELS } from "./visibilityDefaults";
 
 export interface SidebarPanelState {
@@ -17,12 +18,18 @@ export interface SidebarPanelState {
   showUnlockedPanels: boolean;
   isAdmin: boolean | null | undefined;
   secretSettingsRevealed: boolean;
+  /** Policy and administrator state; absent = nothing is hidden by policy. */
+  rollout?: RolloutAccess;
 }
 
 export function isSidebarPanelShown(id: PanelId, state: SidebarPanelState): boolean {
   // Fleet is a device-administration surface. Do not show it to a standard
   // account, or before Windows reports this process's token.
   if (id === "fleet" && !canOpenFleetNavigation(state.isAdmin)) return false;
+
+  // A managed PC hides Saved Sites, Flows, Productivity and Secret Settings from staff. This
+  // comes before the Secret Settings reveal below: policy outranks the 5x click.
+  if (state.rollout && isPanelHiddenByPolicy(id, state.rollout)) return false;
 
   // Secret Settings is governed ONLY by the title-bar 5x brand-click reveal for
   // this session, never by Borrowed Mode or the always-hidden list: either

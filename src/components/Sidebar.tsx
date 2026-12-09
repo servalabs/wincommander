@@ -19,6 +19,8 @@ import useVisibility from "../hooks/useVisibility";
 import useBorrowedActive from "../hooks/useBorrowedActive";
 import { DEFAULT_BORROWED_EXTRAS } from "../lib/visibilityDefaults";
 import { isSidebarPanelShown } from "../lib/sidebarPanels";
+import { useRolloutAccess } from "../lib/rolloutStore";
+import AdminUnlockButton from "./AdminUnlockButton";
 import { Icon, type IconName } from "./ui/icon";
 import { Spinner } from "./ui/spinner";
 import { invoke } from "@tauri-apps/api/core";
@@ -101,7 +103,10 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
   const licenseHidden =
     appSettings?.app?.hideLicensePanel === true ||
     (borrowedActive && (appSettings?.app?.borrowedHidden ?? DEFAULT_BORROWED_EXTRAS).includes("license-panel"));
+  const rollout = useRolloutAccess();
+  // Staff on a managed PC always see Casual and Guided; the switches are not offered.
   const preferencesHidden =
+    rollout.staffRestricted ||
     appSettings?.app?.hideSidebarPreferences === true ||
     (borrowedActive && (appSettings?.app?.borrowedHidden ?? DEFAULT_BORROWED_EXTRAS).includes("sidebar-preferences"));
   useEffect(() => {
@@ -180,8 +185,10 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
       showUnlockedPanels: showUnlockedPanels === true,
       isAdmin: systemInfo?.isAdmin,
       secretSettingsRevealed,
+      rollout,
     }));
   }, [
+    rollout,
     borrowedActive,
     appSettings?.app?.lockedPanelIds,
     appSettings?.app?.permanentlyHiddenPanels,
@@ -395,6 +402,7 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
             <span className="sidebar-label">Dev Tools</span>
           </button>
         )}
+        <AdminUnlockButton collapsed={collapsed} />
         {!licenseHidden && <LicenseQuickPanel />}
       </div>
     </nav>
