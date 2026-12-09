@@ -148,6 +148,23 @@ fn office_and_opendocument_zips_are_told_apart() {
 }
 
 #[test]
+fn a_heif_brand_list_is_read_only_in_whole_four_byte_entries_and_never_past_the_head() {
+    let boxed =
+        |size: u8, tail: &[u8]| [b"\0\0\0".as_slice(), &[size], b"ftypmif1\0\0\0\0", tail].concat();
+    assert_eq!(detect_head(&boxed(28, b"mif1avifmiaf")), Some("avif"));
+    // A trailing partial entry is not a brand.
+    assert_eq!(detect_head(&boxed(18, b"avif")), Some("heic"));
+    assert_eq!(detect_head(&boxed(30, b"mif1avifmiaf")), Some("avif"));
+    // The box size past the end of the head, or smaller than the fixed header.
+    assert_eq!(detect_head(&boxed(200, b"mif1avis")), Some("avif"));
+    assert_eq!(detect_head(&boxed(0, b"avif")), Some("heic"));
+    // A head cut inside the header must not panic.
+    for len in 12..16 {
+        assert_eq!(detect_head(&boxed(28, b"")[..len]), Some("heic"));
+    }
+}
+
+#[test]
 fn rf64_wav_id3_flac_and_avif_with_a_heif_major_brand_are_their_real_type() {
     assert_eq!(detect_head(b"RF64\xff\xff\xff\xffWAVEds64"), Some("wav"));
     let avif = [b"\0\0\0\x1cftypmif1\0\0\0\0".as_slice(), b"mif1avifmiaf"].concat();
