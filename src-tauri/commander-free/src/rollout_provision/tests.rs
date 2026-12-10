@@ -93,6 +93,21 @@ fn retry_rejected_skips_a_running_backoff_because_an_administrator_asked() {
 }
 
 #[test]
+fn a_device_history_limit_is_seats_full_by_code_but_does_not_claim_every_seat_is_in_use() {
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(409, Some("seats_full"), Some("device_history_limit"), None));
+    assert_eq!(env.run(&args(&[])), EXIT_SEATS_FULL);
+    let licence = env.last_result().licence;
+    assert_eq!((licence.status, licence.code.as_deref(), licence.http_status), (StepStatus::Failed, Some("seats_full"), Some(409)));
+    assert!(licence.detail.contains("different devices") && licence.detail.contains("support"), "{}", licence.detail);
+    assert!(!licence.detail.contains("in use") && !licence.detail.contains("free one"), "{}", licence.detail);
+    assert!(!env.has(REJECTED_MARKER_FILE));
+
+    let mut plain = FakeEnv::new().reply(FakeEnv::refused(409, Some("seats_full"), None, None));
+    plain.run(&args(&[]));
+    assert!(plain.last_result().licence.detail.contains("Every seat on this key is in use"));
+}
+
+#[test]
 fn an_outdated_client_answer_is_retry_later_never_a_rejected_key() {
     for (status, reason) in [(410, "client_update_required"), (426, "secure_device_required")] {
         let mut env = FakeEnv::new().reply(FakeEnv::refused(status, Some("rejected"), Some(reason), None));

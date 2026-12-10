@@ -10,6 +10,8 @@ use wincmd_rollout::{
     EXIT_RETRY_LATER, EXIT_USAGE, REJECTED_MARKER_FILE,
 };
 
+/// The worker's `reason` for a `seats_full` answer that is about all devices ever activated, not current seat use.
+const DEVICE_HISTORY_LIMIT_REASON: &str = "device_history_limit";
 /// Unclassified answers are retried this many times, then reported failed (never as rejected).
 const UNCLASSIFIED_BUDGET: u32 = 3;
 /// After the budget, keep checking, but no more than hourly.
@@ -107,8 +109,8 @@ pub fn execute(env: &mut dyn Env, state: &mut ProvisionState, key: &str) -> Step
             *state = ProvisionState { staggered: state.staggered, ..ProvisionState::default() };
             return StepOutcome::ok("activated", "Licence activated on this PC.").with_http(200);
         }
-        ActivateReply::Unreachable => refused(env, state, LicenceCode::Unavailable, 0, None, "The licence server could not be reached."),
-        ActivateReply::LocalFailure => refused(env, state, LicenceCode::Unclassified, 0, None, "The licence server accepted the key but the licence could not be saved on this PC."),
+        ActivateReply::Unreachable => refused(env, state, LicenceCode::Unavailable, 0, None, None, "The licence server could not be reached."),
+        ActivateReply::LocalFailure => refused(env, state, LicenceCode::Unclassified, 0, None, None, "The licence server accepted the key but the licence could not be saved on this PC."),
         ActivateReply::Refused { status, code, reason, retry_after_secs } => {
             if is_disputed(status, code.as_deref(), reason.as_deref()) {
                 disputed_outcome(env, state, status)
@@ -117,7 +119,7 @@ pub fn execute(env: &mut dyn Env, state: &mut ProvisionState, key: &str) -> Step
                 if kind == LicenceCode::Rejected {
                     return rejected_outcome(env, state, key, status);
                 }
-                refused(env, state, kind, status, retry_after_secs, "The licence server did not accept the request.")
+                refused(env, state, kind, status, retry_after_secs, reason.as_deref(), "The licence server did not accept the request.")
             }
         }
     };
@@ -166,10 +168,17 @@ fn admin_recheck_secs(env: &mut dyn Env) -> u32 {
     (f64::from(ADMIN_ACTION_RECHECK_SECS) * (0.5 + env.jitter())) as u32
 }
 
-fn refused(env: &mut dyn Env, state: &mut ProvisionState, kind: LicenceCode, status: u16, retry_after: Option<u32>, detail: &str) -> StepOutcome {
+fn refused(env: &mut dyn Env, state: &mut ProvisionState, kind: LicenceCode, status: u16, retry_after: Option<u32>, reason: Option<&str>, detail: &str) -> StepOutcome {
     let exit = exit_code_for_licence(kind);
     let code = kind.as_str();
     let mut out = match kind {
+        // Same code and exit as a full key, but freeing a seat does not help: the worker counts distinct
+        // devices over the key's whole life (`device_history_limit`), not the seats in use now.
+        LicenceCode::SeatsFull if reason == Some(DEVICE_HISTORY_LIMIT_REASON) => StepOutcome::failed(
+            code,
+            "This key has reached its limit on the number of different devices it can ever be used on. Freeing a seat does not help; the licence owner must contact support.",
+            exit,
+        ),
         LicenceCode::SeatsFull => {
             StepOutcome::failed(code, "Every seat on this key is in use. An administrator must raise the seat count or free one.", exit)
         }
