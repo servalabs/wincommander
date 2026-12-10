@@ -65,6 +65,14 @@ pub struct EnrolRequest {
 /// `fleet_recovery_required` with exit 40 (INTERFACES.md section 6) and does not run Pro.
 pub const ENROL_RECOVERY_REQUIRED_CODE: &str = "fleet_recovery_required";
 
+/// Pro's own enrolment code (never a server answer): machine mode is installed on this PC (its configuration
+/// file or its enrolment record is there), so the app's own Fleet agent must stand down and the enrolment
+/// cannot complete here. Nothing is sent to the server. It can never clear by itself: an administrator has to
+/// remove machine mode (or finish the clean-up of the PC) first. Pro writes it to `enrol-result.json`
+/// (state `failed`, token kept) and exits 40; Free then reports it as the `enrolment` step code. The AD kit
+/// shows it as `FleetMachineModeOwns` and does not retry it.
+pub const ENROL_MACHINE_MODE_OWNS_FLEET_CODE: &str = "machine_mode_owns_fleet";
+
 /// Refusal codes the server may answer (`{"ok":false,"code":...}`).
 /// `unknown_computer`, `token_invalid`, `token_expired` and `already_enrolled` are definitive:
 /// do not retry. `rate_limited` and `unavailable` mean retry later.
@@ -79,6 +87,14 @@ mod tests {
         assert_eq!(ENROL_RECOVERY_REQUIRED_CODE, "fleet_recovery_required");
         assert!(!ENROL_CODES.contains(&ENROL_RECOVERY_REQUIRED_CODE));
         assert!(ENROL_RECOVERY_REQUIRED_CODE.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "the kit reads it as a short ASCII word");
+    }
+
+    #[test]
+    fn the_machine_mode_code_is_pros_own_word_and_never_one_the_server_may_send() {
+        assert_eq!(ENROL_MACHINE_MODE_OWNS_FLEET_CODE, "machine_mode_owns_fleet");
+        assert!(!ENROL_CODES.contains(&ENROL_MACHINE_MODE_OWNS_FLEET_CODE));
+        assert_ne!(ENROL_MACHINE_MODE_OWNS_FLEET_CODE, ENROL_RECOVERY_REQUIRED_CODE);
+        assert!(ENROL_MACHINE_MODE_OWNS_FLEET_CODE.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "the kit reads it as a short ASCII word");
     }
 
     #[test]

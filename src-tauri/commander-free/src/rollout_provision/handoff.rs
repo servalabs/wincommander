@@ -4,7 +4,7 @@
 
 use super::local_enrolment::LocalEnrolment;
 use super::ports::{Env, FileRead, StepOutcome};
-use wincmd_rollout::{EnrolToken, ProvisionArgs, StepStatus, ENROL_RECOVERY_REQUIRED_CODE, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_RETRY_LATER};
+use wincmd_rollout::{EnrolToken, ProvisionArgs, StepStatus, ENROL_MACHINE_MODE_OWNS_FLEET_CODE, ENROL_RECOVERY_REQUIRED_CODE, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_RETRY_LATER};
 
 /// The argument `rollout-machine-enable` accepts (commander-pro `rollout_machine::FLAG`).
 const MACHINE_MODE_FLAG: &str = "--machine-mode";
@@ -22,6 +22,26 @@ fn run_pro(env: &mut dyn Env, subcommand: &str, args: &[&str], ok_code: &str) ->
 const UNTRUSTED: &str = "A rollout file is a link, is owned by a non-administrator or can be changed by other accounts, so it was ignored. Nothing was run.";
 
 const RECOVERY_REQUIRED: &str = "This PC still has the local state of an earlier Fleet enrolment but not its device key, so the agent refuses to enrol again (it never overwrites the old signer). Retrying cannot help. An administrator has to clear that state first: see the AD kit runbook, section on FleetRecoveryRequired.";
+
+const MACHINE_MODE_OWNS_FLEET: &str = "Machine mode is installed on this PC (its configuration file or enrolment record is there), so the app's own Fleet agent must stand down and cannot enrol here. Nothing was sent to the server. Retrying cannot help. An administrator has to remove machine mode or finish clearing the PC first: see the AD kit runbook, section on FleetMachineModeOwns.";
+
+/// Pro reports why `rollout-enrol` failed in `enrol-result.json`; the exit code alone says only "failed". The one
+/// reason a retry can never fix and Free cannot tell from the PC itself is Pro's own `machine_mode_owns_fleet`.
+/// The file is read only for an answer written by THIS call (its `at` is not older than the call's start): an
+/// earlier run's answer on the disk says nothing about this one.
+fn refine_enrol_failure(env: &mut dyn Env, outcome: StepOutcome, started: i64) -> StepOutcome {
+    if outcome.status() != StepStatus::Failed || outcome.result.code.as_deref() != Some("pro_command_failed") {
+        return outcome;
+    }
+    let FileRead::Data(bytes) = env.read_file(ENROL_RESULT_FILE) else { return outcome };
+    let Ok(answer) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return outcome };
+    let own_word = answer.get("state").and_then(|v| v.as_str()) == Some("failed") && answer.get("code").and_then(|v| v.as_str()) == Some(ENROL_MACHINE_MODE_OWNS_FLEET_CODE);
+    let fresh = answer.get("at").and_then(|v| v.as_i64()).is_some_and(|at| at >= started);
+    if own_word && fresh {
+        return StepOutcome::failed(ENROL_MACHINE_MODE_OWNS_FLEET_CODE, MACHINE_MODE_OWNS_FLEET, EXIT_ENROL_FAILED);
+    }
+    outcome
+}
 
 /// Puts the token where the Pro command reads it, after checking it is still usable.
 fn place_token(env: &mut dyn Env, path: &str) -> Result<(), StepOutcome> {
@@ -69,7 +89,9 @@ pub fn enrolment(env: &mut dyn Env, args: &ProvisionArgs, licence: &StepOutcome)
             return outcome;
         }
     }
-    run_pro(env, "rollout-enrol", &[], "enrolled")
+    let started = env.now();
+    let outcome = run_pro(env, "rollout-enrol", &[], "enrolled");
+    refine_enrol_failure(env, outcome, started)
 }
 
 pub fn machine_mode(env: &mut dyn Env, args: &ProvisionArgs, enrol: &StepOutcome) -> StepOutcome {

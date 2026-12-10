@@ -86,6 +86,12 @@ pub(super) fn read_local(product: &Path) -> LocalEnrolment {
     classify(Facts {
         record_present: plain_file(&product.join("fleet-secrets").join(RECORD_FILE)) || plain_file(&product.join("fleet-machine").join("secrets").join(RECORD_FILE)),
         remote_state: remote_state(&product.join("fleet-state").join(REMOTE_STATE_FILE)),
+        // Only `fleet-secrets` is looked at, on purpose, and not `fleet-machine\secrets`. The record is searched in
+        // both because either one is an enrolment. The signing state is what the ENROL path's own agent
+        // (`rollout-enrol`, no machine-mode secret store selected) reads, and that is `fleet-secrets` alone
+        // (Pro `fleet_secret_store::store_dir`; only the `fleet-machine` process selects the machine folder).
+        // Counting a copy in the machine folder would send Pro in, where its agent refuses all the same and
+        // the answer would look like an outage again.
         signing_state_present: plain_file(&product.join("fleet-secrets").join(SIGNING_STATE_FILE)),
     })
 }
@@ -152,6 +158,18 @@ mod tests {
         assert_eq!(read_local(both_lost.path()), LocalEnrolment::Enrolled, "the record wins");
     }
 
+
+    #[test]
+    fn the_signing_state_is_looked_for_in_the_app_store_only_because_that_is_where_the_enrol_agent_reads_it() {
+        // Machine mode's copy of the signing state does not let the enrol path start: its agent reads fleet-secrets.
+        let product = tempfile::tempdir().unwrap();
+        put(product.path(), &["fleet-state", REMOTE_STATE_FILE], NAMES_ENROLMENT);
+        put(product.path(), &["fleet-machine", "secrets", SIGNING_STATE_FILE], b"x");
+        assert_eq!(read_local(product.path()), LocalEnrolment::RecoveryRequired);
+        // With the record in the machine folder as well, it is an enrolment and nothing is asked of recovery.
+        put(product.path(), &["fleet-machine", "secrets", RECORD_FILE], b"x");
+        assert_eq!(read_local(product.path()), LocalEnrolment::Enrolled);
+    }
     #[test]
     fn remote_state_that_names_no_enrolment_or_cannot_be_read_never_demands_recovery() {
         for (name, bytes) in [

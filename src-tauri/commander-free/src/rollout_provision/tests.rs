@@ -182,6 +182,25 @@ fn server_errors_and_no_network_retry_with_growing_jittered_delays_and_no_marker
     assert_eq!(env.last_result().licence.http_status, None);
 }
 
+/// Retest 3, item 4: the report said `httpStatus 500` for what was thought to be a dropped connection. That 500
+/// was real (the lab proxy's reset mode crashed and answered 500; its own log shows the error). The client
+/// is right both ways: an answer carries its status, and no answer at all carries none and says so.
+#[test]
+fn a_dropped_connection_reports_no_http_status_and_a_real_500_reports_500() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Unreachable);
+    assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+    let result = env.last_result();
+    assert_eq!((result.licence.status, result.licence.code.as_deref(), result.licence.http_status), (StepStatus::RetryLater, Some("unavailable"), None));
+    assert!(result.licence.detail.contains("could not be reached"), "{}", result.licence.detail);
+    assert!(!env.last_result_text().contains("httpStatus"), "the field is left out, not 0 and not 500");
+
+    let mut env = FakeEnv::new().reply(FakeEnv::refused(500, None, None, None));
+    assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+    let result = env.last_result();
+    assert_eq!((result.licence.code.as_deref(), result.licence.http_status), (Some("unavailable"), Some(500)));
+    assert!(result.licence.detail.contains("did not accept"), "{}", result.licence.detail);
+}
+
 #[test]
 fn an_offline_pc_is_licensed_once_it_is_online() {
     let mut env = FakeEnv::new().reply(ActivateReply::Unreachable).reply(ActivateReply::Activated);
