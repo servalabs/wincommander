@@ -74,13 +74,14 @@ Windows edition.
 A full uninstall (not an update) also clears the Fleet policy values under
 `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy`, the `HiddenMode` and
 `CalculatorMode` flags under `HKLM\SOFTWARE\WinCommander`, and a Start Menu or
-Desktop shortcut that an earlier build renamed to "WinCommander Pro" or
+Desktop shortcut named "WinCommander Pro" or
 "WinCommander Free" when it points at the install folder or at nothing. It does
 not touch the Group Policy key (`HKLM\SOFTWARE\Policies\ServaLabs\WinCommander`),
 the licence token and its anti-rollback records, or the snapshots WinCommander
 keeps to undo the tweaks you applied. The rest of `C:\ProgramData\WinCommander`
-(settings, logs, Pro state) is machine data and is removed; your Vault
-containers and per-user files are not. Tests:
+is WinCommander's own machine data (settings, logs, Pro state, the local evidence
+ledger, tools it installed with Scoop) and is removed, apart from the licence
+token; Vault containers, files you exported and per-user files are not. Tests:
 `tools/installer-uninstall-leftovers.test.ts`.
 
 **Things WinCommander does not do at setup.** It does not add an antivirus

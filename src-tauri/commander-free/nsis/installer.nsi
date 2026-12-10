@@ -946,7 +946,7 @@ Section Uninstall
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
 
-    ; Shortcuts an earlier build renamed to the edition label are not found by
+    ; Shortcuts carrying the edition label are not found by
     ; the exact-name checks above. See WC_REMOVE_OWNED_EDITION_SHORTCUT.
     !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$SMPROGRAMS\$AppStartMenuFolder"
     !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$SMPROGRAMS"

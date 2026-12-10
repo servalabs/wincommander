@@ -890,9 +890,10 @@ FunctionEnd
   SetRegView lastused
 !macroend
 
-; The IShellLink target of a shortcut, as a path with environment variables
-; expanded, left on the stack ("" when it cannot be read). Same COM pattern as
-; IsShortcutTarget, which cannot return the path.
+; The IShellLink target of a shortcut, left on the stack ("" when it cannot be
+; read). Same COM pattern and SLGP_RAWPATH flag as IsShortcutTarget, which cannot
+; return the path. A 32-bit process is still handed "C:\Program Files (x86)\..." for
+; a 64-bit Program Files target, so callers must treat both spellings alike.
 !macro WC_GET_SHORTCUT_TARGET shortcut
   ; Clobbers $0-$3 like IsShortcutTarget does. The result is pushed.
   StrCpy $3 ""
@@ -903,7 +904,7 @@ FunctionEnd
       ${IPersistFile::Load} $1 '("${shortcut}", ${STGM_READ})'
       System::Alloc ${MAX_PATH}
       Pop $2
-      ${IShellLink::GetPath} $0 '(.r2, ${MAX_PATH}, 0, 0)'
+      ${IShellLink::GetPath} $0 '(.r2, ${MAX_PATH}, 0, ${SLGP_RAWPATH})'
       StrCpy $3 $2
       System::Free $2
       ${IUnknown::Release} $1 ""
@@ -913,21 +914,34 @@ FunctionEnd
   Push $3
 !macroend
 
-; An earlier build renamed the shortcut to its edition label ("WinCommander Pro",
-; "WinCommander Free"; see set_app_display_label), and the generated uninstall
-; section only looks for the exact product name, so the renamed file survived and
-; pointed at nothing. Remove such a shortcut only when it is ours: it targets this
-; install folder, or its target no longer exists (the stranded case). A shortcut
-; with one of these names that points at something that still exists elsewhere is
-; not ours and stays.
+; The app labels its shortcut by edition ("WinCommander Pro", "WinCommander Free";
+; see set_app_display_label, which renames per-user shortcuts, and 3.7.0 lab PC01
+; ended with a machine-wide "WinCommander Pro.lnk" left behind, origin not
+; established). The generated uninstall section only looks for the exact product
+; name, so such a file survived and pointed at nothing. Remove such a
+; shortcut only when it is ours: its target is inside this install folder, or no
+; longer exists anywhere (the stranded case). A shortcut with one of these names that
+; points at something that still exists is not ours and stays, as does one whose
+; target cannot be judged (no path, a UNC path, an unexpanded %VARIABLE%).
+; Uses $0-$3 and $R2, $R3, $R4, $R6.
 !macro WC_REMOVE_OWNED_EDITION_SHORTCUT shortcut
   ${If} ${FileExists} "${shortcut}"
     !insertmacro WC_GET_SHORTCUT_TARGET "${shortcut}"
     Pop $R2
-    ${If} $R2 != ""
-      StrLen $R3 "$INSTDIR\"
-      StrCpy $R4 $R2 $R3
+    StrCpy $R4 $R2 2 1
+    ${If} $R4 == ":\"
+      ; $R6: the target as a 64-bit path. WOW64 spells C:\Program Files as
+      ; C:\Program Files (x86) for a 32-bit installer.
+      StrCpy $R6 $R2
+      StrLen $R4 "$PROGRAMFILES32\"
+      StrCpy $R3 $R2 $R4
+      ${If} $R3 == "$PROGRAMFILES32\"
+        StrCpy $R3 $R2 "" $R4
+        StrCpy $R6 "$PROGRAMFILES64\$R3"
+      ${EndIf}
       StrCpy $R3 0
+      StrLen $R4 "$INSTDIR\"
+      StrCpy $R4 $R6 $R4
       ${If} $R4 == "$INSTDIR\"
         StrCpy $R3 1
       ${Else}
@@ -936,6 +950,7 @@ FunctionEnd
           ${DisableX64FSRedirection}
         ${EndIf}
         ${IfNot} ${FileExists} "$R2"
+        ${AndIfNot} ${FileExists} "$R6"
           StrCpy $R3 1
         ${EndIf}
         ${If} ${RunningX64}

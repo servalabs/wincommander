@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -176,6 +176,8 @@ function shortcutScenario(links: Record<string, string | null>) {
   mkdirSync(install, { recursive: true });
   const foreignExisting = join(fixture, "elsewhere.exe");
   writeFileSync(foreignExisting, "x");
+  // Exists, so only the install-folder prefix rule (not the stranded rule) can remove its link.
+  writeFileSync(join(install, "wincommander-free.exe"), "x");
   try {
     for (const [name, target] of Object.entries(links)) {
       writeFileSync(join(folder, name), "lnk");
@@ -227,4 +229,79 @@ test.skipIf(harness)("a shortcut with one of these names that points at somethin
   const result = shortcutScenario({ "WinCommander Pro.lnk": "{foreign}", "WinCommander Free.lnk": null });
   // Free has no readable target at all (for example an app-id link): never ours to delete.
   expect(result).toEqual({ "WinCommander Pro.lnk": true, "WinCommander Free.lnk": true });
+});
+
+// The same macros with the real COM lookups, on real .lnk files made by WScript.Shell. This is
+// what the stub above cannot show: a 32-bit installer is handed "Program Files (x86)" for a
+// 64-bit Program Files target unless the raw path is requested. It needs the Tauri NSIS helper
+// (utils.nsh) that a desktop build leaves under src-tauri/target, so it is skipped without one.
+const utilsNsh = join("src-tauri", "target", "release", "nsis", "x64", "utils.nsh");
+// An existing file that lives in only one of the two Program Files trees, so the test shows the
+// WOW64 spelling ("Program Files (x86)" for a 64-bit path) does not make a live program look stranded.
+function onlyIn(tree: string, other: string): string | undefined {
+  try {
+    for (const dir of readdirSync(tree, { withFileTypes: true })) {
+      if (!dir.isDirectory()) continue;
+      for (const file of readdirSync(join(tree, dir.name), { withFileTypes: true })) {
+        if (file.isFile() && /\.(exe|dll)$/i.test(file.name) && !existsSync(join(other, dir.name, file.name))) return join(tree, dir.name, file.name);
+      }
+    }
+  } catch {}
+  return undefined;
+}
+const pf64 = process.env.ProgramW6432 ?? "C:\\Program Files";
+const pf32 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+const programFilesTarget = onlyIn(pf64, pf32);
+const programFilesX86Target = onlyIn(pf32, pf64);
+
+function makeLinks(folder: string, links: Record<string, string>) {
+  mkdirSync(folder, { recursive: true });
+  const lines = Object.entries(links).map(([name, target]) => `$l = $sh.CreateShortcut('${join(folder, name)}'); $l.TargetPath = '${target}'; $l.Save()`);
+  const made = spawnSync("powershell.exe", ["-NoProfile", "-Command", `$sh = New-Object -ComObject WScript.Shell; ${lines.join("; ")}`], { encoding: "utf8", windowsHide: true });
+  expect(made.status).toBe(0);
+}
+
+test.skipIf(harness || !existsSync(utilsNsh) || !programFilesTarget)("with real shell links: ours and stranded ones go, a link to a live program elsewhere stays", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "wc-uninstall-reallinks-"));
+  const remove = join(fixture, "Remove");
+  const keep = join(fixture, "Keep");
+  const install = join(fixture, "Install");
+  mkdirSync(install, { recursive: true });
+  // The exe exists, so only the install-folder prefix rule can remove its link.
+  writeFileSync(join(install, "wincommander-free.exe"), "x");
+  try {
+    makeLinks(remove, { "WinCommander Pro.lnk": join(install, "wincommander-free.exe"), "WinCommander Free.lnk": join(fixture, "gone", "old.exe") });
+    // Pro: a 64-bit Program Files program. Free: a System32 program. The x86 one only when this PC has one.
+    makeLinks(keep, { "WinCommander Pro.lnk": programFilesTarget!, "WinCommander Free.lnk": join(process.env.SystemRoot ?? "C:\\Windows", "System32", "notepad.exe") });
+    if (programFilesX86Target) makeLinks(join(fixture, "KeepX86"), { "WinCommander Pro.lnk": programFilesX86Target });
+    compileAndRun(
+      fixture,
+      `Unicode true
+Name "Real link probe"
+OutFile "${join(fixture, "probe.exe")}"
+RequestExecutionLevel user
+SilentInstall silent
+InstallDir "${install}"
+!include LogicLib.nsh
+!include x64.nsh
+!include "Win\\COM.nsh"
+!include "${join(process.cwd(), utilsNsh)}"
+${macro("WC_GET_SHORTCUT_TARGET")}
+${macro("WC_REMOVE_OWNED_EDITION_SHORTCUT")}
+${macro("WC_REMOVE_OWNED_EDITION_SHORTCUTS")}
+Section
+  !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "${remove}"
+  !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "${keep}"
+  !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "${join(fixture, "KeepX86")}"
+SectionEnd
+`,
+    );
+    expect(existsSync(join(remove, "WinCommander Pro.lnk"))).toBe(false);
+    expect(existsSync(join(remove, "WinCommander Free.lnk"))).toBe(false);
+    expect(existsSync(join(keep, "WinCommander Pro.lnk"))).toBe(true);
+    expect(existsSync(join(keep, "WinCommander Free.lnk"))).toBe(true);
+    if (programFilesX86Target) expect(existsSync(join(fixture, "KeepX86", "WinCommander Pro.lnk"))).toBe(true);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });
