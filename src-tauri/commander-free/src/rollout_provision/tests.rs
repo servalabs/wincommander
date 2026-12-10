@@ -131,6 +131,30 @@ fn http_429_waits_at_least_retry_after_writes_no_marker_and_a_second_run_stays_q
 }
 
 #[test]
+fn a_proxy_answer_with_no_worker_code_is_classified_by_status_and_never_writes_a_marker() {
+    // 401 from a front proxy: not a rejected key; asked again, and failed (still no marker) after three tries.
+    let mut env = FakeEnv::new();
+    for _ in 0..3 {
+        env.replies.push_back(FakeEnv::refused(401, None, None, None));
+    }
+    for attempt in 1..=3 {
+        assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+        assert!(!env.has(REJECTED_MARKER_FILE), "attempt {attempt}");
+        assert_eq!(env.last_result().licence.code.as_deref(), Some("unclassified"));
+        env.now += 24 * 3600;
+    }
+    // 429 and 5xx from a proxy: retry later, waiting at least the header.
+    for (status, code) in [(429, "rate_limited"), (502, "unavailable"), (408, "unavailable"), (425, "unavailable")] {
+        let mut env = FakeEnv::new().reply(FakeEnv::refused(status, None, None, Some(300)));
+        assert_eq!(env.run(&args(&[])), EXIT_RETRY_LATER);
+        let result = env.last_result();
+        assert_eq!((result.licence.status, result.licence.code.as_deref()), (StepStatus::RetryLater, Some(code)), "{status}");
+        assert!(result.retry_after_secs.unwrap() >= 300);
+        assert!(!env.has(REJECTED_MARKER_FILE));
+    }
+}
+
+#[test]
 fn server_errors_and_no_network_retry_with_growing_jittered_delays_and_no_marker() {
     let mut env = FakeEnv::new().reply(FakeEnv::refused(503, Some("server_error"), None, None)).reply(ActivateReply::Unreachable);
     env.run(&args(&[]));

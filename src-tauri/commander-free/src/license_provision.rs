@@ -100,23 +100,52 @@ async fn activate_classical(key: &str, proxy: Option<&str>) -> ActivateReply {
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u32>().ok());
-    let Ok(body) = read_license_response::<serde_json::Value>(response).await else {
-        return if (200..300).contains(&status) {
-            ActivateReply::LocalFailure
-        } else {
-            ActivateReply::Refused { status, code: None, reason: None, retry_after_secs: header_retry }
-        };
+        .and_then(|v| parse_retry_after(v, now_unix() as i64));
+    let body = read_license_response::<serde_json::Value>(response).await.ok();
+    let payload = match classify_answer(status, header_retry, body.as_ref()) {
+        Ok(payload) => payload,
+        Err(reply) => return reply,
+    };
+    save_verified_activation(payload, &public_key, &device_hash).await
+}
+
+/// `Retry-After` as seconds to wait: a number of seconds, or an HTTP-date (counted from `now_unix`;
+/// a date already past means 0). A number too large for `u32` saturates, so the caller's cap
+/// (and jitter) applies instead of the header being ignored.
+#[cfg_attr(feature = "experimental-pq-licence", allow(dead_code))] // the hybrid build activates through the service verb
+fn parse_retry_after(value: &str, now_unix: i64) -> Option<u32> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(value.parse::<u64>().map_or(u32::MAX, |secs| u32::try_from(secs).unwrap_or(u32::MAX)));
+    }
+    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    Some(u32::try_from((date.timestamp() - now_unix).max(0)).unwrap_or(u32::MAX))
+}
+
+/// What one activation answer means, from the HTTP status, the `Retry-After` header and the body
+/// (`None` = no readable JSON). `Ok` is a worker success that still has to be verified and saved;
+/// `Err` is the final reply.
+///
+/// Only a body with a boolean `ok` is a worker answer, so only then are its `code` and `reason`
+/// trusted. Anything else that is not a success (a gateway `503 {"error":...}`, a proxy
+/// `429 {"message":...}`, a bare `401`) is classified by its HTTP status alone: a refusal with no
+/// code, which never reads as a rejected key.
+#[cfg_attr(feature = "experimental-pq-licence", allow(dead_code))] // the hybrid build activates through the service verb
+fn classify_answer(status: u16, header_retry: Option<u32>, body: Option<&serde_json::Value>) -> Result<WorkerTokenResponse, ActivateReply> {
+    let success = (200..300).contains(&status);
+    let worker_body = body.filter(|b| b.get("ok").is_some_and(serde_json::Value::is_boolean));
+    let Some(body) = worker_body else {
+        return Err(if success { ActivateReply::LocalFailure } else { ActivateReply::Refused { status, code: None, reason: None, retry_after_secs: header_retry } });
     };
     let text = |name: &str| body.get(name).and_then(|v| v.as_str()).map(str::to_string);
     let Ok(payload) = serde_json::from_value::<WorkerTokenResponse>(body.clone()) else {
-        return ActivateReply::LocalFailure;
+        return Err(ActivateReply::LocalFailure);
     };
-    if !payload.ok || !(200..300).contains(&status) {
+    if !payload.ok || !success {
         let body_retry = body.get("retryAfterSeconds").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
-        return ActivateReply::Refused { status, code: text("code"), reason: text("reason"), retry_after_secs: header_retry.or(body_retry) };
+        return Err(ActivateReply::Refused { status, code: text("code"), reason: text("reason"), retry_after_secs: header_retry.or(body_retry) });
     }
-    save_verified_activation(payload, &public_key, &device_hash).await
+    Ok(payload)
 }
 
 #[cfg(not(all(windows, feature = "experimental-pq-licence")))]
@@ -180,5 +209,58 @@ mod tests {
         split.features.clear();
         split.base_features = vec!["paid".into()];
         assert!(claims_are_active_paid(&split, NOW - 10, NOW));
+    }
+
+    fn answer(status: u16, body: Option<serde_json::Value>, header: Option<u32>) -> Result<(), ActivateReply> {
+        classify_answer(status, header, body.as_ref()).map(|_| ())
+    }
+
+    fn refused(status: u16, code: Option<&str>, reason: Option<&str>, retry: Option<u32>) -> ActivateReply {
+        ActivateReply::Refused { status, code: code.map(Into::into), reason: reason.map(Into::into), retry_after_secs: retry }
+    }
+
+    #[test]
+    fn a_gateway_503_without_an_ok_field_is_a_refusal_by_status_not_a_local_save_failure() {
+        let body = serde_json::json!({"error": "Service Unavailable"});
+        assert_eq!(answer(503, Some(body), None), Err(refused(503, None, None, None)));
+    }
+
+    #[test]
+    fn a_proxy_429_without_an_ok_field_keeps_its_retry_after_header() {
+        let body = serde_json::json!({"message": "Too Many Requests"});
+        assert_eq!(answer(429, Some(body), Some(120)), Err(refused(429, None, None, Some(120))));
+    }
+
+    #[test]
+    fn a_bare_proxy_401_is_never_read_as_the_workers_rejected_code() {
+        for body in [serde_json::json!({"error": "Unauthorized"}), serde_json::json!({"code": "rejected", "reason": "invalid_key"})] {
+            assert_eq!(answer(401, Some(body), None), Err(refused(401, None, None, None)));
+        }
+    }
+
+    #[test]
+    fn a_worker_answer_still_carries_its_code_reason_and_body_retry() {
+        let body = serde_json::json!({"ok": false, "code": "rejected", "reason": "revoked", "retryAfterSeconds": 60});
+        assert_eq!(answer(401, Some(body), None), Err(refused(401, Some("rejected"), Some("revoked"), Some(60))));
+        let body = serde_json::json!({"ok": false, "code": "rate_limited", "retryAfterSeconds": 60});
+        assert_eq!(answer(429, Some(body), Some(90)), Err(refused(429, Some("rate_limited"), None, Some(90))), "the header wins over the body");
+    }
+
+    #[test]
+    fn a_success_status_without_a_worker_answer_is_still_a_local_failure() {
+        assert_eq!(answer(200, Some(serde_json::json!({"hello": 1})), None), Err(ActivateReply::LocalFailure));
+        assert_eq!(answer(200, None, None), Err(ActivateReply::LocalFailure));
+        assert_eq!(answer(502, None, None), Err(refused(502, None, None, None)));
+    }
+
+    #[test]
+    fn retry_after_accepts_seconds_or_an_http_date_and_saturates_a_hostile_number() {
+        let now = 784_111_777; // Sun, 06 Nov 1994 08:49:37 GMT
+        assert_eq!(parse_retry_after(" 120 ", now), Some(120));
+        assert_eq!(parse_retry_after("Sun, 06 Nov 1994 08:51:37 GMT", now), Some(120));
+        assert_eq!(parse_retry_after("Sun, 06 Nov 1994 08:00:00 GMT", now), Some(0), "a date in the past means now");
+        assert_eq!(parse_retry_after("99999999999999", now), Some(u32::MAX));
+        assert_eq!(parse_retry_after("soon", now), None);
+        assert_eq!(parse_retry_after("-5", now), None);
     }
 }
