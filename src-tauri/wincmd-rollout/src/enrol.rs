@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 /// Under `%ProgramData%\WinCommander\rollout\`. ACL: SYSTEM and Administrators only.
 /// Deleted by the enrolling agent after a successful (or definitively refused) enrolment.
 pub const ENROL_TOKEN_FILE: &str = "enrol-token.json";
-/// Where the enrolment outcome is written (readable by users, no secrets).
+/// Where the enrolment outcome is written. No secrets in it, but like every file in the rollout folder it
+/// is readable only by SYSTEM and Administrators (the folder is locked down because the token lives there).
 pub const ENROL_RESULT_FILE: &str = "enrol-result.json";
 pub const ENROL_TOKEN_KIND: &str = "bulk-ad";
 /// Admin console issues tokens valid for at most this long.
@@ -58,6 +59,12 @@ pub struct EnrolRequest {
     pub device_hash: String,
 }
 
+/// Free's own enrolment code (never a server answer): this PC still holds the old Fleet enrolment's local
+/// state but not the keys that go with it, so the agent refuses to enrol again until an administrator
+/// has cleared that state. Terminal until then; retrying cannot help. Free reports it as step code
+/// `fleet_recovery_required` with exit 40 (INTERFACES.md section 6) and does not run Pro.
+pub const ENROL_RECOVERY_REQUIRED_CODE: &str = "fleet_recovery_required";
+
 /// Refusal codes the server may answer (`{"ok":false,"code":...}`).
 /// `unknown_computer`, `token_invalid`, `token_expired` and `already_enrolled` are definitive:
 /// do not retry. `rate_limited` and `unavailable` mean retry later.
@@ -66,6 +73,13 @@ pub const ENROL_CODES: &[&str] = &["unknown_computer", "token_invalid", "token_e
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recovery_code_is_free_s_own_word_and_never_one_the_server_may_send() {
+        assert_eq!(ENROL_RECOVERY_REQUIRED_CODE, "fleet_recovery_required");
+        assert!(!ENROL_CODES.contains(&ENROL_RECOVERY_REQUIRED_CODE));
+        assert!(ENROL_RECOVERY_REQUIRED_CODE.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "the kit reads it as a short ASCII word");
+    }
 
     #[test]
     fn token_expiry() {

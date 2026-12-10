@@ -76,6 +76,8 @@ pub trait Env: ShareOps {
     fn activate(&mut self, key: &str) -> ActivateReply;
 
     fn pro_present(&self) -> bool;
+    /// What this PC's own files say about a Fleet enrolment. `enrol-result.json` is not consulted.
+    fn local_enrolment(&self) -> super::local_enrolment::LocalEnrolment;
     /// Group Policy `EnableMachineMode` = 1: provisioning is asked to turn machine mode on even
     /// without `--machine-mode` (INTERFACES.md decision 4). Absent or 0 means not asked.
     fn policy_machine_mode(&self) -> bool;

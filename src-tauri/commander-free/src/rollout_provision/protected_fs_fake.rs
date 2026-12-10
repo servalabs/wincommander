@@ -23,6 +23,8 @@ pub struct FakeFs {
     pub elevated: bool,
     pub log: Vec<String>,
     pub refuse_repair: bool,
+    /// Every folder check, repair and file adoption with the `private` flag it was asked for.
+    pub private_requests: Vec<(String, bool)>,
 }
 
 impl FakeFs {
@@ -50,7 +52,8 @@ impl FakeFs {
 }
 
 impl ProtectedFs for FakeFs {
-    fn dir_trust(&mut self, path: &Path, _private: bool) -> Result<FolderTrust, String> {
+    fn dir_trust(&mut self, path: &Path, private: bool) -> Result<FolderTrust, String> {
+        self.private_requests.push((format!("dir_trust {}", path.display()), private));
         Ok(match self.nodes.get(path) {
             None => FolderTrust::Missing,
             Some(Node::Dir { trusted: true }) => FolderTrust::AdminOnly,
@@ -66,7 +69,8 @@ impl ProtectedFs for FakeFs {
         self.nodes.insert(path.to_path_buf(), Node::Dir { trusted: false });
         Ok(())
     }
-    fn repair_dir(&mut self, path: &Path, _private: bool) -> Result<(), String> {
+    fn repair_dir(&mut self, path: &Path, private: bool) -> Result<(), String> {
+        self.private_requests.push((format!("repair_dir {}", path.display()), private));
         self.log.push(format!("repair_dir {}", path.display()));
         if self.refuse_repair {
             return Err("denied".into());
@@ -97,7 +101,8 @@ impl ProtectedFs for FakeFs {
         self.nodes.insert(path.to_path_buf(), Node::File { bytes: bytes.to_vec(), trusted: false, links: 1 });
         Ok(())
     }
-    fn adopt_file(&mut self, path: &Path, _private: bool) -> Result<(), String> {
+    fn adopt_file(&mut self, path: &Path, private: bool) -> Result<(), String> {
+        self.private_requests.push((format!("adopt_file {}", path.display()), private));
         self.log.push(format!("adopt {}", path.display()));
         match self.nodes.get_mut(path) {
             Some(Node::File { trusted, .. }) => {

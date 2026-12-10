@@ -133,3 +133,20 @@ fn a_hard_linked_or_user_owned_secret_is_not_trusted_when_read_back() {
     assert_eq!(read_trusted(&mut fs, Path::new(DIR), "enrol-token.json", true, 1), FileRead::Untrusted, "too large");
     assert_eq!(read_trusted(&mut fs, Path::new(DIR), "absent.json", false, 1024), FileRead::Missing);
 }
+
+#[test]
+fn plain_rollout_files_and_the_folder_are_never_requested_readable_by_other_accounts() {
+    // OBS (lab retest): a standard user cannot open provision-result.json. That is the design, not a bug:
+    // the folder holds enrol-token.json, so the folder and every file in it are admin-only, results included.
+    // The docs say so now; this pins the behaviour so nobody loosens it to match an old "readable by users" note.
+    let mut fs = FakeFs::elevated();
+    secure(&mut fs);
+    let result = format!(r"{DIR}\provision-result.json");
+    // Already trusted so the folder repair keeps it; adoption is what is under test.
+    fs.put(&result, Node::File { bytes: b"{}".to_vec(), trusted: true, links: 1 });
+    write_plain(&mut fs, Path::new(DIR), "provision-result.json", b"{}", |_, _| Ok(())).unwrap();
+    assert!(!fs.private_requests.is_empty());
+    assert!(fs.private_requests.iter().all(|(_, private)| *private), "every check, repair and adoption asked for admin-only: {:?}", fs.private_requests);
+    assert!(fs.private_requests.iter().any(|(what, _)| what.starts_with("adopt_file ") && what.ends_with("provision-result.json")));
+    assert!(fs.private_requests.iter().any(|(what, _)| what.starts_with("dir_trust ") && what.ends_with("rollout")));
+}

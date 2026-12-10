@@ -3,6 +3,7 @@
 // Nothing here decides anything; every decision is in `pass`/`licence_step`/`rollout_update`.
 
 use super::keyfile::{parse_key_bytes, read_key_file, MAX_FILE_BYTES as MAX_KEY_FILE};
+use super::local_enrolment::{read_local, LocalEnrolment};
 use super::markers::default_key_path;
 use super::ports::{ActivateReply, Env, FileRead, KeyFile};
 use super::protected_fs::{ensure_dir, ensure_rollout_dir, read_trusted, write_plain, write_secret, ProtectedFs, RealFs};
@@ -142,6 +143,11 @@ impl Env for RealEnv {
 
     fn pro_present(&self) -> bool {
         crate::pro_install::pro_resolve_path().is_some()
+    }
+
+    fn local_enrolment(&self) -> LocalEnrolment {
+        // A product folder that cannot be found is not an enrolment; Pro is asked and decides.
+        crate::paths::program_data_dir().map_or(LocalEnrolment::NotEnrolled, |root| read_local(&root.join("WinCommander")))
     }
 
     fn policy_machine_mode(&self) -> bool {

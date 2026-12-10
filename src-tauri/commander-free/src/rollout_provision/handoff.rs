@@ -2,8 +2,9 @@
 // Enrolment and machine-mode hand-offs: Free only checks the preconditions and runs the two Pro
 // commands from INTERFACES.md section 6 (exit 0 ok, 75 retry later, anything else failed).
 
+use super::local_enrolment::LocalEnrolment;
 use super::ports::{Env, FileRead, StepOutcome};
-use wincmd_rollout::{EnrolToken, ProvisionArgs, StepStatus, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_RETRY_LATER};
+use wincmd_rollout::{EnrolToken, ProvisionArgs, StepStatus, ENROL_RECOVERY_REQUIRED_CODE, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_RETRY_LATER};
 
 /// The argument `rollout-machine-enable` accepts (commander-pro `rollout_machine::FLAG`).
 const MACHINE_MODE_FLAG: &str = "--machine-mode";
@@ -20,12 +21,7 @@ fn run_pro(env: &mut dyn Env, subcommand: &str, args: &[&str], ok_code: &str) ->
 
 const UNTRUSTED: &str = "A rollout file is a link, is owned by a non-administrator or can be changed by other accounts, so it was ignored. Nothing was run.";
 
-fn already_enrolled(env: &dyn Env) -> bool {
-    env.read_file(ENROL_RESULT_FILE)
-        .data()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|v| v.get("state").and_then(|s| s.as_str()) == Some("enrolled"))
-}
+const RECOVERY_REQUIRED: &str = "This PC still has the local state of an earlier Fleet enrolment but not its device key, so the agent refuses to enrol again (it never overwrites the old signer). Retrying cannot help. An administrator has to clear that state first: see the AD kit runbook, section on FleetRecoveryRequired.";
 
 /// Puts the token where the Pro command reads it, after checking it is still usable.
 fn place_token(env: &mut dyn Env, path: &str) -> Result<(), StepOutcome> {
@@ -46,7 +42,9 @@ pub fn enrolment(env: &mut dyn Env, args: &ProvisionArgs, licence: &StepOutcome)
     if env.read_file(ENROL_RESULT_FILE).is_untrusted() {
         return StepOutcome::skipped("untrusted", UNTRUSTED);
     }
-    if already_enrolled(env) {
+    // The enrolment record decides, never `enrol-result.json`: that file reports one earlier attempt and
+    // outlives an enrolment that was wiped. Without the record the run goes on to Pro, which is idempotent.
+    if env.local_enrolment() == LocalEnrolment::Enrolled {
         return StepOutcome::ok("already_enrolled", "This PC is already enrolled.");
     }
     if args.enrol_token_file.is_none() {
@@ -61,6 +59,10 @@ pub fn enrolment(env: &mut dyn Env, args: &ProvisionArgs, licence: &StepOutcome)
     }
     if args.dry_run {
         return StepOutcome::skipped("dry_run", "Dry run: Pro would enrol this PC.");
+    }
+    // Pro would first present the token to the server and then stop for two minutes at its own refusal.
+    if env.local_enrolment() == LocalEnrolment::RecoveryRequired {
+        return StepOutcome::failed(ENROL_RECOVERY_REQUIRED_CODE, RECOVERY_REQUIRED, EXIT_ENROL_FAILED);
     }
     if let Some(path) = args.enrol_token_file.as_deref() {
         if let Err(outcome) = place_token(env, path) {

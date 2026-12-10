@@ -2,6 +2,7 @@
 // Test double for `Env`: in-memory files, a manual clock, a scripted licence server. No network,
 // no registry, no real files, no sleeping.
 
+use super::local_enrolment::LocalEnrolment;
 use super::ports::{ActivateReply, Env, FileRead, KeyFile};
 use crate::rollout_update::{ShareOps, StageError, StageKind};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -32,6 +33,8 @@ pub struct FakeEnv {
     pub replies: VecDeque<ActivateReply>,
     pub activate_calls: Vec<String>,
     pub pro_present: bool,
+    /// What the PC's own files say about an enrolment (the enrolment record), never enrol-result.json.
+    pub local_enrolment: LocalEnrolment,
     pub pro_exit: Option<i32>,
     pub pro_runs: Vec<String>,
     /// The extra arguments of each `pro_runs` entry, in the same order.
@@ -68,6 +71,7 @@ impl FakeEnv {
             replies: VecDeque::new(),
             activate_calls: Vec::new(),
             pro_present: true,
+            local_enrolment: LocalEnrolment::NotEnrolled,
             pro_exit: Some(0),
             pro_runs: Vec::new(),
             pro_args: Vec::new(),
@@ -193,6 +197,9 @@ impl Env for FakeEnv {
     }
     fn pro_present(&self) -> bool {
         self.pro_present
+    }
+    fn local_enrolment(&self) -> LocalEnrolment {
+        self.local_enrolment
     }
     fn policy_machine_mode(&self) -> bool {
         self.policy_machine_mode

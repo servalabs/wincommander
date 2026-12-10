@@ -9,6 +9,7 @@
 mod handoff;
 mod keyfile;
 mod licence_step;
+mod local_enrolment;
 pub(crate) mod markers;
 mod pass;
 pub(crate) mod ports;

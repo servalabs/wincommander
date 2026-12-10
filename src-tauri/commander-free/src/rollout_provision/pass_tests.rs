@@ -2,6 +2,7 @@
 // Ordering, exit-code precedence, the update hand-off and the Pro hand-offs, through `run_pass`.
 
 use super::fake::{args, FakeEnv, StageMode};
+use super::local_enrolment::LocalEnrolment;
 use super::markers::{ProvisionState, REMOVED_MARKER_FILE, STATE_FILE};
 use super::ports::ActivateReply;
 use wincmd_rollout::{
@@ -138,33 +139,99 @@ fn pro_exit_75_is_retry_later_and_any_other_non_zero_is_an_enrolment_failure() {
     }
 }
 
+const ENROLLED_RESULT: &[u8] = br#"{"state":"enrolled","code":"","at":1}"#;
+
+fn enrolled_pc() -> FakeEnv {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.local_enrolment = LocalEnrolment::Enrolled;
+    env
+}
+
 #[test]
 fn an_already_enrolled_pc_is_not_enrolled_again_and_machine_mode_only_runs_when_asked() {
-    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
-    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    let mut env = enrolled_pc();
+    env.files.insert(ENROL_RESULT_FILE.into(), ENROLLED_RESULT.to_vec());
     env.external.insert("T".into(), token(&env, 3600));
     assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_OK);
     assert!(env.pro_runs.is_empty());
     assert_eq!(env.last_result().machine_mode.code.as_deref(), Some("not_requested"));
 
-    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
-    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    let mut env = enrolled_pc();
+    env.files.insert(ENROL_RESULT_FILE.into(), ENROLLED_RESULT.to_vec());
     assert_eq!(env.run(&args(&["--machine-mode"])), EXIT_OK);
     assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
     assert_eq!(env.pro_args, [["--machine-mode"]], "Pro refuses without the flag, so the explicit ask is handed on");
 }
 
 #[test]
-fn group_policy_enable_machine_mode_asks_for_it_without_the_flag_and_absence_never_does() {
+fn an_enrolled_pc_needs_no_result_file_and_no_token_for_machine_mode() {
+    let mut env = enrolled_pc();
+    assert_eq!(env.run(&args(&["--machine-mode"])), EXIT_OK);
+    assert_eq!(env.last_result().enrolment.code.as_deref(), Some("already_enrolled"));
+    assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
+}
+
+#[test]
+fn a_stale_enrolled_result_without_the_enrolment_record_is_not_proof_and_pro_is_asked() {
+    // NEW-5: enrol-result.json outlives a wiped enrolment. Free used to trust it and never call Pro again.
     let mut env = FakeEnv::new().reply(ActivateReply::Activated);
-    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    env.files.insert(ENROL_RESULT_FILE.into(), ENROLLED_RESULT.to_vec());
+    env.external.insert("T".into(), token(&env, 3600));
+    assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_OK);
+    assert_eq!(env.pro_runs, ["rollout-enrol"], "the stale file did not stop Pro from being asked");
+    assert_eq!(env.last_result().enrolment.code.as_deref(), Some("enrolled"));
+}
+
+#[test]
+fn a_stale_enrolled_result_without_record_or_token_is_skipped_and_never_turns_machine_mode_on() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.files.insert(ENROL_RESULT_FILE.into(), ENROLLED_RESULT.to_vec());
+    env.run(&args(&["--machine-mode"]));
+    assert!(env.pro_runs.is_empty());
+    assert_eq!(env.last_result().enrolment.code.as_deref(), Some("no_token"));
+    assert_eq!(env.last_result().machine_mode.code.as_deref(), Some("earlier_step_not_done"));
+}
+
+#[test]
+fn recovery_required_is_a_failed_enrolment_with_its_own_code_and_pro_is_never_run() {
+    // NEW-4: Pro answers this only as a two-minute wait and "unavailable"; Free recognises it up front.
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.local_enrolment = LocalEnrolment::RecoveryRequired;
+    env.external.insert("T".into(), token(&env, 3600));
+    assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_ENROL_FAILED);
+    assert!(env.pro_runs.is_empty(), "nothing is sent to Pro or the server");
+    assert!(!env.has(ENROL_TOKEN_FILE), "the token is not even stored for Pro");
+    let result = env.last_result();
+    assert_eq!(result.enrolment.status, StepStatus::Failed);
+    assert_eq!(result.enrolment.code.as_deref(), Some("fleet_recovery_required"));
+    assert!(!env.last_result_text().contains("secret-token"));
+}
+
+#[test]
+fn recovery_required_is_not_reported_when_no_enrolment_was_asked_for_or_it_is_a_dry_run() {
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.local_enrolment = LocalEnrolment::RecoveryRequired;
+    assert_eq!(env.run(&args(&[])), EXIT_OK, "no token: a PC that is not being enrolled is not failed for old state");
+    assert_eq!(env.last_result().enrolment.code.as_deref(), Some("no_token"));
+
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.local_enrolment = LocalEnrolment::RecoveryRequired;
+    env.external.insert("T".into(), token(&env, 3600));
+    env.run(&args(&["--enrol-token-file", "T", "--dry-run"]));
+    assert!(env.pro_runs.is_empty());
+}
+
+#[test]
+fn group_policy_enable_machine_mode_asks_for_it_without_the_flag_and_absence_never_does() {
+    let mut env = enrolled_pc();
+    env.files.insert(ENROL_RESULT_FILE.into(), ENROLLED_RESULT.to_vec());
     env.policy_machine_mode = true;
     assert_eq!(env.run(&args(&[])), EXIT_OK);
     assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
     assert_eq!(env.pro_args, [Vec::<String>::new()], "a policy-only ask passes no flag: Pro reads the policy itself");
 
-    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
-    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    let mut env = enrolled_pc();
+    env.files.insert(ENROL_RESULT_FILE.into(), ENROLLED_RESULT.to_vec());
     assert_eq!(env.run(&args(&[])), EXIT_OK);
     assert!(env.pro_runs.is_empty(), "machine mode is never a default");
     assert_eq!(env.last_result().machine_mode.code.as_deref(), Some("not_requested"));
@@ -172,9 +239,9 @@ fn group_policy_enable_machine_mode_asks_for_it_without_the_flag_and_absence_nev
 
 #[test]
 fn a_dry_run_never_runs_machine_mode_even_when_policy_asks() {
-    let mut env = FakeEnv::new();
+    let mut env = enrolled_pc();
     env.policy_machine_mode = true;
-    env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
+    env.files.insert(ENROL_RESULT_FILE.into(), ENROLLED_RESULT.to_vec());
     env.run(&args(&["--dry-run"]));
     assert!(env.pro_runs.is_empty());
 }
