@@ -5,10 +5,12 @@
 use super::ports::{Env, FileRead, StepOutcome};
 use wincmd_rollout::{EnrolToken, ProvisionArgs, StepStatus, ENROL_RESULT_FILE, ENROL_TOKEN_FILE, EXIT_ENROL_FAILED, EXIT_RETRY_LATER};
 
+/// The argument `rollout-machine-enable` accepts (commander-pro `rollout_machine::FLAG`).
+const MACHINE_MODE_FLAG: &str = "--machine-mode";
 const NOT_READY: &str = "An earlier step (licence or Pro) is not done.";
 
-fn run_pro(env: &mut dyn Env, subcommand: &str, ok_code: &str) -> StepOutcome {
-    match env.run_pro(subcommand) {
+fn run_pro(env: &mut dyn Env, subcommand: &str, args: &[&str], ok_code: &str) -> StepOutcome {
+    match env.run_pro(subcommand, args) {
         Some(0) => StepOutcome::ok(ok_code, "Done."),
         Some(EXIT_RETRY_LATER) => StepOutcome::retry("unavailable", "Pro asked to retry later.", None),
         Some(_) => StepOutcome::failed("pro_command_failed", "The Pro command failed. See enrol-result.json.", EXIT_ENROL_FAILED),
@@ -65,7 +67,7 @@ pub fn enrolment(env: &mut dyn Env, args: &ProvisionArgs, licence: &StepOutcome)
             return outcome;
         }
     }
-    run_pro(env, "rollout-enrol", "enrolled")
+    run_pro(env, "rollout-enrol", &[], "enrolled")
 }
 
 pub fn machine_mode(env: &mut dyn Env, args: &ProvisionArgs, enrol: &StepOutcome) -> StepOutcome {
@@ -79,5 +81,9 @@ pub fn machine_mode(env: &mut dyn Env, args: &ProvisionArgs, enrol: &StepOutcome
     if args.dry_run {
         return StepOutcome::skipped("dry_run", "Dry run: machine mode would be enabled.");
     }
-    run_pro(env, "rollout-machine-enable", "enabled")
+    // Pro refuses to act unless machine mode was asked for (the flag, or its own read of the policy),
+    // so the flag is handed on exactly when this run was given it. A policy-only ask passes nothing:
+    // Pro reads `EnableMachineMode` itself, and the default stays off.
+    let pro_args: &[&str] = if args.machine_mode { &[MACHINE_MODE_FLAG] } else { &[] };
+    run_pro(env, "rollout-machine-enable", pro_args, "enabled")
 }

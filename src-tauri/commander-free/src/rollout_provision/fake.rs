@@ -34,6 +34,8 @@ pub struct FakeEnv {
     pub pro_present: bool,
     pub pro_exit: Option<i32>,
     pub pro_runs: Vec<String>,
+    /// The extra arguments of each `pro_runs` entry, in the same order.
+    pub pro_args: Vec<Vec<String>>,
     pub launched: Vec<PathBuf>,
     pub launch_fails: bool,
     pub events: Vec<String>,
@@ -68,6 +70,7 @@ impl FakeEnv {
             pro_present: true,
             pro_exit: Some(0),
             pro_runs: Vec::new(),
+            pro_args: Vec::new(),
             launched: Vec::new(),
             launch_fails: false,
             events: Vec::new(),
@@ -195,8 +198,9 @@ impl Env for FakeEnv {
         self.policy_machine_mode
     }
 
-    fn run_pro(&mut self, subcommand: &str) -> Option<i32> {
+    fn run_pro(&mut self, subcommand: &str, args: &[&str]) -> Option<i32> {
         self.pro_runs.push(subcommand.to_string());
+        self.pro_args.push(args.iter().map(|arg| (*arg).to_string()).collect());
         self.pro_exit
     }
 }

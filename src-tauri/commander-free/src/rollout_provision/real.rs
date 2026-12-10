@@ -152,9 +152,9 @@ impl Env for RealEnv {
             .any(|(_, value)| value == serde_json::Value::Bool(true))
     }
 
-    fn run_pro(&mut self, subcommand: &str) -> Option<i32> {
+    fn run_pro(&mut self, subcommand: &str, args: &[&str]) -> Option<i32> {
         let path = crate::pro_install::pro_resolve_path()?;
-        let mut child = std::process::Command::new(path).arg(subcommand).creation_flags(CREATE_NO_WINDOW).spawn().ok()?;
+        let mut child = std::process::Command::new(path).arg(subcommand).args(args).creation_flags(CREATE_NO_WINDOW).spawn().ok()?;
         let deadline = Instant::now() + PRO_COMMAND_TIMEOUT;
         loop {
             match child.try_wait() {

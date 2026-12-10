@@ -151,6 +151,7 @@ fn an_already_enrolled_pc_is_not_enrolled_again_and_machine_mode_only_runs_when_
     env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
     assert_eq!(env.run(&args(&["--machine-mode"])), EXIT_OK);
     assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
+    assert_eq!(env.pro_args, [["--machine-mode"]], "Pro refuses without the flag, so the explicit ask is handed on");
 }
 
 #[test]
@@ -160,6 +161,7 @@ fn group_policy_enable_machine_mode_asks_for_it_without_the_flag_and_absence_nev
     env.policy_machine_mode = true;
     assert_eq!(env.run(&args(&[])), EXIT_OK);
     assert_eq!(env.pro_runs, ["rollout-machine-enable"]);
+    assert_eq!(env.pro_args, [Vec::<String>::new()], "a policy-only ask passes no flag: Pro reads the policy itself");
 
     let mut env = FakeEnv::new().reply(ActivateReply::Activated);
     env.files.insert(ENROL_RESULT_FILE.into(), br#"{"state":"enrolled","code":"","at":1}"#.to_vec());
@@ -287,4 +289,21 @@ fn an_untrusted_default_key_file_is_never_sent_to_the_server() {
     assert_eq!(env.run(&args(&[])), wincmd_rollout::EXIT_USAGE);
     assert!(env.activate_calls.is_empty());
     assert_eq!(env.last_result().licence.code.as_deref(), Some("untrusted"));
+}
+
+#[test]
+fn the_machine_mode_flag_reaches_pro_only_when_asked_for_and_enrolment_never_gets_it() {
+    // Asked for with the flag on a PC that still has to enrol: enrolment gets no argument, machine mode gets the flag.
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.external.insert("T".into(), token(&env, 3600));
+    assert_eq!(env.run(&args(&["--machine-mode", "--enrol-token-file", "T"])), EXIT_OK);
+    assert_eq!(env.pro_runs, ["rollout-enrol", "rollout-machine-enable"]);
+    assert_eq!(env.pro_args, [Vec::<String>::new(), vec!["--machine-mode".to_string()]]);
+
+    // Not asked for: machine mode is not run at all, so Pro never sees the flag.
+    let mut env = FakeEnv::new().reply(ActivateReply::Activated);
+    env.external.insert("T".into(), token(&env, 3600));
+    assert_eq!(env.run(&args(&["--enrol-token-file", "T"])), EXIT_OK);
+    assert_eq!(env.pro_runs, ["rollout-enrol"]);
+    assert_eq!(env.pro_args, [Vec::<String>::new()]);
 }
