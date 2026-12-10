@@ -10,6 +10,12 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Uninstall now also removes the Fleet policy values it used to leave under
+  `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy`, the `HiddenMode` and
+  `CalculatorMode` flags under `HKLM\SOFTWARE\WinCommander`, and a Start Menu or
+  Desktop shortcut renamed to the edition label ("WinCommander Pro"/"WinCommander
+  Free") that points at the install folder or at nothing. Group Policy's key,
+  the licence records and the undo snapshots for applied tweaks are kept.
 - On a PC joined to an Active Directory domain, WinCommander no longer writes
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also

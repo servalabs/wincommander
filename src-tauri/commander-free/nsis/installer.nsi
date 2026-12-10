@@ -945,6 +945,13 @@ Section Uninstall
       !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
+
+    ; Shortcuts an earlier build renamed to the edition label are not found by
+    ; the exact-name checks above. See WC_REMOVE_OWNED_EDITION_SHORTCUT.
+    !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$SMPROGRAMS\$AppStartMenuFolder"
+    !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$SMPROGRAMS"
+    !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$DESKTOP"
+    RMDir "$SMPROGRAMS\$AppStartMenuFolder"
   ${EndIf}
 
   ; Remove registry information for add/remove programs
