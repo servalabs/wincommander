@@ -54,7 +54,8 @@ impl LicenceCode {
             "device_blocked" => Self::DeviceBlocked,
             "rejected" => Self::Rejected,
             "rate_limited" => Self::RateLimited,
-            "unavailable" => Self::Unavailable,
+            // The worker labels every 5xx `server_error` (`decorateLicenceResponse`).
+            "unavailable" | "server_error" => Self::Unavailable,
             "client_update_required" => Self::ClientUpdateRequired,
             _ => return None,
         })
@@ -120,6 +121,14 @@ mod tests {
     fn transport_and_server_errors_retry() {
         assert_eq!(LicenceCode::classify(0, None), LicenceCode::Unavailable);
         assert_eq!(LicenceCode::classify(503, None), LicenceCode::Unavailable);
+    }
+
+    #[test]
+    fn the_workers_server_error_code_is_unavailable_on_any_status() {
+        assert_eq!(LicenceCode::from_code("server_error"), Some(LicenceCode::Unavailable));
+        assert_eq!(LicenceCode::classify(503, Some("server_error")), LicenceCode::Unavailable);
+        assert_eq!(LicenceCode::classify(400, Some("server_error")), LicenceCode::Unavailable);
+        assert!(LicenceCode::classify(500, Some("server_error")).retry_later());
     }
 
     #[test]
