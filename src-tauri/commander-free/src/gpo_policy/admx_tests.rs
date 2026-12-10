@@ -212,3 +212,28 @@ fn presentations_reference_real_elements() {
         }
     }
 }
+
+/// Text of one ADML string.
+fn explain_text(adml: &str, id: &str) -> String {
+    let re = Regex::new(&format!(r#"(?s)<string id="{id}">(.*?)</string>"#)).unwrap();
+    re.captures(adml).unwrap_or_else(|| panic!("string {id}")).get(1).unwrap().as_str().to_string()
+}
+
+/// "Disabled" writes 0. A 0 enforces nothing for a flag policy, but Group Policy still SET the name,
+/// so Fleet is blocked (INTERFACES.md section 2; `resolve::parse_source` puts it in `defined`).
+/// The template must say so, not "the user's own choice" alone and not "0 or absent = not enforced".
+#[test]
+fn explain_text_says_that_disabled_still_blocks_fleet() {
+    let adml = strip_comments(ADML);
+    for def in POLICIES.iter().filter(|p| p.fleet_settable) {
+        let text = explain_text(&adml, &format!("{}_Explain", def.name));
+        assert!(!text.contains("0 or absent"), "{}: Disabled and Not configured are not the same", def.name);
+        assert!(!text.contains("When disabled or not configured"), "{}: Disabled and Not configured are not the same", def.name);
+        if matches!(def.kind, Kind::Flag) || def.name == "AdminModeIdleMinutes" {
+            assert!(text.contains("Fleet"), "{}: the text must say what Disabled / a set value does to Fleet", def.name);
+        }
+    }
+    let header = ADMX.split("-->").next().unwrap();
+    assert!(!header.contains("An absent or 0 value means"), "the template header repeats the old claim");
+}
+

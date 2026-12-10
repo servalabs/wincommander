@@ -13,7 +13,13 @@
   Per-setting locks live in the LockedSettings subkey of that key.
 
   Group Policy wins over any other source (including Fleet) and binds
-  local administrators too.  An absent or 0 value means "not enforced".
+  local administrators too.  An absent value means Not configured: nothing is
+  enforced here and Fleet may manage the setting.  Disabled writes 0.  A 0
+  enforces nothing for the flag policies (the user keeps their own choice),
+  but it still counts as set by Group Policy, so Fleet cannot manage that
+  setting on the PC.  Use Not configured, not Disabled, to leave a setting
+  to Fleet.  AdminModeAllowed is the exception in effect: 0 removes
+  "Unlock as administrator".
 -->
 <policyDefinitions xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0">
   <policyNamespaces>

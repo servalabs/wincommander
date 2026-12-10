@@ -14,10 +14,12 @@
       <string id="LockTelemetryOff_Name">Require all Windows telemetry settings to be disabled</string>
       <string id="LockTelemetryOff_Explain">When enabled, the Windows telemetry setting is forced OFF and locked: users and local administrators cannot turn it back on in WinCommander. WinCommander shows a "managed by your organisation" indicator next to the locked control.
 
-When disabled or not configured, the user's own choice applies. Removing the policy restores the user's own stored value; it is never overwritten while the policy is active.
+When not configured, the user's own choice applies, and Fleet may manage this setting. When disabled (the value 0 is written), the user's own choice applies, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
+
+Removing the policy restores the user's own stored value; it is never overwritten while the policy is active.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\LockTelemetryOff
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="ForceSecureDNS_Name">Force DNS-over-HTTPS resolver URL</string>
       <string id="ForceSecureDNS_Explain">When enabled, the DNS-over-HTTPS resolver is set to the URL you enter and the resolver setting is locked.
 
@@ -35,19 +37,19 @@ Type: REG_SZ   (empty or absent = Not configured)</string>
 
 Use this policy where data-destruction tooling must be controlled by IT rather than individual users.
 
-When disabled or not configured, the user's own choice applies.
+When not configured, the user's own choice applies, and Fleet may manage this setting. When disabled (the value 0 is written), the user's own choice applies, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\DisableSelfDestruct
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="RequireStartupPin_Name">Require the startup PIN gate to always be enabled</string>
       <string id="RequireStartupPin_Explain">When enabled, the startup PIN gate is forced ON and locked. Users may still change their PIN but cannot remove the gate.
 
 A PIN must already be set up on the device for the gate to take effect.
 
-When disabled or not configured, the user's own choice applies.
+When not configured, the user's own choice applies, and Fleet may manage this setting. When disabled (the value 0 is written), the user's own choice applies, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\RequireStartupPin
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="ManagedBannerText_Name">Custom managed-policy banner message</string>
       <string id="ManagedBannerText_Explain">Optional. When one or more WinCommander policies are active, the app shows a "managed by your organisation" banner in Settings. This setting customises that message, for example to include a helpdesk contact or company name.
 
@@ -56,14 +58,16 @@ If not configured or empty, WinCommander shows its default text. This setting do
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ManagedBannerText
 Type: REG_SZ   (empty or absent = Not configured)</string>
       <string id="AdminModeAllowed_Name">Allow "Unlock as administrator"</string>
-      <string id="AdminModeAllowed_Explain">When enabled or not configured, a local administrator can unlock administrator mode in WinCommander to see features that policy hides from staff. When disabled, the "Unlock as administrator" option is removed.
+      <string id="AdminModeAllowed_Explain">When enabled or not configured, a local administrator can unlock administrator mode in WinCommander to see features that policy hides from staff. When disabled (the value 0), the "Unlock as administrator" option is removed.
 
 Administrator mode never changes a value that Group Policy or Fleet has locked.
 
+Disabled is a real setting here, so it also takes the setting away from Fleet on this PC. To leave it to Fleet, use Not configured.
+
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\AdminModeAllowed
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled (allowed)   0 = Disabled (option removed)   absent = Not configured (allowed)</string>
       <string id="AdminModeIdleMinutes_Name">Administrator mode idle limit (minutes)</string>
-      <string id="AdminModeIdleMinutes_Explain">Number of idle minutes after which administrator mode ends and the hidden features are hidden again. Valid values are 1 to 60. If not configured, 10 minutes is used.
+      <string id="AdminModeIdleMinutes_Explain">Number of idle minutes after which administrator mode ends and the hidden features are hidden again. Valid values are 1 to 60. If not configured, 10 minutes is used and Fleet may set it. A value set here is final: Fleet cannot override it.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\AdminModeIdleMinutes
 Type: DWORD   (absent = Not configured)</string>
@@ -87,98 +91,98 @@ Type: REG_SZ   (empty or absent = Not configured)</string>
 This value can only be set by Group Policy; Fleet cannot set it.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\EnableMachineMode
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (do not ask)   absent = Not configured (do not ask)</string>
       <string id="ForceCasualPersona_Name">Force the Casual persona</string>
       <string id="ForceCasualPersona_Explain">When enabled, WinCommander runs in the Casual persona and the persona switch is locked. Users cannot change it.
 
-When disabled or not configured, the user chooses the persona.
+When not configured, the user chooses the persona, and Fleet may manage this setting. When disabled (the value 0 is written), the user chooses the persona, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceCasualPersona
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="ForceGuidedInterface_Name">Force the Guided interface</string>
       <string id="ForceGuidedInterface_Explain">When enabled, WinCommander uses the Guided interface (simple wording, fewer controls) and the interface switch is locked. Users cannot move to the Expert interface.
 
-When disabled or not configured, the user chooses the interface.
+When not configured, the user chooses the interface, and Fleet may manage this setting. When disabled (the value 0 is written), the user chooses the interface, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ForceGuidedInterface
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="SkipFirstRunTour_Name">Skip the first-run tour</string>
       <string id="SkipFirstRunTour_Explain">When enabled, the first-run guided tour is marked as seen and the tour is hidden, so new users are not interrupted by it. The setting is locked.
 
-When disabled or not configured, the tour behaves as normal.
+When not configured, the tour behaves as normal, and Fleet may manage this setting. When disabled (the value 0 is written), the tour behaves as normal, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\SkipFirstRunTour
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="UpdatesManagedByIT_Name">Updates are managed by IT</string>
       <string id="UpdatesManagedByIT_Explain">When enabled, WinCommander does not check for, download or offer its own updates, and the automatic-update settings are locked. Deploy new versions with your software distribution tool.
 
-When disabled or not configured, WinCommander updates itself as normal.
+When not configured, WinCommander updates itself as normal, and Fleet may manage this setting. When disabled (the value 0 is written), WinCommander updates itself as normal, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\UpdatesManagedByIT
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="HideSavedSitesPanel_Name">Hide the Saved Sites panel</string>
       <string id="HideSavedSitesPanel_Explain">When enabled, the Saved Sites panel is hidden from the sidebar and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
 
-When disabled or not configured, the user decides.
+When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideSavedSitesPanel
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="HideFlowsPanel_Name">Hide the Flows panel</string>
       <string id="HideFlowsPanel_Explain">When enabled, the Flows panel is hidden and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
 
-When disabled or not configured, the user decides.
+When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideFlowsPanel
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="HideProductivityPanel_Name">Hide the Productivity panel</string>
       <string id="HideProductivityPanel_Explain">When enabled, the Productivity panel is hidden and users cannot reveal it. Users' own hidden-panel choices are kept and apply again if the policy is removed.
 
-When disabled or not configured, the user decides.
+When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideProductivityPanel
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="HideLockdown_Name">Hide the Lockdown action</string>
       <string id="HideLockdown_Explain">When enabled, the Lockdown quick action is hidden from the sidebar and users cannot reveal it.
 
-When disabled or not configured, the user decides.
+When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideLockdown
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="HideShred_Name">Hide the Secure Shredder action</string>
       <string id="HideShred_Explain">When enabled, the Secure Shredder quick action is hidden from the sidebar and users cannot reveal it.
 
-When disabled or not configured, the user decides.
+When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideShred
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="HideTraceWipes_Name">Hide the trace-wipe actions</string>
       <string id="HideTraceWipes_Explain">When enabled, the Scrub Metadata quick action (the trace-wipe action in the sidebar) is hidden and users cannot reveal it.
 
-When disabled or not configured, the user decides.
+When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HideTraceWipes
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="FixAllExcludeServiceProfile_Name">Exclude the Service Profile from Fix All</string>
       <string id="FixAllExcludeServiceProfile_Explain">When enabled, Fix All (manual and automatic) never applies the Windows Service Profile recommendation. The exclusion is locked.
 
-When disabled or not configured, Fix All may apply it.
+When not configured, Fix All may apply it, and Fleet may manage this setting. When disabled (the value 0 is written), Fix All may apply it, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeServiceProfile
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="FixAllExcludeClipboardHistory_Name">Exclude clipboard history from Fix All</string>
       <string id="FixAllExcludeClipboardHistory_Explain">When enabled, Fix All (manual and automatic) never changes the Windows clipboard history setting. The exclusion is locked.
 
-When disabled or not configured, Fix All may change it.
+When not configured, Fix All may change it, and Fleet may manage this setting. When disabled (the value 0 is written), Fix All may change it, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeClipboardHistory
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="FixAllExcludeClipboardSync_Name">Exclude clipboard sync from Fix All</string>
       <string id="FixAllExcludeClipboardSync_Explain">When enabled, Fix All (manual and automatic) never changes the Windows cloud clipboard sync setting. The exclusion is locked.
 
-When disabled or not configured, Fix All may change it.
+When not configured, Fix All may change it, and Fleet may manage this setting. When disabled (the value 0 is written), Fix All may change it, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\FixAllExcludeClipboardSync
-Type: DWORD   1 = Enabled   0 or absent = Not enforced</string>
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="LockedSettings_Name">Lock individual settings</string>
       <string id="LockedSettings_Explain">Locks any WinCommander per-user setting to a value you choose. Users and local administrators cannot change a locked setting in WinCommander; removing the entry returns the user's own stored value.
 

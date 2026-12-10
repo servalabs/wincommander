@@ -20,13 +20,14 @@
 //   gpo_policy/resolve.rs  pure parsing + lock resolution + write refusal
 //   gpo_policy/engine.rs   TTL cache with injected reader/clock
 //
-// Registry values (REG_DWORD, 1 = enforced, 0/absent = not enforced unless
-// noted): LockTelemetryOff, ForceSecureDNS (REG_SZ https URL),
+// Registry values (REG_DWORD, 1 = enforced; 0 normally enforces nothing but still counts as
+// set by Group Policy, so it blocks Fleet for that name; absent = not configured;
+// see resolve.rs): LockTelemetryOff, ForceSecureDNS (REG_SZ https URL),
 // DisableSelfDestruct, RequireStartupPin, ManagedBannerText (REG_SZ),
 // ForceCasualPersona, ForceGuidedInterface, SkipFirstRunTour,
 // UpdatesManagedByIT, HideSavedSitesPanel, HideFlowsPanel,
-// HideProductivityPanel, HideLockdownAction, HideShredderAction,
-// HideTraceWipeActions, FixAllExcludeServiceProfile,
+// HideProductivityPanel, HideLockdown, HideShred,
+// HideTraceWipes, FixAllExcludeServiceProfile,
 // FixAllExcludeClipboardHistory, FixAllExcludeClipboardSync.
 // Generic locks: REG_SZ entries under <key>\LockedSettings, value name = the
 // setting path ("app.persona"), data = "true" | "false" | text.
@@ -239,10 +240,13 @@ pub fn get_policy_lock(path: String) -> LockState {
 /// (e.g. `"HKLM\\SOFTWARE\\Policies\\ServaLabs\\WinCommander"`).  It is the
 /// empty string when no policy is present or on non-Windows.
 ///
-/// `values` is a camelCase BTreeMap of all recognised keys that were found and
-/// their normalised values:
-///   - DWORD 0/1  → `serde_json::Value::Bool(false/true)`
-///   - REG_SZ     → `serde_json::Value::String(...)`
+/// `values` is a camelCase BTreeMap of all recognised keys that were found with a
+/// VALID value, and their normalised values (the same validation the engine uses):
+///   - flag DWORD 0/1+   → `serde_json::Value::Bool(false/true)`
+///   - count DWORD       → `serde_json::Value::Number` inside the policy's range
+///   - REG_SZ text       → `serde_json::Value::String(...)`, trimmed, not blank
+///
+/// `invalid` lists the recognised names that were set with the wrong type or out of range.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(Default)]
@@ -250,6 +254,11 @@ pub struct ManagedPolicy {
     pub managed: bool,
     pub source: String,
     pub values: BTreeMap<String, serde_json::Value>,
+    /// Recognised names that Group Policy set to a value of the wrong type or out of range.
+    /// They enforce nothing (the engine rejects them) but still block Fleet for that name, so
+    /// they are listed here, never in `values`. Names only.
+    #[serde(default)]
+    pub invalid: Vec<String>,
 }
 
 // ── Pure, unit-testable core ─────────────────────────────────────────────────
@@ -258,18 +267,19 @@ pub struct ManagedPolicy {
 ///
 /// Rules:
 ///   - Values whose name is not in `the policy catalogue` are dropped.
-///   - Values that are already a `serde_json::Value::Bool` (DWORD normalised
-///     by the caller to bool) pass through unchanged.
-///   - Values that are `serde_json::Value::Number(n)` are treated as DWORDs:
-///     `n != 0 → true`, `0 → false`.
-///   - Values that are `serde_json::Value::String` pass through unchanged
-///     (REG_SZ).
-///   - Any other JSON variant is dropped.
+///   - A value is checked against the type of ITS policy, exactly as the engine does
+///     (`resolve::normalise`): a flag must be a DWORD (a `Bool` is a DWORD already normalised by
+///     the caller), a count must be a DWORD inside its range, text must be a string no longer
+///     than its limit. A blank string is "not configured" and is dropped.
+///   - A value of the wrong type or out of range enforces nothing, but Group Policy did set the
+///     name (it still blocks Fleet), so the name goes to `invalid`, never into `values`. The
+///     banner and the toggle locks must not claim an enforcement that does not happen.
+///   - Any other JSON variant (null, array, object) is not a registry type and is dropped.
 ///
-/// `managed` is set to `true` iff at least one recognised key is present after
-/// filtering.
+/// `managed` is set to `true` iff at least one recognised name is present (valid or invalid).
 pub fn parse_policy(values: &[(String, serde_json::Value)]) -> ManagedPolicy {
     let mut map: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut invalid: Vec<String> = Vec::new();
 
     for (name, raw) in values {
         // Only accept values we explicitly recognise.
@@ -277,21 +287,43 @@ pub fn parse_policy(values: &[(String, serde_json::Value)]) -> ManagedPolicy {
             continue;
         };
 
-        let normalised = match raw {
-            serde_json::Value::Bool(b) => serde_json::Value::Bool(*b),
-            serde_json::Value::Number(n) => {
+        let normalised = match (def.kind, raw) {
+            (model::Kind::Flag, serde_json::Value::Bool(b)) => Some(serde_json::Value::Bool(*b)),
+            (model::Kind::Flag, serde_json::Value::Number(n)) => {
                 // DWORD: any non-zero value → true.
                 let as_u = n.as_u64().unwrap_or_else(|| n.as_i64().unwrap_or(0) as u64);
-                serde_json::Value::Bool(as_u != 0)
+                Some(serde_json::Value::Bool(as_u != 0))
             }
-            serde_json::Value::String(s) => serde_json::Value::String(s.clone()),
-            _ => continue, // null, array, object — not a valid registry type
+            (model::Kind::Count { min, max }, serde_json::Value::Number(n)) => n
+                .as_u64()
+                .filter(|v| *v >= u64::from(min) && *v <= u64::from(max))
+                .map(serde_json::Value::from),
+            (model::Kind::Text { max_len }, serde_json::Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    continue; // blank = not configured
+                }
+                (t.chars().count() <= max_len).then(|| serde_json::Value::String(t.to_string()))
+            }
+            // null, array, object: not a registry type at all.
+            (_, serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_)) => continue,
+            // A recognised name with a value of the wrong type.
+            _ => None,
         };
 
-        map.insert(def.name.to_string(), normalised);
+        match normalised {
+            Some(value) => {
+                map.insert(def.name.to_string(), value);
+            }
+            None => {
+                if !invalid.iter().any(|n| n == def.name) {
+                    invalid.push(def.name.to_string());
+                }
+            }
+        }
     }
 
-    let managed = !map.is_empty();
+    let managed = !map.is_empty() || !invalid.is_empty();
     ManagedPolicy {
         managed,
         source: if managed {
@@ -300,6 +332,7 @@ pub fn parse_policy(values: &[(String, serde_json::Value)]) -> ManagedPolicy {
             String::new()
         },
         values: map,
+        invalid,
     }
 }
 
@@ -399,6 +432,102 @@ mod tests {
         let p = parse_policy(&input);
         assert!(p.managed);
         assert_eq!(p.values["RequireStartupPin"], json!(true));
+    }
+
+    // ── Wrong-typed values (found in the 3.7.0 lab) ─────────────────────────
+    // The engine (resolve.rs `normalise`) enforces nothing for a flag that is not a
+    // REG_DWORD, yet Group Policy still counts as having set the name. The banner and
+    // the toggle locks must not claim an enforcement that does not happen.
+
+    #[test]
+    fn flag_written_as_text_is_not_reported_as_a_value() {
+        // Lab 2026-12-10: RequireStartupPin = REG_SZ "yes" was shown as "Startup PIN required: yes"
+        // although the engine enforces nothing for it.
+        let p = parse_policy(&[kv("RequireStartupPin", json!("yes"))]);
+        assert!(!p.values.contains_key("RequireStartupPin"), "a wrong-typed flag must not be shown as set");
+        assert_eq!(p.invalid, vec!["RequireStartupPin".to_string()]);
+        // Group Policy did set the name (it blocks Fleet), so the PC is still managed.
+        assert!(p.managed);
+        assert!(!p.source.is_empty());
+    }
+
+    #[test]
+    fn wrong_typed_flag_does_not_lock_a_toggle() {
+        // The frontend locks the telemetry toggle when `values.LockTelemetryOff` is truthy; any
+        // text, even "no", is truthy, so the value must not reach `values`.
+        for text in ["yes", "no", "0", "true"] {
+            let p = parse_policy(&[kv("LockTelemetryOff", json!(text))]);
+            assert!(p.values.is_empty(), "{text}: {:?}", p.values);
+            assert_eq!(p.invalid, vec!["LockTelemetryOff".to_string()]);
+        }
+    }
+
+    #[test]
+    fn text_policy_written_as_dword_is_invalid() {
+        let p = parse_policy(&[kv("ForceSecureDNS", json!(1u32))]);
+        assert!(p.values.is_empty());
+        assert_eq!(p.invalid, vec!["ForceSecureDNS".to_string()]);
+        // The same for a DWORD that the caller already turned into a bool.
+        let b = parse_policy(&[kv("ForceSecureDNS", json!(true))]);
+        assert!(b.values.is_empty());
+        assert_eq!(b.invalid, vec!["ForceSecureDNS".to_string()]);
+    }
+
+    #[test]
+    fn count_policy_is_a_number_inside_its_range() {
+        let ok = parse_policy(&[kv("AdminModeIdleMinutes", json!(15u32))]);
+        assert_eq!(ok.values["AdminModeIdleMinutes"], json!(15));
+        assert!(ok.invalid.is_empty());
+        for bad in [json!(0u32), json!(61u32), json!("15"), json!(true)] {
+            let p = parse_policy(&[kv("AdminModeIdleMinutes", bad.clone())]);
+            assert!(p.values.is_empty(), "{bad}");
+            assert_eq!(p.invalid, vec!["AdminModeIdleMinutes".to_string()], "{bad}");
+        }
+    }
+
+    #[test]
+    fn blank_or_overlong_text_follows_the_engine() {
+        // A blank string is "not configured": not managed, not invalid.
+        let blank = parse_policy(&[kv("ManagedBannerText", json!("   "))]);
+        assert!(!blank.managed);
+        assert!(blank.invalid.is_empty());
+        let long = parse_policy(&[kv("ForceSecureDNS", json!("x".repeat(1025)))]);
+        assert!(long.values.is_empty());
+        assert_eq!(long.invalid, vec!["ForceSecureDNS".to_string()]);
+        let trimmed = parse_policy(&[kv("ManagedBannerText", json!("  Call IT  "))]);
+        assert_eq!(trimmed.values["ManagedBannerText"], json!("Call IT"));
+    }
+
+    #[test]
+    fn valid_and_invalid_values_are_reported_side_by_side() {
+        let p = parse_policy(&[
+            kv("LockTelemetryOff", json!(1u32)),
+            kv("RequireStartupPin", json!("yes")),
+            kv("RequireStartupPin", json!("again")),
+        ]);
+        assert_eq!(p.values["LockTelemetryOff"], json!(true));
+        assert_eq!(p.invalid, vec!["RequireStartupPin".to_string()], "listed once");
+    }
+
+    #[test]
+    fn parse_policy_agrees_with_the_engine_on_what_is_valid() {
+        // The banner and the engine must never disagree: a name is in `values` exactly when the
+        // engine's validation accepts the raw value.
+        use reader::RawValue;
+        let cases: [(&str, serde_json::Value, RawValue); 6] = [
+            ("RequireStartupPin", json!(1u32), RawValue::Dword(1)),
+            ("RequireStartupPin", json!("yes"), RawValue::Str("yes".into())),
+            ("ForceSecureDNS", json!("https://dns.example/q"), RawValue::Str("https://dns.example/q".into())),
+            ("ForceSecureDNS", json!(1u32), RawValue::Dword(1)),
+            ("AdminModeIdleMinutes", json!(70u32), RawValue::Dword(70)),
+            ("AdminModeIdleMinutes", json!(30u32), RawValue::Dword(30)),
+        ];
+        for (name, json_value, raw) in cases {
+            let shown = parse_policy(&[kv(name, json_value)]).values.contains_key(name);
+            let source = resolve::parse_source(&[(name.to_string(), raw)], &[], &Default::default(), false);
+            let enforced_value = source.policies.contains_key(name);
+            assert_eq!(shown, enforced_value, "{name}");
+        }
     }
 
     #[test]

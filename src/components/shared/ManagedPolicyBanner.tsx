@@ -24,10 +24,12 @@ import useVisiblePolling from "../../hooks/useVisiblePolling";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-interface ManagedPolicy {
+export interface ManagedPolicy {
   managed: boolean;
   source: string;
-  values: Record<string, boolean | string>;
+  values: Record<string, boolean | string | number>;
+  /** Recognised names set with the wrong type or out of range: not enforced, but they still block Fleet. */
+  invalid?: string[];
 }
 
 // Human-readable labels for the recognised policy keys.
@@ -38,6 +40,24 @@ const POLICY_LABELS: Record<string, string> = {
   RequireStartupPin: "Startup PIN required",
   ManagedBannerText: undefined as unknown as string, // shown separately
 };
+
+/** The lines under the banner. A value the engine rejects is never shown as if it were enforced. */
+export function describeActivePolicies(policy: ManagedPolicy): string[] {
+  const lines = Object.entries(policy.values)
+    .filter(([key]) => key !== "ManagedBannerText" && POLICY_LABELS[key])
+    .map(([key, value]) => {
+      const label = POLICY_LABELS[key];
+      if (typeof value === "boolean") {
+        return value ? label : `${label} (off)`;
+      }
+      return `${label}: ${String(value)}`;
+    });
+  for (const key of policy.invalid ?? []) {
+    if (key === "ManagedBannerText") continue;
+    lines.push(`${POLICY_LABELS[key] ?? key}: invalid value, not enforced (blocks Fleet)`);
+  }
+  return lines;
+}
 
 // ── Component ────────────────────────────────────────────────────────────────
 
@@ -69,16 +89,7 @@ export default function ManagedPolicyBanner() {
 
   const bannerMessage = customText ?? "Some settings are managed by your organisation.";
 
-  // Collect human-readable active policy lines (skip ManagedBannerText itself).
-  const activeLines = Object.entries(policy.values)
-    .filter(([key]) => key !== "ManagedBannerText" && POLICY_LABELS[key])
-    .map(([key, value]) => {
-      const label = POLICY_LABELS[key];
-      if (typeof value === "boolean") {
-        return value ? label : `${label} (off)`;
-      }
-      return `${label}: ${String(value)}`;
-    });
+  const activeLines = describeActivePolicies(policy);
 
   return (
     <div
