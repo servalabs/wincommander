@@ -184,6 +184,18 @@ pub fn report_with<R: PolicyReader + Clone>(reader: R) -> Value {
             "tourSkipped": managed || active("SkipFirstRunTour"),
             "updatesManagedByIt": managed || active("UpdatesManagedByIT"),
         },
+        "enforcedNetwork": {
+            "wifiGuard": {
+                "active": active("EnforceWifiGuard"),
+                "effect": "Wi-Fi Guard counts as on and cannot be switched off in WinCommander; the stored switch is not rewritten.",
+                "runsOnlyWhen": "the WinCommander window is running on this PC with a Pro licence; nothing runs without it",
+            },
+            "secureDns": {
+                "lockedSettings": active("ForceSecureDNS"),
+                "appliedToWindows": false,
+                "note": "ForceSecureDNS locks WinCommander's DNS settings; it never changes Windows DNS.",
+            },
+        },
         "hiddenFeatures": hidden_features,
         "pages": {
             "hiddenForStaff": pages::hidden_panels(&effective, managed, false),
@@ -393,6 +405,39 @@ mod tests {
         let r = report_with(fake(|h| h.fail_gp = true));
         assert!(r["sources"]["groupPolicy"].as_str().unwrap().starts_with("unreadable"));
         assert_eq!(r["sources"]["fleet"], json!("ok"));
+    }
+
+    #[test]
+    fn enforce_wifi_guard_is_reported_with_its_limits_and_locks_only_the_switch() {
+        let r = report_with(fake(|h| h.gp = vec![dw("EnforceWifiGuard", 1)]));
+        assert_eq!(r["enforcedNetwork"]["wifiGuard"]["active"], json!(true));
+        assert_eq!(r["staffProfile"]["managed"], json!(false));
+        let locked: Vec<&str> = r["lockedSettings"].as_array().unwrap().iter().map(|l| l["path"].as_str().unwrap()).collect();
+        assert_eq!(locked, ["ideal.network.wifiGuard.enabled"]);
+        let off = report_with(Fake::default());
+        assert_eq!(off["enforcedNetwork"]["wifiGuard"]["active"], json!(false));
+        assert_eq!(off["enforcedNetwork"]["secureDns"]["appliedToWindows"], json!(false));
+    }
+
+    #[test]
+    fn an_empty_group_policy_list_is_not_configured_so_fleets_list_applies() {
+        let r = report_with(fake(|h| {
+            h.gp = vec![sz("HiddenPages", "")];
+            h.fleet = vec![sz("HiddenPages", "vault")];
+        }));
+        assert_eq!(r["pages"]["hiddenForStaff"], json!(["vault"]));
+        assert_eq!(r["policies"]["HiddenPages"]["source"], json!("fleet"));
+    }
+
+    #[test]
+    fn the_cli_writes_a_parsable_report_to_out_when_called_as_main_calls_it() {
+        let path = std::env::temp_dir().join(format!("policy-report-test-{}.json", std::process::id()));
+        let args = ["--out".to_string(), path.display().to_string()];
+        assert_eq!(run_cli(&args), 0);
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(written["schema"], json!(1));
+        assert!(written["policies"].as_object().unwrap().contains_key("EnforceWifiGuard"));
     }
 
     #[test]

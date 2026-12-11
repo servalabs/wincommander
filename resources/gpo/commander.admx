@@ -72,6 +72,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="EnforceWifiGuard" class="Machine" displayName="$(string.EnforceWifiGuard_Name)" explainText="$(string.EnforceWifiGuard_Explain)" key="SOFTWARE\Policies\ServaLabs\WinCommander" valueName="EnforceWifiGuard">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="HiddenPages" class="Machine" displayName="$(string.HiddenPages_Name)" explainText="$(string.HiddenPages_Explain)" presentation="$(presentation.HiddenPages)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
       <parentCategory ref="WinCommander" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />

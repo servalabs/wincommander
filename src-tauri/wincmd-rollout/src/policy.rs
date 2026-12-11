@@ -73,6 +73,8 @@ pub const POLICY_REGISTRY: &[PolicyDef] = &[
     def("FixAllExcludeClipboardSync", PolicyKind::Flag, true),
     // Comma-separated page ids hidden from the navigation and every link (see policyPages.json).
     def("HiddenPages", PolicyKind::Text, true),
+    // Wi-Fi Guard counts as on and cannot be switched off in the app. Observation only; it never cuts the network.
+    def("EnforceWifiGuard", PolicyKind::Flag, true),
 ];
 
 /// Registry value names are case-insensitive, so the lookup is too.
@@ -212,7 +214,7 @@ mod tests {
         for d in POLICY_REGISTRY {
             assert!(seen.insert(d.name), "duplicate {}", d.name);
         }
-        assert_eq!(POLICY_REGISTRY.len(), 24);
+        assert_eq!(POLICY_REGISTRY.len(), 25);
         for name in ["UpdatesManagedByIT", "HideFlowsPanel", "ForceCasualPersona", "FixAllExcludeClipboardSync"] {
             let def = policy_def(name).unwrap();
             assert!(def.fleet_settable && def.kind == PolicyKind::Flag, "{name}");

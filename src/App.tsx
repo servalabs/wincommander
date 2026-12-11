@@ -65,6 +65,7 @@ import useRansomwareMonitor, {
 import useRemoteAccessMonitor from "./hooks/useRemoteAccessMonitor";
 import useGlassesMonitor from "./hooks/useGlassesMonitor";
 import usePortGuardMonitor from "./hooks/usePortGuardMonitor";
+import { isWifiGuardWanted } from "./lib/wifiGuard";
 import useWifiGuardMonitor, {
   DEFAULT_WIFI_GUARD_ALERT_DEBOUNCE_SECS,
   DEFAULT_WIFI_GUARD_LEARNING_WINDOW_SECS,
@@ -870,7 +871,8 @@ function AppContent({ splashDone, onSplashComplete }: {
   // baseline never travels in a Fleet event.
   const wifiGuard = appSettings?.ideal?.network?.wifiGuard;
   usePortGuardMonitor(hasPaid);
-  const wifiGuardEnabled = wifiGuard?.enabled ?? false;
+  // EnforceWifiGuard overlays the stored switch: the settings file is never rewritten by policy.
+  const wifiGuardEnabled = isWifiGuardWanted(wifiGuard?.enabled, rolloutAccess.wifiGuardEnforced);
   const wifiGuardLearningWindowSecs = wifiGuard?.learningWindowSecs
     ?? DEFAULT_WIFI_GUARD_LEARNING_WINDOW_SECS;
   const wifiGuardLearningUntil = wifiGuard?.learningUntil ?? null;
@@ -894,6 +896,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     persistWifiGuardBaseline,
     hasPaid && wifiGuardEnabled ? reportStartupProtectionRearm : undefined,
     hasPaid,
+    rolloutAccess.wifiGuardEnforced,
   );
 
   const authAnomaly = appSettings?.ideal?.privacy?.authAnomalyMonitor;

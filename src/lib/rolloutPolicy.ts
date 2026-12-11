@@ -146,6 +146,8 @@ export interface RolloutAccess {
   forcesGuided: boolean;
   tourSkipped: boolean;
   updatesManaged: boolean;
+  /** EnforceWifiGuard: the guard counts as on whatever the stored setting says, and cannot be turned off here. */
+  wifiGuardEnforced: boolean;
   policy: EffectivePolicy;
   admin: AdminModeStatus;
 }
@@ -186,6 +188,7 @@ export function deriveAccess(policy: EffectivePolicy, admin: AdminModeStatus): R
     forcesGuided: staffRestricted || flagValue(policy, "ForceGuidedInterface") === true,
     tourSkipped: staffRestricted || flagValue(policy, "SkipFirstRunTour") === true,
     updatesManaged: staffRestricted || flagValue(policy, "UpdatesManagedByIT") === true,
+    wifiGuardEnforced: flagValue(policy, "EnforceWifiGuard") === true,
     policy,
     admin,
   };

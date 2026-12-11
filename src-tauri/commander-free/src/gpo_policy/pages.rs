@@ -25,7 +25,9 @@ pub struct PageTable {
     pub staff_hidden: Vec<String>,
     /// One-page flags: policy name -> page id.
     pub narrow_flags: BTreeMap<String, String>,
-    /// Fix All exclusions: policy name -> finding ids Fix All must skip.
+    /// Fix All exclusions: policy name -> finding ids Fix All must skip. The screens read it; this side
+    /// keeps it so the drift test can hold it equal to the catalogue.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fix_all_exclusions: BTreeMap<String, Vec<String>>,
 }
 

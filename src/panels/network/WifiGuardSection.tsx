@@ -7,8 +7,10 @@ import { Button, Switch, Tag } from '@/components/ui/bp';
 import SectionCard from '../../components/shared/SectionCard';
 import { useAppConfirm } from '../../components/shared/AppConfirmDialog';
 import { useAppState } from '../../context/AppContext';
+import { useRolloutAccess } from '../../lib/rolloutStore';
+import { lockTooltip } from '../../lib/rolloutPolicy';
 import { isPrivilegedWriteBlocked, MACHINE_SCOPE_ELEVATION_MESSAGE } from '../../lib/machineScopeElevation';
-import { applyWifiApproval, canTrustAssociation, isWifiGuardRecoveryBlocked, setWifiGuardRecoveryBlocked, wifiBaselineIdentity, wifiReasonLabel, wifiSecurityLabel, wifiStatusLabel, withWifiGuardOperation, type WifiGuardAssociation, type WifiGuardHit, type WifiGuardStatus } from '../../lib/wifiGuard';
+import { applyWifiApproval, isWifiGuardWanted, canTrustAssociation, isWifiGuardRecoveryBlocked, setWifiGuardRecoveryBlocked, wifiBaselineIdentity, wifiReasonLabel, wifiSecurityLabel, wifiStatusLabel, withWifiGuardOperation, type WifiGuardAssociation, type WifiGuardHit, type WifiGuardStatus } from '../../lib/wifiGuard';
 import type { AppSettings, WifiGuardBaselineEntry } from '../../types/settings';
 import { InfoPopover } from './InfoTip';
 import WifiIntervalInput from './WifiIntervalInput';
@@ -19,7 +21,10 @@ export default function WifiGuardSection({ embedded = false }: { expanded?: bool
   const settings = appSettings?.ideal?.network?.wifiGuard;
   const settingsRef = useRef(settings); settingsRef.current = settings;
   const needsElevation = isPrivilegedWriteBlocked(true, systemInfo?.isAdmin);
-  const enabled = settings?.enabled ?? false;
+  const rollout = useRolloutAccess();
+  const enforced = rollout.wifiGuardEnforced;
+  const enforcedBy = rollout.policy.values.EnforceWifiGuard?.source;
+  const enabled = isWifiGuardWanted(settings?.enabled, enforced);
   const baseline = settings?.baseline ?? [];
   const [status, setStatus] = useState<WifiGuardStatus | null>(null);
   const [recent, setRecent] = useState<WifiGuardHit[]>([]);
@@ -76,7 +81,7 @@ export default function WifiGuardSection({ embedded = false }: { expanded?: bool
     const authoritative = await invoke<AppSettings>('get_settings');
     const saved = authoritative.ideal?.network?.wifiGuard;
     await invoke('configure_wifi_guard', { config: policy(saved ?? {}) });
-    if (!saved?.enabled) await invoke('stop_wifi_guard');
+    if (!isWifiGuardWanted(saved?.enabled, enforced)) await invoke('stop_wifi_guard');
     await refreshSettings();
     setWifiGuardRecoveryBlocked(false);
     return saved;
@@ -102,7 +107,7 @@ export default function WifiGuardSection({ embedded = false }: { expanded?: bool
         },
         restore: async () => {
           const saved = await recoverSavedTrust();
-          return intendedBaseline && saved?.enabled && wifiBaselineIdentity(saved.baseline ?? []) === wifiBaselineIdentity(intendedBaseline) ? 'saved' : 'restored';
+          return intendedBaseline && saved && isWifiGuardWanted(saved.enabled, enforced) && wifiBaselineIdentity(saved.baseline ?? []) === wifiBaselineIdentity(intendedBaseline) ? 'saved' : 'restored';
         },
         stop: () => invoke('stop_wifi_guard'),
       });
@@ -135,7 +140,7 @@ export default function WifiGuardSection({ embedded = false }: { expanded?: bool
   const body = <div className={embedded ? 'wifi-guard-embedded' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
     <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
       {embedded && <strong>Wi-Fi Guard</strong>}
-      <Switch checked={enabled} disabled={busy || needsElevation} onChange={(event) => void toggle((event.target as HTMLInputElement).checked)} aria-label="Enable Wi-Fi Guard" style={{ marginBottom: 0 }} />
+      <Switch checked={enabled} disabled={busy || needsElevation || enforced} onChange={(event) => void toggle((event.target as HTMLInputElement).checked)} aria-label="Enable Wi-Fi Guard" style={{ marginBottom: 0 }} />
       <Tag intent={guarding ? 'success' : 'warning'}>{label}</Tag>
       <InfoPopover iconOnly title="About Wi-Fi Guard">
         <p>Checks the Wi-Fi connection while WinCommander is running. SSID is the network name; BSSID identifies the access point. Alerts flag a change to review and do not prove that a hotspot is malicious.</p>
@@ -146,6 +151,7 @@ export default function WifiGuardSection({ embedded = false }: { expanded?: bool
     {enabled && !status?.running && <p role="status" style={{ margin: 0 }}>Guard requested; waiting for its observer to start.</p>}
     {!enabled && status?.running && <p role="alert" style={{ margin: 0 }}>Stop requested; Windows has not yet confirmed that the observer stopped. Automatic retry is active.</p>}
     {status?.health === 'permissionDenied' && <p role="status" style={{ margin: 0 }}>Windows denied access to Wi-Fi details. Check Settings → Privacy &amp; security → Location and your administrator’s policy, then Refresh. The app does not change those permissions.</p>}
+    {enforced && <p role="status" style={{ margin: 0 }}>{lockTooltip(enforcedBy)} Wi-Fi Guard stays on while WinCommander is running.</p>}
     {needsElevation && <p role="status">{MACHINE_SCOPE_ELEVATION_MESSAGE}</p>}
     {error && <p role="alert" style={{ margin: 0, color: 'var(--color-danger)' }}>{error}</p>}
     {readError && <p role="alert" style={{ margin: 0, color: 'var(--color-danger)' }}>{readError}</p>}

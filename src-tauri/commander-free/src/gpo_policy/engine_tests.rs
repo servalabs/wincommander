@@ -751,6 +751,45 @@ fn echoing_the_forced_value_keeps_the_users_stored_value() {
 }
 
 #[test]
+fn enforce_wifi_guard_forces_the_switch_on_and_the_trust_flow_still_saves() {
+    use super::model::WIFI_GUARD_ENABLED_PATH;
+    let r = rig();
+    r.set(|h| h.gp = vec![dw("EnforceWifiGuard", 1)]);
+    let snap = r.engine.snapshot();
+
+    let state = r.engine.lock_state(WIFI_GUARD_ENABLED_PATH);
+    assert!(state.locked);
+    assert_eq!(state.value, Some(json!(true)));
+    assert_eq!(effective_value(&state, Some(&json!(false))), Some(json!(true)), "stored off, shown and run as on");
+    assert_eq!(effective_value(&state, None), Some(json!(true)));
+    assert!(!r.engine.lock_state("ideal.network.wifiGuard.baseline").locked, "trust data stays editable");
+    assert!(!r.engine.lock_state("ideal.network.wifiGuard.pollIntervalSecs").locked);
+
+    // "Trust current access point and enable" writes enabled:true with the new baseline over a stored off.
+    let before = json!({"ideal": {"network": {"wifiGuard": {"enabled": false, "baseline": []}}}});
+    let mut after = json!({"ideal": {"network": {"wifiGuard": {"enabled": true, "baseline": [{"ssid": "Office"}]}}}});
+    assert!(restore_forced_echoes(&snap, &before, &mut after));
+    assert_eq!(after["ideal"]["network"]["wifiGuard"]["baseline"], json!([{"ssid": "Office"}]), "the trust is saved");
+    assert_eq!(after["ideal"]["network"]["wifiGuard"]["enabled"], json!(false), "the stored switch is never rewritten");
+    assert!(locked_change_refusal(&snap, &before, &after).is_none());
+
+    // Switching it off from a stored on is refused.
+    let before = json!({"ideal": {"network": {"wifiGuard": {"enabled": true}}}});
+    let mut off = json!({"ideal": {"network": {"wifiGuard": {"enabled": false}}}});
+    assert!(!restore_forced_echoes(&snap, &before, &mut off));
+    assert!(locked_change_refusal(&snap, &before, &off).unwrap().contains("Group Policy"));
+}
+
+#[test]
+fn enforce_wifi_guard_set_to_zero_or_absent_forces_nothing() {
+    use super::model::WIFI_GUARD_ENABLED_PATH;
+    let r = rig();
+    assert!(!r.engine.lock_state(WIFI_GUARD_ENABLED_PATH).locked);
+    r.set(|h| h.gp = vec![dw("EnforceWifiGuard", 0)]);
+    assert!(!r.engine.lock_state(WIFI_GUARD_ENABLED_PATH).locked);
+}
+
+#[test]
 fn changing_a_stored_forced_value_to_something_else_is_still_refused() {
     let r = rig();
     r.set(|h| h.gp = vec![dw("ForceCasualPersona", 1)]);

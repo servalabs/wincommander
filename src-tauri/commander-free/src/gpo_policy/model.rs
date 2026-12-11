@@ -112,6 +112,10 @@ pub const HIDDEN_ACTIONS_PATH: &str = "app.hiddenSidebarActions";
 /// The settings object every DNS control writes under (`DnsSettings`).
 pub const DNS_SETTINGS_PATH: &str = "ideal.network.dns";
 
+/// The Wi-Fi Guard switch. EnforceWifiGuard overlays it ON for whoever reads the effective value
+/// (the screens and the guard's start-up loop); the stored value is never rewritten.
+pub const WIFI_GUARD_ENABLED_PATH: &str = "ideal.network.wifiGuard.enabled";
+
 /// The first 13 rows are the 3.7.0 contract registry
 /// (`wincmd_rollout::POLICY_REGISTRY`; a test keeps them identical). The rest
 /// are Lane 3 additions that the contract registry does not list yet.
@@ -212,6 +216,13 @@ pub const POLICIES: &[PolicyDef] = &[
     ),
     // Read by the screens and the report (gpo_policy::pages), like the one-page flags; no settings path.
     text("HiddenPages", true, &[]),
+    flag(
+        "EnforceWifiGuard",
+        &[Effect::Set {
+            path: WIFI_GUARD_ENABLED_PATH,
+            value: Forced::Bool(true),
+        }],
+    ),
 ];
 
 pub fn find_policy(name: &str) -> Option<&'static PolicyDef> {

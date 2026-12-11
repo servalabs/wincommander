@@ -51,6 +51,15 @@ When not configured, the user's own choice applies, and Fleet may manage this se
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\RequireStartupPin
 Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
+      <string id="EnforceWifiGuard_Name">Keep Wi-Fi Guard on (Pro)</string>
+      <string id="EnforceWifiGuard_Explain">Pro. When enabled, Wi-Fi Guard counts as switched on whatever a user saved, and its switch in WinCommander is greyed out and cannot be turned off, by users or local administrators. The saved switch is not rewritten; removing the policy returns the user's own choice.
+
+Wi-Fi Guard only watches: it alerts when the connected access point is not one a person approved, and it never disconnects or blocks the network. It runs while the WinCommander window is running on the PC with a Pro licence. It is not started by the background service, so a PC where nobody has WinCommander running is not covered, and a PC without Pro is not covered. Approving the current access point still works.
+
+When not configured, Fleet may manage this setting. When disabled (the value 0 is written), nothing is enforced, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\EnforceWifiGuard
+Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
       <string id="HiddenPages_Name">Hide WinCommander pages</string>
       <string id="HiddenPages_Explain">Hides the pages you list. Each listed page leaves the sidebar, the command palette (pages and the settings found on them) and every link to it; nothing can open it. "Unlock as administrator" shows the pages again for that session.
 
@@ -64,7 +73,7 @@ Enter page ids separated by commas, for example:  network,privacy,tweaks
 
 The Dashboard (dashboard) and Settings (system-identity) can never be hidden, and an id that is not in the list is ignored. WinCommander --policy-report shows what was accepted. This setting hides pages only: it does not block the commands behind them and does not make the PC managed (no persona or interface change). It does not need a licence.
 
-When not configured, Fleet may manage this setting. Group Policy wins: when it is set here, even empty, Fleet cannot change the list on this PC.
+When not configured, Fleet may manage this setting. Group Policy wins: when a list is set here, Fleet cannot change the list on this PC. An empty value counts as Not configured.
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HiddenPages
 Type: REG_SZ   (empty or absent = nothing hidden)</string>
@@ -218,9 +227,9 @@ This setting is not part of the policy list the policy report shows; it is read 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\ManagedScanner
 ServerUrls: REG_MULTI_SZ   CaSha256: REG_SZ</string>
       <string id="LockedSettings_Name">Lock individual settings</string>
-      <string id="LockedSettings_Explain">Locks WinCommander settings to a value you choose. Users and local administrators cannot change a locked setting in WinCommander; removing the entry returns the user's own stored value. Both per-user settings (for example app.persona) and machine-wide settings (all network settings, such as ideal.network.wifiGuard.enabled) can be locked.
+      <string id="LockedSettings_Explain">Locks WinCommander settings to a value you choose. Users and local administrators cannot change a locked setting in WinCommander; removing the entry returns the user's own stored value. Both per-user settings (for example app.persona) and machine-wide settings (all network settings, such as ideal.network.wifiGuard.pollIntervalSecs) can be locked.
 
-A lock refuses changes made through WinCommander. It does not apply the value to Windows, and it is not shown as a greyed control except where the page says so. Use "wincommander-free.exe --policy-report" to see which settings are locked.
+A lock refuses changes made through WinCommander. It does not switch a feature on or change Windows, and a locked control is not always greyed out. To keep Wi-Fi Guard running use the "Keep Wi-Fi Guard on" policy instead. Use "wincommander-free.exe --policy-report" to see which settings are locked.
 
 Click Show, then add one row per setting. Value name = the setting path (for example app.persona). Value = the locked value: true or false for toggles, or the text value for text settings.
 

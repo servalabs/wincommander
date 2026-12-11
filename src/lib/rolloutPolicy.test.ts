@@ -291,3 +291,15 @@ describe("HiddenPages (generic hide-pages list)", () => {
     expect(hiding("vault", NO_ADMIN, "fleet").hiddenPanels).toEqual(["vault"]);
   });
 });
+
+describe("EnforceWifiGuard", () => {
+  test("is read from the policy alone, with or without the staff profile", () => {
+    expect(deriveAccess(policy({}), NO_ADMIN).wifiGuardEnforced).toBe(false);
+    expect(deriveAccess(policy({ EnforceWifiGuard: [true, "group"] }), NO_ADMIN).wifiGuardEnforced).toBe(true);
+    expect(deriveAccess(policy({ EnforceWifiGuard: [true, "fleet"] }), NO_ADMIN).managed).toBe(false);
+    expect(deriveAccess(policy({ EnforceWifiGuard: [false, "group"] }), NO_ADMIN).wifiGuardEnforced).toBe(false);
+  });
+  test("an administrator session does not lift it", () => {
+    expect(deriveAccess(policy({ EnforceWifiGuard: [true, "group"] }), ACTIVE).wifiGuardEnforced).toBe(true);
+  });
+});
