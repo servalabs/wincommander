@@ -210,6 +210,8 @@ pub const POLICIES: &[PolicyDef] = &[
             &["cloudClipboard", "drift:cloudClipboard"],
         )],
     ),
+    // Read by the screens and the report (gpo_policy::pages), like the one-page flags; no settings path.
+    text("HiddenPages", true, &[]),
 ];
 
 pub fn find_policy(name: &str) -> Option<&'static PolicyDef> {

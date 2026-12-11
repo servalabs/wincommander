@@ -19,6 +19,7 @@ import {
   MANAGED_BY_ORG_LABEL,
   NARROW_PANEL_FLAGS,
   NO_ADMIN,
+  parseHiddenPages,
   policyExcludedFindingIds,
   STAFF_HIDDEN_PANELS,
   toggleLockInfo,
@@ -237,5 +238,56 @@ describe("Fix All exclusions", () => {
     expect(policyExcludedFindingIds(policy({ FixAllExcludeClipboardHistory: [true, "fleet"], FixAllExcludeClipboardSync: [true, "group"] })).sort())
       .toEqual(["clipboardHistory", "cloudClipboard", "drift:clipboardHistory", "drift:cloudClipboard"]);
     expect(policyExcludedFindingIds(policy({ FixAllExcludeServiceProfile: [false, "group"] }))).toEqual([]);
+  });
+});
+
+describe("HiddenPages (generic hide-pages list)", () => {
+  const hiding = (text: string, admin = NO_ADMIN, source: PolicySource = "group") =>
+    deriveAccess(policy({ HiddenPages: [text, source] }), admin);
+
+  test("hides Network Control, Privacy and Windows Settings without making the PC managed", () => {
+    const access = hiding("network, privacy ,TWEAKS");
+    expect(access.hiddenPanels).toEqual(["network", "privacy", "tweaks"]);
+    for (const id of ["network", "privacy", "tweaks"] as const) expect(isPanelHiddenByPolicy(id, access)).toBe(true);
+    expect(isPanelHiddenByPolicy("vault", access)).toBe(false);
+    expect(access.managed).toBe(false);
+    expect(access.staffRestricted).toBe(false);
+    expect(access.forcesCasual || access.forcesGuided || access.tourSkipped || access.updatesManaged).toBe(false);
+  });
+
+  test("the dashboard and Settings can never be hidden, and unknown ids are ignored", () => {
+    const parsed = parseHiddenPages("dashboard,system-identity,not-a-page,network");
+    expect(parsed.hidden).toEqual(["network"]);
+    expect(parsed.protectedIds).toEqual(["dashboard", "system-identity"]);
+    expect(parsed.unknown).toEqual(["not-a-page"]);
+    expect(hiding("dashboard,system-identity").hiddenPanels).toEqual([]);
+  });
+
+  test("every page id in the table except the protected ones can be hidden", () => {
+    for (const id of pagePolicy.pages.filter((p) => !pagePolicy.protected.includes(p))) {
+      expect(parseHiddenPages(id).hidden).toEqual([id]);
+    }
+  });
+
+  test("an administrator session reveals the listed pages; the unlock button is offered while they are hidden", () => {
+    expect(hiding("network", AVAILABLE).adminAvailable).toBe(true);
+    expect(hiding("network", ACTIVE).hiddenPanels).toEqual([]);
+    expect(hiding("network", ACTIVE).adminAvailable).toBe(false);
+  });
+
+  test("combines with a narrow flag and the staff profile without repeats", () => {
+    const access = deriveAccess(policy({ HiddenPages: ["flows,network", "group"], HideFlowsPanel: [true, "group"], HideShred: [true, "group"] }), NO_ADMIN);
+    expect([...access.hiddenPanels].sort()).toEqual(["flows", "network", "productivity", "secret", "server-apps"]);
+  });
+
+  test("negative control: nothing set, a non-text value or an empty list hides nothing", () => {
+    expect(deriveAccess(policy({}), AVAILABLE).hiddenPanels).toEqual([]);
+    expect(hiding("").hiddenPanels).toEqual([]);
+    expect(hiding("", AVAILABLE).adminAvailable).toBe(false);
+    expect(parseHiddenPages(1).hidden).toEqual([]);
+  });
+
+  test("a Fleet list applies when Group Policy does not define the name", () => {
+    expect(hiding("vault", NO_ADMIN, "fleet").hiddenPanels).toEqual(["vault"]);
   });
 });

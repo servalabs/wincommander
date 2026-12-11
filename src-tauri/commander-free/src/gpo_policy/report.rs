@@ -137,6 +137,7 @@ pub fn report_with<R: PolicyReader + Clone>(reader: R) -> Value {
     }
 
     let managed = is_managed_profile(&effective);
+    let hidden_list = pages::hidden_pages_setting(&effective);
     let active = |name: &str| policy_flag(&effective, name) == Some(true);
     let mut triggers: Vec<&str> = ["HideLockdown", "HideShred", "HideTraceWipes", "EnableMachineMode"]
         .into_iter()
@@ -188,6 +189,11 @@ pub fn report_with<R: PolicyReader + Clone>(reader: R) -> Value {
             "hiddenForStaff": pages::hidden_panels(&effective, managed, false),
             "hiddenDuringAdministratorSession": pages::hidden_panels(&effective, false, true),
             "protected": pages::table().protected,
+            "hiddenPagesList": {
+                "hidden": hidden_list.hidden,
+                "unknownIds": hidden_list.unknown,
+                "protectedIdsIgnored": hidden_list.protected,
+            },
             "note": "An administrator session (Unlock as administrator) reveals hidden pages and features; it never lifts a locked value.",
         },
     })
@@ -339,6 +345,31 @@ mod tests {
         assert_eq!(hidden.len(), 2);
         assert!(hidden.contains(&"flows".to_string()) && hidden.contains(&"server-apps".to_string()));
         assert_eq!(r["pages"]["hiddenDuringAdministratorSession"], json!([]));
+    }
+
+    #[test]
+    fn hidden_pages_hides_the_listed_pages_without_the_staff_profile_and_reports_what_it_ignored() {
+        let r = report_with(fake(|h| {
+            h.gp = vec![sz("HiddenPages", "network, Privacy,tweaks,dashboard,bogus")];
+            h.fleet = vec![sz("HiddenPages", "vault")];
+        }));
+        assert_eq!(r["staffProfile"]["managed"], json!(false));
+        assert_eq!(r["staffProfile"]["adminModeApplies"], json!(true));
+        assert_eq!(r["pages"]["hiddenForStaff"], json!(["network", "privacy", "tweaks"]));
+        assert_eq!(r["pages"]["hiddenDuringAdministratorSession"], json!([]));
+        assert_eq!(r["pages"]["hiddenPagesList"]["unknownIds"], json!(["bogus"]));
+        assert_eq!(r["pages"]["hiddenPagesList"]["protectedIdsIgnored"], json!(["dashboard"]));
+        assert_eq!(r["policies"]["HiddenPages"]["source"], json!("groupPolicy"));
+        assert_eq!(r["policies"]["HiddenPages"]["fleet"]["status"], json!("closed by Group Policy"));
+    }
+
+    #[test]
+    fn hidden_pages_from_fleet_alone_and_a_non_text_value_hides_nothing() {
+        let fleet = report_with(fake(|h| h.fleet = vec![sz("HiddenPages", "vault")]));
+        assert_eq!(fleet["pages"]["hiddenForStaff"], json!(["vault"]));
+        let wrong_type = report_with(fake(|h| h.gp = vec![dw("HiddenPages", 1)]));
+        assert_eq!(wrong_type["pages"]["hiddenForStaff"], json!([]));
+        assert_eq!(wrong_type["staffProfile"]["adminModeApplies"], json!(false));
     }
 
     #[test]

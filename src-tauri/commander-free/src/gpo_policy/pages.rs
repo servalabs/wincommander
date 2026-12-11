@@ -35,6 +35,47 @@ pub fn table() -> &'static PageTable {
     TABLE.get_or_init(|| serde_json::from_str(PAGE_TABLE).expect("policyPages.json is valid"))
 }
 
+/// What a HiddenPages text names.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HiddenPagesParse {
+    pub hidden: Vec<String>,
+    pub unknown: Vec<String>,
+    pub protected: Vec<String>,
+}
+
+/// Twin of `parseHiddenPages` in src/lib/rolloutPolicy.ts: comma-separated page ids, case and spaces ignored.
+pub fn parse_hidden_pages(raw: &str) -> HiddenPagesParse {
+    let t = table();
+    let mut out = HiddenPagesParse::default();
+    for part in raw.split(',') {
+        let id = part.trim().to_lowercase();
+        if id.is_empty() {
+            continue;
+        }
+        let list = if t.protected.contains(&id) {
+            &mut out.protected
+        } else if t.pages.contains(&id) {
+            &mut out.hidden
+        } else {
+            &mut out.unknown
+        };
+        if !list.contains(&id) {
+            list.push(id);
+        }
+    }
+    out
+}
+
+/// The HiddenPages text in the effective policy, parsed. Empty when the name is not set.
+pub fn hidden_pages_setting(policy: &EffectivePolicy) -> HiddenPagesParse {
+    match policy.values.get(HIDDEN_PAGES).map(|entry| &entry.value) {
+        Some(serde_json::Value::String(text)) => parse_hidden_pages(text),
+        _ => HiddenPagesParse::default(),
+    }
+}
+
+pub const HIDDEN_PAGES: &str = "HiddenPages";
+
 /// Pages policy hides from this person. Mirrors `policyHiddenPanels` in src/lib/rolloutPolicy.ts:
 /// the staff profile's pages while `restricted`, plus the one-page flags unless an administrator
 /// session is active.
@@ -55,6 +96,7 @@ pub fn hidden_panels(policy: &EffectivePolicy, restricted: bool, admin_active: b
                 add(page);
             }
         }
+        hidden_pages_setting(policy).hidden.iter().for_each(|id| add(id));
     }
     hidden
 }
@@ -71,6 +113,15 @@ mod tests {
         }
         assert!(t.protected.contains(&"dashboard".to_string()));
         assert!(t.protected.contains(&"system-identity".to_string()));
+    }
+
+    #[test]
+    fn hidden_pages_text_is_trimmed_case_blind_and_sorted_into_hidden_unknown_and_protected() {
+        let p = parse_hidden_pages(" Network , PRIVACY,tweaks,,network,dashboard, system-identity,nonsense ");
+        assert_eq!(p.hidden, ["network", "privacy", "tweaks"]);
+        assert_eq!(p.protected, ["dashboard", "system-identity"]);
+        assert_eq!(p.unknown, ["nonsense"]);
+        assert_eq!(parse_hidden_pages(""), HiddenPagesParse::default());
     }
 
     #[test]

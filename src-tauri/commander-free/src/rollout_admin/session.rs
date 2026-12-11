@@ -61,13 +61,14 @@ pub fn is_managed_profile(policy: &EffectivePolicy) -> bool {
 }
 
 /// True when a policy hides pages or panels without making the PC "managed": the narrow panel flags
-/// (HideSavedSitesPanel, HideFlowsPanel, HideProductivityPanel). The staff profile stays off, but
+/// (HideSavedSitesPanel, HideFlowsPanel, HideProductivityPanel) or a HiddenPages list that names a page. The staff profile stays off, but
 /// an administrator must still be able to reveal the pages, so administrator mode applies.
 pub fn hides_content(policy: &EffectivePolicy) -> bool {
     crate::gpo_policy::pages::table()
         .narrow_flags
         .keys()
         .any(|name| policy_flag(policy, name) == Some(true))
+        || !crate::gpo_policy::pages::hidden_pages_setting(policy).hidden.is_empty()
 }
 
 /// Does administrator mode exist on this PC? On a managed PC, and on a PC where a policy hides pages.

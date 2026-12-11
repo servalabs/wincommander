@@ -235,3 +235,13 @@ fn the_backend_refuses_dns_commands_only_while_secure_dns_policy_is_set() {
     assert_eq!(require_backend_call_allowed("Get-DNSStatus", &none), Ok(()));
     crate::gpo_policy::test_support::clear();
 }
+
+#[test]
+fn a_hidden_pages_list_makes_administrator_mode_apply_without_the_staff_profile() {
+    let listed = policy(&[("HiddenPages", json!("network,privacy"))], &[]);
+    assert!(super::session::hides_content(&listed));
+    assert!(admin_mode_applies(&listed));
+    assert!(!is_managed_profile(&listed));
+    let only_protected = policy(&[("HiddenPages", json!("dashboard,bogus"))], &[]);
+    assert!(!super::session::hides_content(&only_protected), "a list naming nothing hideable changes nothing");
+}

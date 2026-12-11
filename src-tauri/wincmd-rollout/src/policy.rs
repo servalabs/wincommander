@@ -71,6 +71,8 @@ pub const POLICY_REGISTRY: &[PolicyDef] = &[
     def("FixAllExcludeServiceProfile", PolicyKind::Flag, true),
     def("FixAllExcludeClipboardHistory", PolicyKind::Flag, true),
     def("FixAllExcludeClipboardSync", PolicyKind::Flag, true),
+    // Comma-separated page ids hidden from the navigation and every link (see policyPages.json).
+    def("HiddenPages", PolicyKind::Text, true),
 ];
 
 /// Registry value names are case-insensitive, so the lookup is too.
@@ -210,7 +212,7 @@ mod tests {
         for d in POLICY_REGISTRY {
             assert!(seen.insert(d.name), "duplicate {}", d.name);
         }
-        assert_eq!(POLICY_REGISTRY.len(), 23);
+        assert_eq!(POLICY_REGISTRY.len(), 24);
         for name in ["UpdatesManagedByIT", "HideFlowsPanel", "ForceCasualPersona", "FixAllExcludeClipboardSync"] {
             let def = policy_def(name).unwrap();
             assert!(def.fleet_settable && def.kind == PolicyKind::Flag, "{name}");

@@ -51,6 +51,23 @@ When not configured, the user's own choice applies, and Fleet may manage this se
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\RequireStartupPin
 Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked)   absent = Not configured</string>
+      <string id="HiddenPages_Name">Hide WinCommander pages</string>
+      <string id="HiddenPages_Explain">Hides the pages you list. Each listed page leaves the sidebar, the command palette (pages and the settings found on them) and every link to it; nothing can open it. "Unlock as administrator" shows the pages again for that session.
+
+Enter page ids separated by commas, for example:  network,privacy,tweaks
+  privacy = Privacy Settings        network = Network Control      tweaks = Windows Settings
+  apps = Packages & Apps            vault = Secure Storage         private-mesh = Private Network
+  productivity = Productivity       server-apps = Saved Sites      search-files = Search Files
+  maintenance = Maintenance         cleanup = System Cleanup       flows = Flows
+  advisor = AI Advisor              fleet = Fleet                  secret = Secret Settings
+  dev = Dev Tools
+
+The Dashboard (dashboard) and Settings (system-identity) can never be hidden, and an id that is not in the list is ignored. WinCommander --policy-report shows what was accepted. This setting hides pages only: it does not block the commands behind them and does not make the PC managed (no persona or interface change). It does not need a licence.
+
+When not configured, Fleet may manage this setting. Group Policy wins: when it is set here, even empty, Fleet cannot change the list on this PC.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HiddenPages
+Type: REG_SZ   (empty or absent = nothing hidden)</string>
       <string id="ManagedBannerText_Name">Custom managed-policy banner message</string>
       <string id="ManagedBannerText_Explain">Optional. When one or more WinCommander policies are active, the app shows a "managed by your organisation" banner. This setting customises that message, for example to include a helpdesk contact or company name.
 
@@ -216,6 +233,11 @@ Type: REG_SZ per setting</string>
       <presentation id="ForceSecureDNS">
         <textBox refId="ForceSecureDNS_Value">
           <label>DNS-over-HTTPS resolver URL:</label>
+        </textBox>
+      </presentation>
+      <presentation id="HiddenPages">
+        <textBox refId="HiddenPages_Value">
+          <label>Page ids, separated by commas:</label>
         </textBox>
       </presentation>
       <presentation id="ManagedBannerText">

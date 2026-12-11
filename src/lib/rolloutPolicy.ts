@@ -32,6 +32,39 @@ export const STAFF_HIDDEN_PANELS = pagePolicy.staffHidden as readonly PanelId[];
 /** Narrow flags that each hide one panel, with or without the staff profile (see policyPages.json). */
 export const NARROW_PANEL_FLAGS = pagePolicy.narrowFlags as Readonly<Record<string, PanelId>>;
 
+const PAGE_IDS = pagePolicy.pages as readonly string[];
+const PROTECTED_PAGES = pagePolicy.protected as readonly string[];
+
+/** Policy name for the page list (REG_SZ, comma-separated page ids). */
+export const HIDDEN_PAGES_POLICY = "HiddenPages";
+
+export interface HiddenPagesParse {
+  /** Pages the list hides, in the order written, without repeats. */
+  hidden: PanelId[];
+  /** Entries that name no page (typos, pages of another version). */
+  unknown: string[];
+  /** Entries that name a page policy never hides (the dashboard and Settings). */
+  protectedIds: string[];
+}
+
+/** Read the HiddenPages text: comma-separated page ids, case and spaces ignored. */
+export function parseHiddenPages(raw: unknown): HiddenPagesParse {
+  const out: HiddenPagesParse = { hidden: [], unknown: [], protectedIds: [] };
+  if (typeof raw !== "string") return out;
+  for (const part of raw.split(",")) {
+    const id = part.trim().toLowerCase();
+    if (!id) continue;
+    if (PROTECTED_PAGES.includes(id)) { if (!out.protectedIds.includes(id)) out.protectedIds.push(id); continue; }
+    if (!PAGE_IDS.includes(id)) { if (!out.unknown.includes(id)) out.unknown.push(id); continue; }
+    if (!out.hidden.includes(id as PanelId)) out.hidden.push(id as PanelId);
+  }
+  return out;
+}
+
+function hiddenPagesFromPolicy(policy: EffectivePolicy): PanelId[] {
+  return parseHiddenPages(policy.values[HIDDEN_PAGES_POLICY]?.value).hidden;
+}
+
 const FIX_ALL_EXCLUSIONS = pagePolicy.fixAllExclusions as Readonly<Record<string, readonly string[]>>;
 
 /** Finding ids policy keeps out of the dashboard list and out of Fix All (FixAllExclude* flags that are on). */
@@ -106,7 +139,7 @@ export interface RolloutAccess {
   /** Managed PC, no administrator session: the restricted profile staff see. */
   staffRestricted: boolean;
   adminAvailable: boolean;
-  /** Panels hidden from this person right now: the staff profile's four plus the narrow panel flags. */
+  /** Panels hidden from this person right now: the staff profile's four, the narrow panel flags and HiddenPages. */
   hiddenPanels: readonly PanelId[];
   /** Persona / interface are forced by policy (the staff profile, or the narrow flag alone). */
   forcesCasual: boolean;
@@ -117,9 +150,10 @@ export interface RolloutAccess {
   admin: AdminModeStatus;
 }
 
-/** Any narrow panel flag is on. Such a PC is not "managed", but an administrator session still reveals the panels. */
-function hasNarrowPanelFlags(policy: EffectivePolicy): boolean {
-  return Object.keys(NARROW_PANEL_FLAGS).some((name) => flagValue(policy, name) === true);
+/** A narrow panel flag or HiddenPages hides something. Such a PC is not "managed", but an administrator session still reveals the pages. */
+function hasPageHidingPolicy(policy: EffectivePolicy): boolean {
+  return Object.keys(NARROW_PANEL_FLAGS).some((name) => flagValue(policy, name) === true)
+    || hiddenPagesFromPolicy(policy).length > 0;
 }
 
 function policyHiddenPanels(policy: EffectivePolicy, staffRestricted: boolean, adminActive: boolean): PanelId[] {
@@ -130,6 +164,7 @@ function policyHiddenPanels(policy: EffectivePolicy, staffRestricted: boolean, a
     for (const [name, panel] of Object.entries(NARROW_PANEL_FLAGS)) {
       if (flagValue(policy, name) === true) hidden.add(panel);
     }
+    hiddenPagesFromPolicy(policy).forEach((panel) => hidden.add(panel));
   }
   return [...hidden];
 }
@@ -143,7 +178,7 @@ export function deriveAccess(policy: EffectivePolicy, admin: AdminModeStatus): R
     managed,
     adminActive,
     staffRestricted,
-    adminAvailable: (managed || hasNarrowPanelFlags(policy)) && !adminActive && admin.available && allowed,
+    adminAvailable: (managed || hasPageHidingPolicy(policy)) && !adminActive && admin.available && allowed,
     hiddenPanels: policyHiddenPanels(policy, staffRestricted, adminActive),
     // Persona, interface, tour and update flags are write-locks the backend enforces on administrators
     // too, so an administrator session does not lift them; only the staff profile does.

@@ -231,6 +231,7 @@ export default function GlobalCommandPalette() {
     return ALL_TOGGLES
       .filter((t) => isToggleRowVisible(t, visibility))
       .filter((t) => isCommandPalettePanelVisible(DOMAIN_PANEL[t.domain], paletteVisibility))
+      .filter((t) => !isPanelHiddenByPolicy(DOMAIN_PANEL[t.domain], rollout))
       .map((t) => {
         const wording = resolveToggleText(t, level);
         return {
@@ -241,7 +242,7 @@ export default function GlobalCommandPalette() {
           keywords: [...(t.keywords ?? []), t.domain, wording.label],
         };
       });
-  }, [visibility, level, paletteVisibility]);
+  }, [visibility, level, paletteVisibility, rollout]);
 
   const goSetting = useCallback((s: { label: string; panel: PanelId }) => {
     setOpen(false);
