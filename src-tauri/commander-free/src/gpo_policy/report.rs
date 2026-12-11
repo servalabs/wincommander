@@ -151,6 +151,11 @@ pub fn report_with<R: PolicyReader + Clone>(reader: R) -> Value {
     {
         triggers.push("UpdateSharePath");
     }
+    let dns_locked = effective
+        .values
+        .get("ForceSecureDNS")
+        .and_then(|e| e.value.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
     let hidden_features: Vec<&str> = HiddenFeature::ALL
         .into_iter()
         .filter(|feature| feature_decision(&effective, *feature, false).is_err())
@@ -191,7 +196,7 @@ pub fn report_with<R: PolicyReader + Clone>(reader: R) -> Value {
                 "runsOnlyWhen": "the WinCommander window is running on this PC with a Pro licence; nothing runs without it",
             },
             "secureDns": {
-                "lockedSettings": active("ForceSecureDNS"),
+                "lockedSettings": dns_locked,
                 "appliedToWindows": false,
                 "note": "ForceSecureDNS locks WinCommander's DNS settings; it never changes Windows DNS.",
             },
@@ -325,6 +330,8 @@ mod tests {
         // A provisioning input in the Fleet key is ignored.
         assert_eq!(r["policies"]["EnableMachineMode"]["fleet"]["status"], json!("ignored (not a Fleet setting)"));
         assert_eq!(r["policies"]["EnableMachineMode"]["source"], json!("none"));
+        // ForceSecureDNS is a text policy: the report must say its lock is in force (it once said false).
+        assert_eq!(r["enforcedNetwork"]["secureDns"]["lockedSettings"], json!(true));
         assert_eq!(r["staffProfile"]["managed"], json!(true));
         assert_eq!(r["staffProfile"]["triggers"], json!(["HideShred"]));
         assert_eq!(r["hiddenFeatures"], json!(["HideShred"]));
