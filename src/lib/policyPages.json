@@ -1,0 +1,15 @@
+{
+  "pages": ["dashboard", "privacy", "network", "tweaks", "apps", "vault", "private-mesh", "system-identity", "productivity", "fleet", "server-apps", "search-files", "maintenance", "cleanup", "advisor", "secret", "flows", "dev"],
+  "protected": ["dashboard", "system-identity"],
+  "staffHidden": ["server-apps", "flows", "productivity", "secret"],
+  "narrowFlags": {
+    "HideSavedSitesPanel": "server-apps",
+    "HideFlowsPanel": "flows",
+    "HideProductivityPanel": "productivity"
+  },
+  "fixAllExclusions": {
+    "FixAllExcludeServiceProfile": ["services-profile"],
+    "FixAllExcludeClipboardHistory": ["clipboardHistory", "drift:clipboardHistory"],
+    "FixAllExcludeClipboardSync": ["cloudClipboard", "drift:cloudClipboard"]
+  }
+}

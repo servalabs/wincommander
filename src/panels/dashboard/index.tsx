@@ -5,7 +5,7 @@ import { useCameraPresence } from "../../hooks/useCameraPresence";
 import { reportSettingsWriteFailure } from "../../lib/settingsWriteRecovery";
 import useVisibility from "../../hooks/useVisibility";
 import { useRolloutAccess } from "../../lib/rolloutStore";
-import { areUpdatesManagedByIt } from "../../lib/rolloutPolicy";
+import { areUpdatesManagedByIt, policyExcludedFindingIds } from "../../lib/rolloutPolicy";
 import UpdatesManagedByIt from "../../components/UpdatesManagedByIt";
 import { executeBackendCommand, useBackend } from "../../hooks/useBackend";
 import { useServiceChanges } from "../../hooks/useServiceChanges";
@@ -458,8 +458,10 @@ export default function DashboardPanel() {
     },
     [radar.report?.findings, registryDriftFindings, missingEngineFindings, pendingUpdateFindings, combinedUpdateFinding, proFinding, fixAttempts, toggleAudience]
   );
+  // FixAllExclude* policy: these findings are neither listed nor fixed, and the person cannot restore them.
+  const policyExcludedIds = useMemo(() => policyExcludedFindingIds(rolloutAccess.policy), [rolloutAccess.policy]);
   const activeFindings = useMemo(() => allFindings.filter((f) => {
-    if (ignoredFindingIds.includes(f.id)) return false;
+    if (ignoredFindingIds.includes(f.id) || policyExcludedIds.includes(f.id)) return false;
     // An app-update item must drop out of Needs Attention / Fix All the instant
     // it's claimed by an in-flight upgrade — whether that upgrade was queued
     // from the Apps panel, the Update-All button, or Fix Everything — so it's
@@ -474,7 +476,7 @@ export default function DashboardPanel() {
       }
     }
     return true;
-  }), [allFindings, ignoredFindingIds, queuedAppUpdateIds, isAppUpdateTaskRunning, fixAllInProgress]);
+  }), [allFindings, ignoredFindingIds, policyExcludedIds, queuedAppUpdateIds, isAppUpdateTaskRunning, fixAllInProgress]);
   const radarReport = useMemo(
     () => (radar.report ? { ...radar.report, findings: activeFindings } : null),
     [radar.report, activeFindings],
@@ -502,8 +504,8 @@ export default function DashboardPanel() {
     [registryDriftFindings],
   );
   const automaticFixCandidates = useMemo(
-    () => automaticFixAllCandidates(activeFindings, ignoredFindingIds, toggleAudience),
-    [activeFindings, ignoredFindingIds, toggleAudience],
+    () => automaticFixAllCandidates(activeFindings, [...ignoredFindingIds, ...policyExcludedIds], toggleAudience),
+    [activeFindings, ignoredFindingIds, policyExcludedIds, toggleAudience],
   );
   const automaticFixFingerprint = automaticFixAllFingerprint(automaticFixCandidates);
   // A failed automatic operation must not retry forever. A changed finding set

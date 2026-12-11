@@ -109,6 +109,8 @@ const fn set_str(path: &'static str, v: &'static str) -> Effect {
 
 pub const HIDDEN_PANELS_PATH: &str = "app.permanentlyHiddenPanels";
 pub const HIDDEN_ACTIONS_PATH: &str = "app.hiddenSidebarActions";
+/// The settings object every DNS control writes under (`DnsSettings`).
+pub const DNS_SETTINGS_PATH: &str = "ideal.network.dns";
 
 /// The first 13 rows are the 3.7.0 contract registry
 /// (`wincmd_rollout::POLICY_REGISTRY`; a test keeps them identical). The rest
@@ -118,11 +120,15 @@ pub const POLICIES: &[PolicyDef] = &[
         "LockTelemetryOff",
         &[set_bool("ideal.privacy.telemetry.windowsDisabled", true)],
     ),
+    // The URL is the resolver the administrator wants. What is locked is the real DNS settings
+    // object (provider, filters, IPv4 preference, censorship protection): a lock on the path makes
+    // every setting below it read-only (`LockMode::Subtree`), and the backend refuses the DNS
+    // commands (rollout_admin::require_backend_call_allowed). The URL is reported, not stored.
     text(
         "ForceSecureDNS",
         true,
         &[Effect::Set {
-            path: "ideal.network.dns.forcedResolverUrl",
+            path: DNS_SETTINGS_PATH,
             value: Forced::FromPolicy,
         }],
     ),

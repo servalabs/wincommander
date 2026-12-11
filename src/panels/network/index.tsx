@@ -6,6 +6,8 @@ import AdapterControls from "./AdapterControls";
 import { useAppState } from "../../context/AppContext";
 import { reportSettingsWriteFailure } from "../../lib/settingsWriteRecovery";
 import { isPrivilegedWriteBlocked, MACHINE_SCOPE_ELEVATION_MESSAGE } from "../../lib/machineScopeElevation";
+import { useRolloutAccess } from "../../lib/rolloutStore";
+import { DNS_LOCKED_BY_POLICY_MESSAGE } from "../../lib/rolloutPolicy";
 import useVisibility from "../../hooks/useVisibility";
 import useEntitlements from "../../hooks/useEntitlements";
 import SectionCard from "../../components/shared/SectionCard";
@@ -249,7 +251,12 @@ function AutoApplyPill({ status, secsLeft }: { status: string; secsLeft: number 
 
 function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) {
     const { networkDnsStatus, refreshNetwork, patchAppSettings, appSettings, systemInfo } = useAppState();
-    const needsElevation = isPrivilegedWriteBlocked(true, systemInfo?.isAdmin);
+    // ForceSecureDNS (Group Policy or Fleet) makes every DNS setting read-only; the backend refuses the
+    // commands too, so this only stops the controls from offering what would fail.
+    const dnsLockedByPolicy = typeof useRolloutAccess().policy.values.ForceSecureDNS?.value === "string";
+    const elevationBlocked = isPrivilegedWriteBlocked(true, systemInfo?.isAdmin);
+    const dnsWriteBlocked = elevationBlocked || dnsLockedByPolicy;
+    const dnsBlockMessage = dnsLockedByPolicy ? DNS_LOCKED_BY_POLICY_MESSAGE : MACHINE_SCOPE_ELEVATION_MESSAGE;
     const { canUse: canUseTier } = useEntitlements();
     const isPaid = canUseTier('paid');
     const {
@@ -363,7 +370,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
     // pushes the encrypted filter slug. Called by the debounced inline toggles
     // AND by the main toggle's auto-select-defaults path below.
     const applyControldSet = useCallback(async (nextSet: Set<string>) => {
-        if (needsElevation) { showError(MACHINE_SCOPE_ELEVATION_MESSAGE); return false; }
+        if (dnsWriteBlocked) { showError(dnsBlockMessage); return false; }
         // Free tier is capped at FREE_CONTROLD_LIMIT categories. The per-category
         // toggle enforces this, but the main-toggle auto-default path applies the
         // full 7-category default set; clamp here (preserving DNS_CATEGORIES
@@ -391,10 +398,10 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
             }
             return response.success;
         } finally { setDnsBusy(false); }
-    }, [applySecureDNS, refreshNetwork, patchAppSettings, isPaid, needsElevation]);
+    }, [applySecureDNS, refreshNetwork, patchAppSettings, isPaid, dnsWriteBlocked]);
 
     const handleDnsToggle = useCallback(async (checked: boolean) => {
-        if (needsElevation) { showError(MACHINE_SCOPE_ELEVATION_MESSAGE); return; }
+        if (dnsWriteBlocked) { showError(dnsBlockMessage); return; }
         if (secureDNS === null || dnsBusy) return;
         // Cancel any pending category-set apply first: the main toggle is a
         // more recent, more sweeping user action and must win. Without this,
@@ -474,7 +481,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
             } finally { setDnsBusy(false); }
         });
     }, [secureDNS, dnsBusy, disableDnsCensorshipProtection, clearSecureDNS, applySecureDNS,
-        applyControldSet, refreshNetwork, patchAppSettings, scheduleDns, cancelControld, needsElevation]);
+        applyControldSet, refreshNetwork, patchAppSettings, scheduleDns, cancelControld, dnsWriteBlocked]);
 
     const openDnsProGate = useCallback(() => {
         window.dispatchEvent(new CustomEvent("license-gate-open", {
@@ -509,7 +516,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
     }, [clearSecureDNS, disableDnsCensorshipProtection, refreshNetwork, patchAppSettings]);
 
     const toggleControldCategory = (catId: string) => {
-        if (needsElevation) { showError(MACHINE_SCOPE_ELEVATION_MESSAGE); return; }
+        if (dnsWriteBlocked) { showError(dnsBlockMessage); return; }
         if (dnsBusy) return;
         const willAdd = !controldFilters.has(catId);
         if (willAdd && !isPaid && controldFilters.size >= FREE_CONTROLD_LIMIT) {
@@ -532,7 +539,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
     };
 
     const applySwissFirewall = async () => {
-        if (needsElevation) { showError(MACHINE_SCOPE_ELEVATION_MESSAGE); return; }
+        if (dnsWriteBlocked) { showError(dnsBlockMessage); return; }
         setDnsProvider("swiss-firewall");
         setSwissDialogOpen(false);
         setDnsBusy(true);
@@ -569,7 +576,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
     // Selecting AdGuard queues through the same 5s auto-apply lane as the main
     // DNS switch. Enterprise Firewall still uses its explicit dialog Apply.
     const handleSelectAdvancedProvider = useCallback((provider: string) => {
-        if (needsElevation) { showError(MACHINE_SCOPE_ELEVATION_MESSAGE); return; }
+        if (dnsWriteBlocked) { showError(dnsBlockMessage); return; }
         if (dnsBusy) return;
         // Cancel any pending category-set apply first: this newer provider
         // selection must win after the shared DNS debounce fires.
@@ -637,7 +644,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                 return response.success;
             } finally { setDnsBusy(false); }
         });
-    }, [dnsBusy, effectiveDns, dnsProvider, disableDnsCensorshipProtection, clearSecureDNS, applySecureDNS, previousProvider, refreshNetwork, patchAppSettings, scheduleDns, cancelDns, cancelControld, needsElevation]);
+    }, [dnsBusy, effectiveDns, dnsProvider, disableDnsCensorshipProtection, clearSecureDNS, applySecureDNS, previousProvider, refreshNetwork, patchAppSettings, scheduleDns, cancelDns, cancelControld, dnsWriteBlocked]);
 
     // An Advanced provider is "active" only once it's actually applied
     // (dnsProvider reflects backend state) — not merely selected in the UI.
@@ -689,12 +696,12 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                     <div className="dns-header-right">
                         <AutoApplyPill status={dnsDebounce.status} secsLeft={dnsDebounce.secsLeft} />
                         <span className="dns-toggle-cluster">
-                            {needsElevation && <span className="text-[10px] text-[var(--warn)]">Requires an administrator</span>}
+                            {dnsWriteBlocked && <span className="text-[10px] text-[var(--warn)]">{dnsLockedByPolicy ? "Managed by your organisation" : "Requires an administrator"}</span>}
                             <span className="recommended-pill__label">Recommended</span>
                             <Switch
                                 checked={effectiveDns}
                                 onCheckedChange={(next) => handleDnsToggle(next)}
-                                disabled={secureDNS === null || dnsBusy || needsElevation}
+                                disabled={secureDNS === null || dnsBusy || dnsWriteBlocked}
                                 size="sm"
                                 aria-label="Encrypted DNS"
                             />
@@ -761,7 +768,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                                             checked={allRecommendedActive}
                                             onCheckedChange={toggleRecommendedCategories}
                                             size="sm"
-                                            disabled={dnsBusy || isAdvancedProviderActive}
+                                            disabled={dnsBusy || isAdvancedProviderActive || dnsWriteBlocked}
                                             aria-label="Apply recommended DNS Firewall categories"
                                         />
                                     </div>
@@ -779,7 +786,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                                                 icon={cat.icon}
                                                 active={active}
                                                 isAtLimit={isAtLimit}
-                                                disabled={needsElevation}
+                                                disabled={dnsWriteBlocked}
                                                 onToggle={() => toggleControldCategory(cat.id)}
                                             />
                                         );
@@ -811,7 +818,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                                                 icon={cat.icon}
                                                 active={active}
                                                 isAtLimit={isAtLimit}
-                                                disabled={needsElevation}
+                                                disabled={dnsWriteBlocked}
                                                 onToggle={() => toggleControldCategory(cat.id)}
                                             />
                                         );
@@ -846,7 +853,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                                         <button
                                             type="button"
                                             className={`advanced-dns-option${dnsProvider === 'adguard' ? ' advanced-dns-option--active' : ''}`}
-                                            disabled={dnsBusy || needsElevation}
+                                            disabled={dnsBusy || dnsWriteBlocked}
                                             onClick={() => { void handleSelectAdvancedProvider('adguard'); }}
                                         >
                                             <Icon icon="shield" size={14} />
@@ -859,8 +866,8 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                                         <button
                                             type="button"
                                             className={`advanced-dns-option${dnsProvider === 'swiss-firewall' ? ' advanced-dns-option--active' : ''}`}
-                                            disabled={dnsBusy || needsElevation}
-                                            onClick={() => { if (needsElevation) { showError(MACHINE_SCOPE_ELEVATION_MESSAGE); return; } setSwissDialogOpen(true); }}
+                                            disabled={dnsBusy || dnsWriteBlocked}
+                                            onClick={() => { if (dnsWriteBlocked) { showError(dnsBlockMessage); return; } setSwissDialogOpen(true); }}
                                         >
                                             <Icon icon="endorsed" size={14} />
                                             <div className="advanced-dns-option__text">

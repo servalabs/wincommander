@@ -10,7 +10,8 @@
 
   Registry target (Policies hive, machine scope):
     HKLM\SOFTWARE\Policies\ServaLabs\WinCommander
-  Per-setting locks live in the LockedSettings subkey of that key.
+  Per-setting locks live in the LockedSettings subkey of that key. The managed scanner pin
+  (ManagedScannerPin, Pro only) lives in the ManagedScanner subkey.
 
   Group Policy wins over any other source (including Fleet) and binds
   local administrators too.  An absent value means Not configured: nothing is
@@ -254,6 +255,14 @@
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <elements>
         <list id="LockedSettings_List" key="SOFTWARE\Policies\ServaLabs\WinCommander\LockedSettings" additive="true" explicitValue="true" />
+      </elements>
+    </policy>
+    <policy name="ManagedScannerPin" class="Machine" displayName="$(string.ManagedScannerPin_Name)" explainText="$(string.ManagedScannerPin_Explain)" presentation="$(presentation.ManagedScannerPin)" key="SOFTWARE\Policies\ServaLabs\WinCommander\ManagedScanner">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <multiText id="ManagedScanner_ServerUrls" valueName="ServerUrls" required="true" maxStrings="8" />
+        <text id="ManagedScanner_CaSha256" valueName="CaSha256" required="true" maxLength="128" />
       </elements>
     </policy>
   </policies>

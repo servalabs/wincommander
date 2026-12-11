@@ -31,7 +31,8 @@ mod session;
 mod trace_wipes;
 pub use trace_wipes::is_trace_wipe_call;
 pub use session::{
-    admin_mode_allowed, feature_decision, idle_minutes, is_managed_profile, should_auto_start,
+    admin_mode_allowed, admin_mode_applies, feature_decision, idle_minutes, is_managed_profile, policy_flag,
+    should_auto_start,
     AdminSession, HiddenFeature, Millis, Observation,
 };
 #[cfg(test)]
@@ -84,16 +85,30 @@ pub fn require_feature_allowed(feature: HiddenFeature) -> Result<(), String> {
 
 /// Backend guard for the generic backend dispatcher (`run_backend_script`): a trace wipe, or a
 /// schedule that would create one, is refused while policy `HideTraceWipes` hides trace wipes
-/// from staff and no administrator session is active. Every other command passes untouched.
+/// from staff and no administrator session is active; a DNS-changing command is refused while
+/// `ForceSecureDNS` owns the DNS settings. Every other command passes untouched.
 pub fn require_backend_call_allowed(
     command: &str,
     params: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     if is_trace_wipe_call(command, params) {
         require_feature_allowed(HiddenFeature::TraceWipes)
+    } else if is_dns_change_call(command) {
+        // Policy locks bind administrators too, so no administrator-session exception here.
+        match crate::gpo_policy::dns_change_refusal() {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
     } else {
         Ok(())
     }
+}
+
+/// Backend commands that change Windows DNS on the user's behalf. `Get-DNSStatus` is not one.
+pub fn is_dns_change_call(command: &str) -> bool {
+    ["Set-SecureDNS", "Clear-SecureDNS", "Enable-DNSCensorshipProtection", "Disable-DNSCensorshipProtection"]
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(command))
 }
 
 /// True when a foreground launch must not offer the "sign in as an administrator" prompt. Staff
@@ -261,7 +276,8 @@ pub fn admin_mode_status(app: tauri::AppHandle, activity: Option<bool>) -> Admin
     let policy = current_policy();
     let allowed = admin_mode_allowed(&policy);
     let elevated = process_is_elevated();
-    let managed = is_managed_profile(&policy);
+    // An elevated copy is an administrator session wherever policy hides something from staff.
+    let managed = admin_mode_applies(&policy);
     let idle = idle_minutes(&policy);
     let now = now_ms();
     let status = with_session(|session| {

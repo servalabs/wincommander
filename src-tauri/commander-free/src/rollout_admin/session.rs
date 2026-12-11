@@ -15,7 +15,7 @@ pub const HIDDEN_BY_POLICY_MESSAGE: &str =
     "This feature is turned off by your organisation. Ask your administrator.";
 
 /// The value of a flag policy name, when it is set by either layer. `None` = not set.
-fn policy_flag(policy: &EffectivePolicy, name: &str) -> Option<bool> {
+pub fn policy_flag(policy: &EffectivePolicy, name: &str) -> Option<bool> {
     match policy.values.get(name).map(|entry| &entry.value) {
         Some(Value::Bool(flag)) => Some(*flag),
         Some(Value::Number(number)) => number.as_u64().map(|v| v != 0),
@@ -58,6 +58,22 @@ pub fn is_managed_profile(policy: &EffectivePolicy) -> bool {
             policy.values.get("UpdateSharePath").map(|entry| &entry.value),
             Some(Value::String(text)) if !text.trim().is_empty()
         )
+}
+
+/// True when a policy hides pages or panels without making the PC "managed": the narrow panel flags
+/// (HideSavedSitesPanel, HideFlowsPanel, HideProductivityPanel). The staff profile stays off, but
+/// an administrator must still be able to reveal the pages, so administrator mode applies.
+pub fn hides_content(policy: &EffectivePolicy) -> bool {
+    crate::gpo_policy::pages::table()
+        .narrow_flags
+        .keys()
+        .any(|name| policy_flag(policy, name) == Some(true))
+}
+
+/// Does administrator mode exist on this PC? On a managed PC, and on a PC where a policy hides pages.
+/// `is_managed_profile` is unchanged: it alone decides the staff profile.
+pub fn admin_mode_applies(policy: &EffectivePolicy) -> bool {
+    is_managed_profile(policy) || hides_content(policy)
 }
 
 /// The three feature groups policy can hide from staff.

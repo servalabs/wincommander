@@ -133,3 +133,26 @@ describe("3.7.0 rollout: panels hidden by policy", () => {
     }
   });
 });
+
+describe("3.7.0 rollout: a narrow panel flag alone (no staff profile)", () => {
+  const state = {
+    permanentlyHiddenPanels: [] as string[],
+    lockedPanelIds: [] as string[],
+    borrowedActive: false,
+    showUnlockedPanels: false,
+    isAdmin: true,
+    secretSettingsRevealed: true,
+  };
+  const flagsOnly = deriveAccess(
+    { values: { HideFlowsPanel: { value: true, source: "fleet" } }, lockedByGroup: [], lockedByFleet: ["HideFlowsPanel"] },
+    { active: false, available: false },
+  );
+
+  test("Flows disappears from the rail although the person revealed it; the other three stay", () => {
+    expect(flagsOnly.managed).toBe(false);
+    expect(isSidebarPanelShown("flows", { ...state, rollout: flagsOnly })).toBe(false);
+    for (const id of ["server-apps", "productivity", "secret", "privacy"] as const) {
+      expect(isSidebarPanelShown(id, { ...state, rollout: flagsOnly })).toBe(true);
+    }
+  });
+});

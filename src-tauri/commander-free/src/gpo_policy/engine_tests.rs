@@ -155,7 +155,17 @@ fn existing_five_policies_lock_what_they_say() {
     assert_eq!(r.engine.lock_state("ideal.privacy.telemetry.windowsDisabled").value, Some(json!(true)));
     assert_eq!(r.engine.lock_state("ideal.privacy.selfDestruct.enabled").value, Some(json!(false)));
     assert_eq!(r.engine.lock_state("ideal.privacy.startupPin.enabled").value, Some(json!(true)));
-    assert_eq!(r.engine.lock_state("ideal.network.dns.forcedResolverUrl").value, Some(json!("https://1.1.1.1/dns-query")));
+    // The DNS settings object is locked as a whole; the URL is the policy's value, reported with the lock.
+    let dns = r.engine.lock_state("ideal.network.dns");
+    assert_eq!(dns.value, Some(json!("https://1.1.1.1/dns-query")));
+    assert_eq!(dns.policy.as_deref(), Some("ForceSecureDNS"));
+    for field in ["provider", "controlDFilterSlug", "censorshipProtection", "ipv4Preference", "swissFirewallConfig.dohId"] {
+        let state = r.engine.lock_state(&format!("ideal.network.dns.{field}"));
+        assert!(state.locked && state.mode == Some(LockMode::Subtree), "{field}: {state:?}");
+        assert_eq!(state.policy.as_deref(), Some("ForceSecureDNS"));
+    }
+    assert_free(&r.engine.lock_state("ideal.network.hosts.enabledBlocklists"));
+    assert_free(&r.engine.lock_state("ideal.network.wifiGuard.enabled"));
     assert_eq!(r.engine.banner_text().as_deref(), Some("Call IT"));
 }
 
@@ -350,7 +360,7 @@ fn malformed_values_alone_leave_the_user_in_charge() {
             sz("ManagedBannerText", &"x".repeat(1025)),
         ]
     });
-    for path in ["app.persona", "app.density", "ideal.privacy.selfDestruct.enabled", "ideal.network.dns.forcedResolverUrl"] {
+    for path in ["app.persona", "app.density", "ideal.privacy.selfDestruct.enabled", "ideal.network.dns", "ideal.network.dns.provider"] {
         assert_free(&r.engine.lock_state(path));
     }
     assert!(r.engine.effective_policy().values.is_empty());
@@ -750,4 +760,45 @@ fn changing_a_stored_forced_value_to_something_else_is_still_refused() {
     assert!(!restore_forced_echoes(&snap, &before, &mut after), "not an echo");
     let m = locked_change_refusal(&snap, &before, &after).unwrap();
     assert!(m.contains("Group Policy") && m.contains("app.persona"), "{m}");
+}
+
+#[test]
+fn force_secure_dns_makes_every_dns_setting_read_only_and_nothing_else() {
+    let r = rig();
+    r.set(|h| h.gp = vec![sz("ForceSecureDNS", "https://1.1.1.1/dns-query")]);
+    let before = json!({ "ideal": { "network": {
+        "dns": { "provider": "adguard", "censorshipProtection": false },
+        "hosts": { "enabledBlocklists": [] },
+    } } });
+    let snapshot = r.engine.snapshot();
+
+    let mut provider = before.clone();
+    provider["ideal"]["network"]["dns"]["provider"] = json!("controld");
+    let refusal = locked_change_refusal(&snapshot, &before, &provider).expect("a DNS change is refused");
+    assert!(refusal.contains("ForceSecureDNS"), "{refusal}");
+
+    let mut censorship = before.clone();
+    censorship["ideal"]["network"]["dns"]["censorshipProtection"] = json!(true);
+    assert!(locked_change_refusal(&snapshot, &before, &censorship).is_some());
+
+    let mut hosts = before.clone();
+    hosts["ideal"]["network"]["hosts"]["enabledBlocklists"] = json!(["ads"]);
+    assert!(locked_change_refusal(&snapshot, &before, &hosts).is_none(), "hosts are not DNS");
+
+    // Removing the policy hands the settings back.
+    r.set(|h| h.gp = vec![]);
+    assert!(locked_change_refusal(&r.engine.snapshot(), &before, &provider).is_none());
+}
+
+#[test]
+fn force_secure_dns_from_fleet_locks_the_same_settings_and_group_policy_wins() {
+    let r = rig();
+    r.set(|h| h.fleet = vec![sz("ForceSecureDNS", "https://fleet.example/dns-query")]);
+    let state = r.engine.lock_state("ideal.network.dns.provider");
+    assert!(state.locked);
+    assert_eq!(state.source, LockSource::Fleet);
+    r.set(|h| h.gp = vec![sz("ForceSecureDNS", "https://gp.example/dns-query")]);
+    let state = r.engine.lock_state("ideal.network.dns");
+    assert_eq!(state.source, LockSource::GroupPolicy);
+    assert_eq!(state.value, Some(json!("https://gp.example/dns-query")));
 }

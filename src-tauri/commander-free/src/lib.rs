@@ -288,6 +288,12 @@ pub fn run_provision_if_requested(args: &[String]) -> Option<i32> {
     rollout_provision::run_provision_if_requested(args)
 }
 
+/// `--policy-report`: print what the policy engine sees on this PC as JSON. Read-only, no window, no
+/// administrator rights needed. Handled before any window or CLI starts; returns the exit code.
+pub fn run_policy_report(args: &[String]) -> i32 {
+    gpo_policy::report::run_cli(args)
+}
+
 struct TrayShieldState {
     running: Mutex<bool>,
     menu_item: MenuItem<tauri::Wry>,

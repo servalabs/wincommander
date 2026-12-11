@@ -47,6 +47,7 @@ pub trait PolicyReader: Send + Sync {
     ) -> Result<Vec<(String, RawValue)>, ReadError>;
 }
 
+#[derive(Clone, Copy)]
 pub struct RegistryReader;
 
 impl PolicyReader for RegistryReader {

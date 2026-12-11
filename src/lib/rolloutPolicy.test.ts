@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { AdminModeStatus, EffectivePolicy, PolicySource } from "../types/rollout";
 import type { AppSettings } from "../types/settings";
+import { readFileSync } from "node:fs";
+import pagePolicy from "./policyPages.json";
 import {
   ACCESS_OPEN,
   applyStaffProfile,
@@ -15,7 +17,10 @@ import {
   lockInfo,
   lockTooltip,
   MANAGED_BY_ORG_LABEL,
+  NARROW_PANEL_FLAGS,
   NO_ADMIN,
+  policyExcludedFindingIds,
+  STAFF_HIDDEN_PANELS,
   toggleLockInfo,
 } from "./rolloutPolicy";
 
@@ -151,5 +156,86 @@ describe("trace wipes", () => {
     expect(isCleanupCategoryHidden("tempFiles", ids, traceStaff)).toBe(false);
     expect(isCleanupCategoryHidden("usbHistory", ids, deriveAccess(traceStaff.policy, ACTIVE))).toBe(false);
     expect(isCleanupCategoryHidden("usbHistory", ids, ACCESS_OPEN)).toBe(false);
+  });
+});
+
+describe("narrow flags on their own (no staff profile)", () => {
+  const only = (names: string[], admin = NO_ADMIN) =>
+    deriveAccess(policy(Object.fromEntries(names.map((name) => [name, [true, "group" as PolicySource]]))), admin);
+  const settings = { app: { persona: "secure", density: "expert", theme: "dark" } } as unknown as AppSettings;
+
+  test("negative control: only narrow flags set, the PC is not managed and nothing but their own item changes", () => {
+    const access = only(["HideFlowsPanel", "ForceCasualPersona", "SkipFirstRunTour"]);
+    expect(access.managed).toBe(false);
+    expect(access.staffRestricted).toBe(false);
+    expect(access.hiddenPanels).toEqual(["flows"]);
+    expect(isPanelHiddenByPolicy("server-apps", access)).toBe(false);
+    expect(isPanelHiddenByPolicy("secret", access)).toBe(false);
+    expect(areUpdatesManagedByIt(access)).toBe(false);
+    const shown = applyStaffProfile(settings, access);
+    expect(shown?.app.persona).toBe("casual");
+    expect(shown?.app.density).toBe("expert");
+  });
+
+  test("each panel flag hides exactly its own panel", () => {
+    expect(NARROW_PANEL_FLAGS).toEqual({ HideSavedSitesPanel: "server-apps", HideFlowsPanel: "flows", HideProductivityPanel: "productivity" });
+    for (const [name, panel] of Object.entries(NARROW_PANEL_FLAGS)) {
+      const access = only([name]);
+      expect(access.hiddenPanels).toEqual([panel]);
+      expect(isPanelHiddenByPolicy(panel, access)).toBe(true);
+    }
+  });
+
+  test("each of ForceCasualPersona, ForceGuidedInterface, SkipFirstRunTour, UpdatesManagedByIT works alone", () => {
+    expect(only(["ForceCasualPersona"]).forcesCasual).toBe(true);
+    expect(only(["ForceCasualPersona"]).forcesGuided).toBe(false);
+    expect(only(["ForceGuidedInterface"]).forcesGuided).toBe(true);
+    expect(applyStaffProfile(settings, only(["ForceGuidedInterface"]))?.app).toEqual({ persona: "secure", density: "guided", theme: "dark" });
+    expect(isTourSkippedByPolicy(only(["SkipFirstRunTour"]))).toBe(true);
+    expect(isTourSkippedByPolicy(only(["ForceCasualPersona"]))).toBe(false);
+    expect(areUpdatesManagedByIt(only(["UpdatesManagedByIT"]))).toBe(true);
+  });
+
+  test("a flag Group Policy set to 0 enforces nothing, even when Fleet says 1", () => {
+    const access = deriveAccess(policy({ HideFlowsPanel: [false, "group"], ForceCasualPersona: [false, "group"] }), NO_ADMIN);
+    expect(access.hiddenPanels).toEqual([]);
+    expect(access.forcesCasual).toBe(false);
+  });
+
+  test("an administrator session reveals the hidden panels but never lifts the forced persona, tour or updates", () => {
+    const names = ["HideFlowsPanel", "ForceCasualPersona", "SkipFirstRunTour", "UpdatesManagedByIT"];
+    const waiting = only(names, AVAILABLE);
+    expect(waiting.adminAvailable).toBe(true);
+    const active = only(names, ACTIVE);
+    expect(active.hiddenPanels).toEqual([]);
+    expect(active.forcesCasual && active.tourSkipped && active.updatesManaged).toBe(true);
+  });
+
+  test("with the staff profile on, behaviour is unchanged and the narrow flags add nothing new", () => {
+    const access = deriveAccess(policy({ HideShred: [true, "group"], HideFlowsPanel: [true, "group"] }), AVAILABLE);
+    expect([...access.hiddenPanels].sort()).toEqual([...STAFF_HIDDEN_PANELS].sort());
+    expect(access.forcesCasual && access.forcesGuided && access.tourSkipped && access.updatesManaged).toBe(true);
+  });
+});
+
+describe("page table drift", () => {
+  test("policyPages.json lists exactly the PanelId union in types/panels.ts", () => {
+    const source = readFileSync("src/types/panels.ts", "utf8");
+    const union = /export type PanelId =([^;]+);/.exec(source)?.[1] ?? "";
+    const ids = [...union.matchAll(/"([^"]+)"/g)].map(([, id]) => id);
+    expect([...pagePolicy.pages].sort()).toEqual([...ids].sort());
+    for (const id of [...pagePolicy.protected, ...pagePolicy.staffHidden, ...Object.values(pagePolicy.narrowFlags)]) {
+      expect(pagePolicy.pages).toContain(id);
+    }
+  });
+});
+
+describe("Fix All exclusions", () => {
+  test("each FixAllExclude flag that is on keeps its findings out of the list and Fix All; flags off or at 0 keep nothing out", () => {
+    expect(policyExcludedFindingIds(policy({}))).toEqual([]);
+    expect(policyExcludedFindingIds(policy({ FixAllExcludeServiceProfile: [true, "group"] }))).toEqual(["services-profile"]);
+    expect(policyExcludedFindingIds(policy({ FixAllExcludeClipboardHistory: [true, "fleet"], FixAllExcludeClipboardSync: [true, "group"] })).sort())
+      .toEqual(["clipboardHistory", "cloudClipboard", "drift:clipboardHistory", "drift:cloudClipboard"]);
+    expect(policyExcludedFindingIds(policy({ FixAllExcludeServiceProfile: [false, "group"] }))).toEqual([]);
   });
 });

@@ -11,6 +11,10 @@ const ADMX: &str = include_str!("../../../../resources/gpo/commander.admx");
 const ADML: &str = include_str!("../../../../resources/gpo/en-US/commander.adml");
 const NS: &str = "http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions";
 const LIST_POLICY: &str = "LockedSettings";
+/// Read by Pro's scanner setup straight from the registry (`scanner_setup/provider_pin.rs`), outside
+/// the catalogue: its values are multi-string, which the policy engine does not read.
+const EXTERNAL_POLICY: &str = "ManagedScannerPin";
+const EXTERNAL_KEY: &str = r"SOFTWARE\Policies\ServaLabs\WinCommander\ManagedScanner";
 
 fn strip_comments(xml: &str) -> String {
     Regex::new(r"(?s)<!--.*?-->").unwrap().replace_all(xml, "").into_owned()
@@ -64,6 +68,7 @@ fn admx_policies_match_the_rust_catalogue() {
     let in_admx: BTreeSet<String> = policy_blocks(&strip_comments(ADMX)).into_iter().map(|(n, _)| n).collect();
     let mut expected: BTreeSet<String> = POLICIES.iter().map(|p| p.name.to_string()).collect();
     expected.insert(LIST_POLICY.to_string());
+    expected.insert(EXTERNAL_POLICY.to_string());
     assert_eq!(in_admx, expected);
 }
 
@@ -72,7 +77,8 @@ fn every_policy_has_the_right_shape_for_its_kind() {
     let admx = strip_comments(ADMX);
     for (name, block) in policy_blocks(&admx) {
         assert_eq!(attr(&block, "class").as_deref(), Some("Machine"), "{name}");
-        assert_eq!(attr(&block, "key").as_deref(), Some(GP_KEY), "{name}: key");
+        let want_key = if name == EXTERNAL_POLICY { EXTERNAL_KEY } else { GP_KEY };
+        assert_eq!(attr(&block, "key").as_deref(), Some(want_key), "{name}: key");
         let kind = POLICIES.iter().find(|p| p.name == name).map(|p| p.kind);
         match kind {
             Some(Kind::Flag) => {
@@ -89,6 +95,10 @@ fn every_policy_has_the_right_shape_for_its_kind() {
             Some(Kind::Count { min, max }) => {
                 assert!(block.contains(&format!("<decimal id=\"{name}_Value\" valueName=\"{name}\"")), "{name}");
                 assert!(block.contains(&format!("minValue=\"{min}\" maxValue=\"{max}\"")), "{name}: range");
+            }
+            None if name == EXTERNAL_POLICY => {
+                assert!(block.contains("<multiText id=\"ManagedScanner_ServerUrls\" valueName=\"ServerUrls\""), "{name}");
+                assert!(block.contains("<text id=\"ManagedScanner_CaSha256\" valueName=\"CaSha256\""), "{name}");
             }
             None => {
                 assert_eq!(name, LIST_POLICY);
@@ -194,12 +204,12 @@ fn presentations_reference_real_elements() {
     let admx = strip_comments(ADMX);
     let adml = strip_comments(ADML);
 
-    let element_ids: BTreeSet<String> = Regex::new(r#"<(?:text|list|enum|decimal|boolean)\s+id="([^"]+)""#)
+    let element_ids: BTreeSet<String> = Regex::new(r#"<(?:text|multiText|list|enum|decimal|boolean)\s+id="([^"]+)""#)
         .unwrap()
         .captures_iter(&admx)
         .map(|c| c[1].to_string())
         .collect();
-    let refs = Regex::new(r#"<(?:textBox|listBox|checkBox|dropdownList|decimalTextBox)\s+refId="([^"]+)""#).unwrap();
+    let refs = Regex::new(r#"<(?:textBox|multiTextBox|listBox|checkBox|dropdownList|decimalTextBox)\s+refId="([^"]+)""#).unwrap();
     let ref_ids: BTreeSet<String> = refs.captures_iter(&adml).map(|c| c[1].to_string()).collect();
     assert_eq!(element_ids, ref_ids, "every element needs a presentation control and vice versa");
 

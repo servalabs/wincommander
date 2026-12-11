@@ -43,6 +43,8 @@
 #[allow(dead_code)]
 mod engine;
 mod model;
+pub(crate) mod pages;
+pub(crate) mod report;
 #[allow(dead_code)]
 mod reader;
 #[allow(dead_code)]
@@ -113,6 +115,22 @@ pub(crate) mod test_support {
         engine().invalidate();
     }
 
+    /// REG_SZ values of the Group Policy key (replaces the previous ones, DWORDs included).
+    pub(crate) fn set_group_policy_text(values: &[(&str, &str)]) {
+        TEST_GROUP_POLICY.with(|v| {
+            *v.borrow_mut() = values.iter().map(|(n, t)| ((*n).to_string(), RawValue::Str((*t).to_string()))).collect();
+        });
+        engine().invalidate();
+    }
+
+    /// REG_SZ values of the Fleet key (replaces the previous ones, DWORDs included).
+    pub(crate) fn set_fleet_policy_text(values: &[(&str, &str)]) {
+        TEST_FLEET_POLICY.with(|v| {
+            *v.borrow_mut() = values.iter().map(|(n, t)| ((*n).to_string(), RawValue::Str((*t).to_string()))).collect();
+        });
+        engine().invalidate();
+    }
+
     pub(crate) fn clear() {
         set_group_policy(&[]);
         set_fleet_policy(&[]);
@@ -164,6 +182,27 @@ pub fn refuse_if_locked(path: &str) -> Result<(), String> {
         Some(msg) => Err(msg),
         None => Ok(()),
     }
+}
+
+/// Refusal text for a command that changes Windows DNS (Set/Clear-SecureDNS, DNS censorship
+/// protection) while `ForceSecureDNS` owns the DNS settings, or while that cannot be confirmed.
+/// Re-reads policy first. The settings lock alone is not enough: the DNS panel applies the change to
+/// Windows before it records it, so the command itself is refused.
+pub fn dns_change_refusal() -> Option<String> {
+    let engine = engine();
+    engine.invalidate();
+    let state = engine.lock_state(model::DNS_SETTINGS_PATH);
+    if !state.confirmed {
+        return Some("Can't confirm whether DNS settings are controlled by your organisation's policy right now, so nothing was changed. Try again in a moment.".to_string());
+    }
+    if !state.locked {
+        return None;
+    }
+    let by = match state.source {
+        resolve::LockSource::Fleet => "your Fleet administrator",
+        _ => "Group Policy",
+    };
+    Some(format!("DNS settings are managed by {by} (ForceSecureDNS) and can't be changed here. Ask your IT administrator."))
 }
 
 /// The settings write path: refuse a change that touches any policy-locked
@@ -378,6 +417,26 @@ mod tests {
 
     fn kv(name: &str, v: serde_json::Value) -> (String, serde_json::Value) {
         (name.to_string(), v)
+    }
+
+    #[test]
+    fn dns_commands_are_refused_while_force_secure_dns_is_set_and_only_then() {
+        test_support::clear();
+        assert!(dns_change_refusal().is_none(), "no policy, no refusal");
+
+        test_support::set_group_policy_text(&[("ForceSecureDNS", "https://1.1.1.1/dns-query")]);
+        let message = dns_change_refusal().expect("refused under Group Policy");
+        assert!(message.contains("Group Policy") && message.contains("ForceSecureDNS"), "{message}");
+
+        test_support::clear();
+        test_support::set_fleet_policy_text(&[("ForceSecureDNS", "https://1.1.1.1/dns-query")]);
+        assert!(dns_change_refusal().expect("refused under Fleet").contains("Fleet"));
+
+        // A value Group Policy set but the engine cannot use (a DWORD for a text policy) locks nothing.
+        test_support::clear();
+        test_support::set_group_policy(&[("ForceSecureDNS", 1)]);
+        assert!(dns_change_refusal().is_none());
+        test_support::clear();
     }
 
     #[test]

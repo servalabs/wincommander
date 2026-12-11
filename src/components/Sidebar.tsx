@@ -104,9 +104,10 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
     appSettings?.app?.hideLicensePanel === true ||
     (borrowedActive && (appSettings?.app?.borrowedHidden ?? DEFAULT_BORROWED_EXTRAS).includes("license-panel"));
   const rollout = useRolloutAccess();
-  // Staff on a managed PC always see Casual and Guided; the switches are not offered.
+  // Where policy forces Casual or Guided (the staff profile, or ForceCasualPersona /
+  // ForceGuidedInterface alone) the matching switch is not offered: it could only fail to save.
   const preferencesHidden =
-    rollout.staffRestricted ||
+    (rollout.forcesCasual && rollout.forcesGuided) ||
     appSettings?.app?.hideSidebarPreferences === true ||
     (borrowedActive && (appSettings?.app?.borrowedHidden ?? DEFAULT_BORROWED_EXTRAS).includes("sidebar-preferences"));
   useEffect(() => {
@@ -377,8 +378,8 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
         {!preferencesHidden && (
           <>
             <div className="preferences-row" data-tour="persona-density-switches">
-              <ExperienceLevelSwitch compact />
-              <PersonaSwitch compact />
+              {!rollout.forcesGuided && <ExperienceLevelSwitch compact />}
+              {!rollout.forcesCasual && <PersonaSwitch compact />}
             </div>
           </>
         )}

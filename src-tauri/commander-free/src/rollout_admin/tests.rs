@@ -193,3 +193,45 @@ fn the_hide_names_match_the_contract() {
     let names: Vec<_> = HiddenFeature::ALL.iter().map(|f| f.policy_name()).collect();
     assert_eq!(names, ["HideLockdown", "HideShred", "HideTraceWipes"]);
 }
+
+#[test]
+fn a_narrow_panel_flag_alone_gives_administrator_mode_but_not_the_staff_profile() {
+    for name in ["HideSavedSitesPanel", "HideFlowsPanel", "HideProductivityPanel"] {
+        let p = policy(&[(name, json!(1))], &[]);
+        assert!(!is_managed_profile(&p), "{name} must not switch on the staff profile");
+        assert!(session::hides_content(&p), "{name}");
+        assert!(admin_mode_applies(&p), "{name}");
+        // Fleet may set it too.
+        assert!(admin_mode_applies(&policy(&[], &[(name, json!(1))])), "{name} via Fleet");
+    }
+}
+
+#[test]
+fn administrator_mode_does_not_apply_to_an_unmanaged_pc_or_to_flags_set_to_zero() {
+    assert!(!admin_mode_applies(&policy(&[], &[])));
+    assert!(!admin_mode_applies(&policy(&[("LockTelemetryOff", json!(1)), ("ForceCasualPersona", json!(1))], &[])));
+    assert!(!admin_mode_applies(&policy(&[("HideFlowsPanel", json!(0))], &[("HideFlowsPanel", json!(1))])));
+    assert!(admin_mode_applies(&policy(&[("HideShred", json!(1))], &[])), "a managed PC keeps administrator mode");
+}
+
+#[test]
+fn only_commands_that_change_windows_dns_are_policy_guarded() {
+    for command in ["Set-SecureDNS", "Clear-SecureDNS", "Enable-DNSCensorshipProtection", "disable-dnscensorshipprotection"] {
+        assert!(is_dns_change_call(command), "{command}");
+    }
+    for command in ["Get-DNSStatus", "Add-BlocklistToHosts", "Clear-ShellBags", "Set-SecureDNSX"] {
+        assert!(!is_dns_change_call(command), "{command}");
+    }
+}
+
+#[test]
+fn the_backend_refuses_dns_commands_only_while_secure_dns_policy_is_set() {
+    let none = std::collections::HashMap::new();
+    crate::gpo_policy::test_support::clear();
+    assert_eq!(require_backend_call_allowed("Set-SecureDNS", &none), Ok(()));
+    crate::gpo_policy::test_support::set_group_policy_text(&[("ForceSecureDNS", "https://1.1.1.1/dns-query")]);
+    assert!(require_backend_call_allowed("Set-SecureDNS", &none).is_err());
+    assert!(require_backend_call_allowed("Clear-SecureDNS", &none).is_err());
+    assert_eq!(require_backend_call_allowed("Get-DNSStatus", &none), Ok(()));
+    crate::gpo_policy::test_support::clear();
+}

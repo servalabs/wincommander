@@ -3,12 +3,14 @@
 import type { PanelId } from "../types/panels";
 import type { AppSettings } from "../types/settings";
 import type { AdminModeStatus, EffectivePolicy, PolicySource } from "../types/rollout";
+import pagePolicy from "./policyPages.json";
 
 export const MANAGED_BY_ORG_LABEL = "Managed by your organisation";
 export const HIDDEN_BY_POLICY_MESSAGE = "This feature is turned off by your organisation. Ask your administrator.";
 export const UPDATES_MANAGED_LABEL = "Updates: managed by IT";
 export const UPDATES_MANAGED_DETAIL = "Your IT team installs WinCommander updates. Nothing to do here.";
 export const LOCKED_WRITE_MESSAGE = "This setting is managed by your organisation and cannot be changed here.";
+export const DNS_LOCKED_BY_POLICY_MESSAGE = "DNS settings are managed by your organisation (secure DNS policy) and cannot be changed here.";
 
 export const NO_POLICY: EffectivePolicy = { values: {}, lockedByGroup: [], lockedByFleet: [] };
 export const NO_ADMIN: AdminModeStatus = { active: false, available: false };
@@ -25,7 +27,17 @@ export type HiddenFeature = keyof typeof HIDE_POLICY;
  * Panels a managed PC hides from staff regardless of the person's own visibility choices:
  * Saved Sites, Flows, Productivity and the Secret Settings panel that could reveal them.
  */
-export const STAFF_HIDDEN_PANELS: readonly PanelId[] = ["server-apps", "flows", "productivity", "secret"];
+export const STAFF_HIDDEN_PANELS = pagePolicy.staffHidden as readonly PanelId[];
+
+/** Narrow flags that each hide one panel, with or without the staff profile (see policyPages.json). */
+export const NARROW_PANEL_FLAGS = pagePolicy.narrowFlags as Readonly<Record<string, PanelId>>;
+
+const FIX_ALL_EXCLUSIONS = pagePolicy.fixAllExclusions as Readonly<Record<string, readonly string[]>>;
+
+/** Finding ids policy keeps out of the dashboard list and out of Fix All (FixAllExclude* flags that are on). */
+export function policyExcludedFindingIds(policy: EffectivePolicy): string[] {
+  return Object.entries(FIX_ALL_EXCLUSIONS).flatMap(([name, ids]) => (flagValue(policy, name) === true ? [...ids] : []));
+}
 
 /** Registry toggles a policy name locks. A name appears here only when the toggle exists. */
 export const POLICY_LOCKED_TOGGLES: Readonly<Record<string, string>> = {
@@ -94,18 +106,51 @@ export interface RolloutAccess {
   /** Managed PC, no administrator session: the restricted profile staff see. */
   staffRestricted: boolean;
   adminAvailable: boolean;
+  /** Panels hidden from this person right now: the staff profile's four plus the narrow panel flags. */
+  hiddenPanels: readonly PanelId[];
+  /** Persona / interface are forced by policy (the staff profile, or the narrow flag alone). */
+  forcesCasual: boolean;
+  forcesGuided: boolean;
+  tourSkipped: boolean;
+  updatesManaged: boolean;
   policy: EffectivePolicy;
   admin: AdminModeStatus;
 }
 
+/** Any narrow panel flag is on. Such a PC is not "managed", but an administrator session still reveals the panels. */
+function hasNarrowPanelFlags(policy: EffectivePolicy): boolean {
+  return Object.keys(NARROW_PANEL_FLAGS).some((name) => flagValue(policy, name) === true);
+}
+
+function policyHiddenPanels(policy: EffectivePolicy, staffRestricted: boolean, adminActive: boolean): PanelId[] {
+  const hidden = new Set<PanelId>(staffRestricted ? STAFF_HIDDEN_PANELS : []);
+  // Hiding a panel only changes what is shown (the lock never refused a user's edit), so an
+  // administrator session lifts it, exactly as it lifts the staff profile.
+  if (!adminActive) {
+    for (const [name, panel] of Object.entries(NARROW_PANEL_FLAGS)) {
+      if (flagValue(policy, name) === true) hidden.add(panel);
+    }
+  }
+  return [...hidden];
+}
+
 export function deriveAccess(policy: EffectivePolicy, admin: AdminModeStatus): RolloutAccess {
   const managed = isManagedProfile(policy);
-  const adminActive = admin.active && isAdminModeAllowed(policy);
+  const allowed = isAdminModeAllowed(policy);
+  const adminActive = admin.active && allowed;
+  const staffRestricted = managed && !adminActive;
   return {
     managed,
     adminActive,
-    staffRestricted: managed && !adminActive,
-    adminAvailable: managed && !adminActive && admin.available && isAdminModeAllowed(policy),
+    staffRestricted,
+    adminAvailable: (managed || hasNarrowPanelFlags(policy)) && !adminActive && admin.available && allowed,
+    hiddenPanels: policyHiddenPanels(policy, staffRestricted, adminActive),
+    // Persona, interface, tour and update flags are write-locks the backend enforces on administrators
+    // too, so an administrator session does not lift them; only the staff profile does.
+    forcesCasual: staffRestricted || flagValue(policy, "ForceCasualPersona") === true,
+    forcesGuided: staffRestricted || flagValue(policy, "ForceGuidedInterface") === true,
+    tourSkipped: staffRestricted || flagValue(policy, "SkipFirstRunTour") === true,
+    updatesManaged: staffRestricted || flagValue(policy, "UpdatesManagedByIT") === true,
     policy,
     admin,
   };
@@ -119,24 +164,26 @@ export function isFeatureShown(access: RolloutAccess, feature: HiddenFeature): b
 }
 
 export function isPanelHiddenByPolicy(id: PanelId, access: RolloutAccess): boolean {
-  return access.staffRestricted && STAFF_HIDDEN_PANELS.includes(id);
+  return access.hiddenPanels.includes(id);
 }
 
-/** Updates come from IT on a managed PC: no prompts, banners or buttons for staff. */
+/** Updates come from IT: no prompts, banners or buttons (staff profile, or UpdatesManagedByIT alone). */
 export function areUpdatesManagedByIt(access: RolloutAccess): boolean {
-  return access.staffRestricted;
+  return access.updatesManaged;
 }
 
-/** The first-run tour and replays are skipped for staff. */
+/** The first-run tour and replays are skipped (staff profile, or SkipFirstRunTour alone). */
 export function isTourSkippedByPolicy(access: RolloutAccess): boolean {
-  return access.staffRestricted;
+  return access.tourSkipped;
 }
 
-/** Staff are always shown the Casual persona and the Guided interface; the person's saved choice is untouched. */
+/** Casual persona and Guided interface are shown where policy forces them; the person's saved choice is untouched. */
 export function applyStaffProfile(settings: AppSettings | null, access: RolloutAccess): AppSettings | null {
-  if (!settings || !access.staffRestricted) return settings;
-  if (settings.app.persona === "casual" && settings.app.density === "guided") return settings;
-  return { ...settings, app: { ...settings.app, persona: "casual", density: "guided" } };
+  if (!settings) return settings;
+  const persona = access.forcesCasual ? "casual" : settings.app.persona;
+  const density = access.forcesGuided ? "guided" : settings.app.density;
+  if (persona === settings.app.persona && density === settings.app.density) return settings;
+  return { ...settings, app: { ...settings.app, persona, density } };
 }
 
 /** Trace-wipe categories hidden for staff when `HideTraceWipes` is on (the reviewed forensic set). */
