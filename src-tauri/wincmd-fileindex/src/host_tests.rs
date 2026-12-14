@@ -268,5 +268,8 @@ fn a_slow_refresh_delays_a_search_by_at_most_the_wait_cap() {
 #[path = "host_query_tests.rs"]
 mod query_tests;
 
+#[path = "host_gate_counting.rs"]
+mod gate_counting;
+
 #[path = "host_gate_tests.rs"]
 mod gate_tests;

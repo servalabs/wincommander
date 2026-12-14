@@ -3,66 +3,9 @@
 //! the page, not the number of matches.
 use std::collections::HashSet;
 
+use super::gate_counting::Counting;
 use super::*;
-use crate::gate::{FolderGate, Verdict};
-
-/// Answers from a deny list and records every folder it was asked about.
-struct Counting<'a> {
-    denied: Vec<String>,
-    asked: Vec<String>,
-    stop_after: Option<usize>,
-    /// When set, only this folder is allowed (whatever `denied` says).
-    only_allowed: Option<String>,
-    /// For each check: were the tables free for a writer while the gate ran?
-    tables_free: Option<&'a FileIndexHost>,
-    free_during: Vec<bool>,
-    /// What `has_budget` answers.
-    budget_left: bool,
-}
-
-impl Counting<'_> {
-    fn denying(denied: &[&str]) -> Self {
-        Self {
-            denied: denied.iter().map(|d| (*d).to_owned()).collect(),
-            asked: Vec::new(),
-            stop_after: None,
-            only_allowed: None,
-            tables_free: None,
-            free_during: Vec::new(),
-            budget_left: true,
-        }
-    }
-
-    fn allowing_only(folder: &str) -> Self {
-        let mut gate = Self::denying(&[]);
-        gate.only_allowed = Some(folder.to_owned());
-        gate
-    }
-}
-
-impl FolderGate for Counting<'_> {
-    fn check(&mut self, folder: &str) -> Verdict {
-        if self.stop_after.is_some_and(|n| self.asked.len() >= n) {
-            return Verdict::Stop;
-        }
-        self.asked.push(folder.to_owned());
-        if let Some(host) = self.tables_free {
-            self.free_during.push(host.tables_are_free());
-        }
-        if let Some(only) = &self.only_allowed {
-            return if only.eq_ignore_ascii_case(folder) { Verdict::Allow } else { Verdict::Deny };
-        }
-        if self.denied.iter().any(|d| d.eq_ignore_ascii_case(folder)) {
-            Verdict::Deny
-        } else {
-            Verdict::Allow
-        }
-    }
-
-    fn has_budget(&mut self) -> bool {
-        self.budget_left
-    }
-}
+use crate::gate::FolderGate;
 
 fn leak(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
@@ -73,7 +16,15 @@ fn broad_rows(files: u64, folders: u64) -> Vec<Row> {
     let mut rows: Vec<Row> = (0..folders)
         .map(|i| (1_000 + i, 5, leak(format!("dir{i}")), true, 0))
         .collect();
-    rows.extend((0..files).map(|j| (1_000 + folders + j, 1_000 + j % folders, "report q.txt", false, 7)));
+    rows.extend((0..files).map(|j| {
+        (
+            1_000 + folders + j,
+            1_000 + j % folders,
+            "report q.txt",
+            false,
+            7,
+        )
+    }));
     rows
 }
 
@@ -140,7 +91,11 @@ fn a_few_folders_holding_many_matches_cost_a_few_checks() {
     assert_eq!(paths.len(), 5);
     assert!(gate.asked.len() <= 3);
     let distinct: HashSet<_> = gate.asked.iter().collect();
-    assert_eq!(distinct.len(), gate.asked.len(), "a folder was checked twice");
+    assert_eq!(
+        distinct.len(),
+        gate.asked.len(),
+        "a folder was checked twice"
+    );
 }
 
 #[test]
@@ -266,7 +221,10 @@ fn no_table_lock_is_held_while_the_gate_runs() {
     let (paths, _) = ask_gated(&rig, &request, &mut gate);
     assert!(!paths.is_empty());
     assert!(!gate.free_during.is_empty());
-    assert!(gate.free_during.iter().all(|free| *free), "a table was locked during a gate call");
+    assert!(
+        gate.free_during.iter().all(|free| *free),
+        "a table was locked during a gate call"
+    );
 }
 
 #[test]
@@ -316,6 +274,10 @@ fn a_spent_budget_forbids_the_deeper_scan() {
     let mut request = query("report");
     request.limit = 5;
     let (paths, has_more) = ask_gated(&rig, &request, &mut gate);
-    assert_eq!(gate.asked.len(), 6, "only the first round's candidates were checked");
+    assert_eq!(
+        gate.asked.len(),
+        6,
+        "only the first round's candidates were checked"
+    );
     assert!(paths.is_empty() && !has_more);
 }
