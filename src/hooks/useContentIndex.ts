@@ -10,7 +10,7 @@ import { open as openFolderPicker } from "@tauri-apps/plugin-dialog";
 import { useAppState } from "../context/AppContext";
 import { buildContentQueryArgs, chunksToText, contentHitToDisplayRow, indexStatusErrorMessage } from "@/lib/contentSearch";
 import { mergeIndexedRoots, removeIndexedRoot } from "@/lib/searchFilesPanel";
-import { effectiveIndexBudget, effectiveIndexCeiling } from "@/lib/indexBudget";
+import { effectiveIndexBudget } from "@/lib/indexBudget";
 import type { ContentDisplayRow } from "@/lib/contentSearch";
 import type { Chunk, ContentHit, IndexStatus } from "@/types/wincmd-search";
 import type { FileSearchSettings, SettingsPatch } from "@/types/settings";
@@ -41,7 +41,6 @@ export interface ContentIndexState {
   rescan: () => Promise<void>;
   maxIndexBytes: number;
   setMaxIndexBytes: (bytes: number) => Promise<void>;
-  indexCeilingBytes: number | undefined;
   keepIndexLimit: () => Promise<void>;
   raiseIndexLimit: (bytes: number) => Promise<void>;
   expandedDocId: string | null;
@@ -204,28 +203,25 @@ export function useContentIndex(query: string, filterTokens: string): ContentInd
     }
   }, [patchAppSettings, rescan]);
 
-  const indexCeilingBytes = appSettings?.app?.fileSearch?.indexCeilingBytes;
-  const maxIndexBytes = effectiveIndexBudget(appSettings?.app?.fileSearch?.maxIndexBytes, indexCeilingBytes);
+  const maxIndexBytes = effectiveIndexBudget(appSettings?.app?.fileSearch?.maxIndexBytes);
 
+  // A custom or preset size: growing rescans so left-out files are picked up; a new size is a new
+  // decision point, so the earlier "keep" no longer applies.
   const setMaxIndexBytes = useCallback(
-    (bytes: number) => saveIndexLimits({ maxIndexBytes: effectiveIndexBudget(bytes, indexCeilingBytes) }, bytes > maxIndexBytes),
-    [saveIndexLimits, indexCeilingBytes, maxIndexBytes],
+    (bytes: number) => saveIndexLimits({ maxIndexBytes: effectiveIndexBudget(bytes), indexCapAckBytes: 0 }, bytes > maxIndexBytes),
+    [saveIndexLimits, maxIndexBytes],
   );
 
-  // "Keep": remember the limit the user saw, so the prompt stays quiet until the index fills again.
+  // "Keep": remember the limit the user saw, so the prompt stays quiet until the next cap hit.
   const keepIndexLimit = useCallback(
     () => saveIndexLimits({ indexCapAckBytes: indexStatus?.max_index_bytes ?? maxIndexBytes }, false),
     [saveIndexLimits, indexStatus?.max_index_bytes, maxIndexBytes],
   );
 
-  // "Raise": the click is the approval that lifts the 3 GB ceiling to the chosen step.
+  // "Raise by 3 GB": the click approves exactly this step; hitting the new cap asks again.
   const raiseIndexLimit = useCallback(
-    (bytes: number) => saveIndexLimits({
-      maxIndexBytes: bytes,
-      indexCeilingBytes: Math.max(effectiveIndexCeiling(indexCeilingBytes), bytes),
-      indexCapAckBytes: 0,
-    }, true),
-    [saveIndexLimits, indexCeilingBytes],
+    (bytes: number) => saveIndexLimits({ maxIndexBytes: effectiveIndexBudget(bytes), indexCapAckBytes: 0 }, true),
+    [saveIndexLimits],
   );
 
   // Toggle expand/collapse of full extracted text for a content hit.
@@ -416,7 +412,6 @@ export function useContentIndex(query: string, filterTokens: string): ContentInd
     reindex,
     rescan,
     maxIndexBytes,
-    indexCeilingBytes,
     keepIndexLimit,
     raiseIndexLimit,
     setMaxIndexBytes,

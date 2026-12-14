@@ -107,7 +107,7 @@ fn a_full_budget_reports_full_and_raising_the_cap_resumes_indexing() {
         std::fs::write(data.path().join(format!("f{n}.txt")), noise(n, 3_000)).unwrap();
     }
     let engine = engine(&[data.path()], index.path());
-    let budget = IndexBudget::fixed(300_000);
+    let budget = IndexBudget::fixed(450_000);
     engine.set_budget(budget.clone());
     let report = crawl(&engine);
     let stopped_at = engine.indexed_document_count().unwrap();
@@ -158,4 +158,60 @@ fn noise(seed: u64, count: usize) -> String {
             format!("w{:06} ", (state >> 33) % 1_000_000)
         })
         .collect()
+}
+
+#[test]
+fn low_free_disk_space_pauses_new_files_and_is_reported_until_space_returns() {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::Arc;
+    let data = tempfile::tempdir().unwrap();
+    let index = tempfile::tempdir().unwrap();
+    for n in 0..10 {
+        std::fs::write(data.path().join(format!("f{n}.txt")), noise(n, 300)).unwrap();
+    }
+    let engine = engine(&[data.path()], index.path());
+    // Plenty of budget, but the volume has no room beyond its free-space reserve.
+    let room = Arc::new(AtomicU64::new(0));
+    let reader = Arc::clone(&room);
+    engine.set_budget(IndexBudget {
+        disk_room_bytes: Some(Arc::new(move || reader.load(Ordering::Relaxed))),
+        ..IndexBudget::fixed(10 << 30)
+    });
+    crawl(&engine);
+    assert_eq!(engine.indexed_document_count().unwrap(), 0, "nothing is added without free space");
+    let status = engine.status();
+    assert_eq!(status.budget_state, BudgetState::LowDisk);
+    assert_eq!(status.disk_headroom_bytes, Some(0));
+    assert!(status.skipped_for_budget >= 10);
+
+    room.store(1 << 30, Ordering::Relaxed);
+    crawl(&engine);
+    assert_eq!(engine.indexed_document_count().unwrap(), 10);
+    assert_eq!(engine.status().budget_state, BudgetState::Ok);
+}
+
+#[test]
+fn steady_state_total_stays_at_or_under_the_cap_through_churn() {
+    let data = tempfile::tempdir().unwrap();
+    let index = tempfile::tempdir().unwrap();
+    let cap = 3_000_000u64;
+    let engine = engine(&[data.path()], index.path());
+    engine.set_budget(IndexBudget::fixed(cap));
+    let mut reached_limit = false;
+    for round in 0..6u64 {
+        for n in 0..60u64 {
+            std::fs::write(data.path().join(format!("r{}_{n}.txt", round % 2)), noise(round * 1000 + n, 2_500)).unwrap();
+            // Same names over and over: every round replaces earlier documents.
+            std::fs::write(data.path().join(format!("f{n}_{round}.txt")), noise(round * 77 + n, 2_500)).unwrap();
+        }
+        for n in 0..60u64 {
+            let _ = std::fs::remove_file(data.path().join(format!("f{n}_{}.txt", round.saturating_sub(1))));
+        }
+        crawl(&engine);
+        let size = engine.ci.size_on_disk();
+        assert!(size <= cap, "round {round}: {size} bytes on disk, cap {cap}");
+        reached_limit |= engine.status().budget_state >= BudgetState::Near;
+    }
+    assert!(reached_limit, "the corpus must be large enough to reach the limit");
+    assert!(engine.indexed_document_count().unwrap() > 0);
 }

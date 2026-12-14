@@ -19,7 +19,7 @@ pub(crate) fn index_file(
     if !policy(&meta.path) {
         return Ok(());
     }
-    if !index.admit(meta.doc_id) {
+    if !index.admit(meta.doc_id, 0) {
         return Ok(());
     }
     // Stamp before reading: a write during extraction then leaves the stored

@@ -5,7 +5,8 @@ import { IndexedFoldersManager, type IndexedFoldersProps } from "./IndexedFolder
 import type { IndexStatus } from "@/types/wincmd-search";
 import { useState } from "react";
 import IndexLimitPrompt from "./IndexLimitPrompt";
-import { indexBudgetLabel, indexBudgetNotice, indexBudgetOptions, indexCoverageSummary, indexUsageSummary } from "@/lib/indexBudget";
+import IndexLimitField from "./IndexLimitField";
+import { indexBudgetNotice, indexCoverageSummary, indexUsageSummary } from "@/lib/indexBudget";
 
 interface IndexControlsProps extends IndexedFoldersProps {
   expanded: boolean;
@@ -19,17 +20,16 @@ interface IndexControlsProps extends IndexedFoldersProps {
   foldersReindexing: boolean;
   managementError: string | null;
   maxIndexBytes?: number;
-  indexCeilingBytes?: number;
   onChangeMaxIndexBytes?: (bytes: number) => void;
   onKeepIndexLimit?: () => void;
   onRaiseIndexLimit?: (bytes: number) => void;
 }
 
-export default function IndexControls({ expanded, onToggle, indexStatus, indexDisplayError, interruptedSearchCandidate, recoveringIndex, recoveryNotice, onRecoverIndex, foldersReindexing, managementError, maxIndexBytes, indexCeilingBytes, onChangeMaxIndexBytes, onKeepIndexLimit, onRaiseIndexLimit, ...folders }: IndexControlsProps) {
+export default function IndexControls({ expanded, onToggle, indexStatus, indexDisplayError, interruptedSearchCandidate, recoveringIndex, recoveryNotice, onRecoverIndex, foldersReindexing, managementError, maxIndexBytes, onChangeMaxIndexBytes, onKeepIndexLimit, onRaiseIndexLimit, ...folders }: IndexControlsProps) {
   const showFolders = expanded || folders.roots.length === 0;
   const [foldersChosen, setFoldersChosen] = useState(false);
   const usage = [indexUsageSummary(indexStatus), indexCoverageSummary(indexStatus)].filter(Boolean).join(" · ");
-  const askAboutLimit = indexStatus?.budget_state === "paused" && !foldersChosen;
+  const askAboutLimit = (indexStatus?.budget_state === "paused" || indexStatus?.budget_state === "low_disk") && !foldersChosen;
   const budgetNotice = indexBudgetNotice(indexStatus, askAboutLimit && !!onKeepIndexLimit);
   return (
     <section className="sfp-index-controls" aria-label="Content search index">
@@ -79,19 +79,7 @@ export default function IndexControls({ expanded, onToggle, indexStatus, indexDi
         <div id="sfp-indexed-folders" className="sfp-index-folders">
           <IndexedFoldersManager {...folders} foldersReindexing={foldersReindexing} />
           {maxIndexBytes && onChangeMaxIndexBytes && (
-            <label className="sfp-folders-empty">
-              Index size limit{" "}
-              <select
-                value={maxIndexBytes}
-                aria-label="Index size limit"
-                title="Most disk space all content indexes may use. At about 80% no new files are added."
-                onChange={(event) => onChangeMaxIndexBytes(Number(event.target.value))}
-              >
-                {indexBudgetOptions(maxIndexBytes, indexCeilingBytes).map((bytes) => (
-                  <option key={bytes} value={bytes}>{indexBudgetLabel(bytes)}</option>
-                ))}
-              </select>
-            </label>
+            <IndexLimitField maxIndexBytes={maxIndexBytes} status={indexStatus} onChange={onChangeMaxIndexBytes} />
           )}
         </div>
       )}

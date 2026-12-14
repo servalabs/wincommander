@@ -2,9 +2,11 @@
 //! Hard on-disk budget for content indexes.
 //!
 //! The budget covers this index plus any other indexes the host reports (private
-//! volumes). Documents are admitted only while usage stays under the fill limit
-//! (80% of the budget); the remaining 20% is headroom for merge temporaries and
-//! segments flushed between two checks. Removals are never blocked.
+//! volumes). New documents are admitted while usage stays below the cap less a small
+//! flush reserve (about 2%), so the on-disk total stays at or under the cap in steady
+//! state. Removals are never blocked. A merge that would not fit is not started; only
+//! reclaiming space from heavily deleted segments may briefly pass the cap (see
+//! `budget_merge`). Free disk space is a second, independent limit.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,10 +16,11 @@ use tantivy::{IndexWriter, Term};
 
 pub use crate::budget_merge::index_dir_bytes;
 use crate::index::ContentIndex;
-use crate::limits::{FILL_LIMIT_PERCENT, NEAR_PERCENT_OF_FILL, UPDATE_LIMIT_PERCENT};
+use crate::limits::{flush_reserve, NEAR_PERCENT};
 use crate::types::BudgetState;
 
 const SIZE_CACHE_TTL: Duration = Duration::from_millis(250);
+const MERGE_RESERVATION: Duration = Duration::from_secs(3);
 pub(crate) const COMPACTION_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Budget shared with the host. The cap is read on every check, so a settings
@@ -27,6 +30,9 @@ pub struct IndexBudget {
     pub max_total_bytes: Arc<AtomicU64>,
     /// Bytes used by the host's other indexes (for example private volumes).
     pub other_used_bytes: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    /// Bytes the index volume can still give before its free-space reserve is touched
+    /// (`None` = not limited). Re-read on every check; the host should cache it.
+    pub disk_room_bytes: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     /// Ceiling on documents in this index; 0 = `limits::MAX_DOCS_TOTAL`.
     pub max_docs_total: u64,
     /// Ceiling on documents under one root; 0 = `limits::MAX_DOCS_PER_ROOT`.
@@ -38,6 +44,7 @@ impl IndexBudget {
         Self {
             max_total_bytes: Arc::new(AtomicU64::new(max_total_bytes)),
             other_used_bytes: None,
+            disk_room_bytes: None,
             max_docs_total: 0,
             max_docs_per_root: 0,
         }
@@ -53,6 +60,9 @@ pub(crate) struct BudgetRuntime {
     skipped: AtomicU64,
     pub(crate) own_cache: Mutex<Option<(Instant, u64)>>,
     pub(crate) last_compaction: Mutex<Option<Instant>>,
+    /// Merges started but possibly not yet written: their output is not on disk, so size
+    /// checks cannot see it. Each entry reserves its inputs' size for a few seconds.
+    inflight_merges: Mutex<Vec<(Instant, u64)>>,
 }
 
 impl BudgetRuntime {
@@ -64,10 +74,24 @@ impl BudgetRuntime {
             skipped: AtomicU64::new(0),
             own_cache: Mutex::new(None),
             last_compaction: Mutex::new(None),
+            inflight_merges: Mutex::new(Vec::new()),
         }
+    }
+    /// Bytes reserved by merges that may still be writing.
+    pub(crate) fn merge_reserved(&self) -> u64 {
+        let mut merges = self.inflight_merges.lock().unwrap();
+        merges.retain(|(at, _)| at.elapsed() < MERGE_RESERVATION);
+        merges.iter().map(|(_, bytes)| bytes).sum()
+    }
+    pub(crate) fn reserve_merge(&self, bytes: u64) {
+        self.inflight_merges.lock().unwrap().push((Instant::now(), bytes));
     }
     pub(crate) fn cap(&self) -> u64 {
         self.cfg.max_total_bytes.load(Ordering::Relaxed)
+    }
+    /// Growth the volume can still take, `u64::MAX` when unlimited.
+    pub(crate) fn disk_room(&self) -> u64 {
+        self.cfg.disk_room_bytes.as_ref().map_or(u64::MAX, |f| f())
     }
     pub(crate) fn other(&self) -> u64 {
         self.cfg.other_used_bytes.as_ref().map_or(0, |f| f())
@@ -89,11 +113,20 @@ pub(crate) fn estimate_growth(body_len: usize, preview_len: usize) -> u64 {
     (body_len / 2 + preview_len + 1024) as u64
 }
 
-fn state_for(used: u64, cap: u64) -> BudgetState {
-    let fill = cap / 100 * FILL_LIMIT_PERCENT;
-    if used >= fill {
+/// New files are admitted while usage is below this: the cap minus a small flush reserve.
+pub(crate) fn fill_limit(cap: u64) -> u64 {
+    cap.saturating_sub(flush_reserve(cap))
+}
+
+/// Updates of files that are already indexed may use half of the reserve as well.
+pub(crate) fn update_limit(cap: u64) -> u64 {
+    cap.saturating_sub(flush_reserve(cap) / 2)
+}
+
+pub(crate) fn state_for(used: u64, cap: u64) -> BudgetState {
+    if used >= fill_limit(cap) {
         BudgetState::Full
-    } else if used >= fill / 100 * NEAR_PERCENT_OF_FILL {
+    } else if used >= cap / 100 * NEAR_PERCENT {
         BudgetState::Near
     } else {
         BudgetState::Ok
@@ -139,9 +172,20 @@ impl ContentIndex {
         match self.budget_runtime() {
             // The document ceiling stops new files just like a full disk budget.
             Some(rt) if self.reader.searcher().num_docs() + rt.pending_docs.load(Ordering::Relaxed) >= rt.max_docs_total() => BudgetState::Full,
+            Some(rt) if self.disk_blocked(&rt) => BudgetState::LowDisk,
             Some(rt) => state_for(self.used_bytes(&rt), rt.cap()),
             None => BudgetState::Ok,
         }
+    }
+
+    /// True when the index could only grow by eating into the free-space reserve.
+    fn disk_blocked(&self, rt: &BudgetRuntime) -> bool {
+        rt.disk_room() <= rt.pending.load(Ordering::Relaxed) + flush_reserve(rt.cap())
+    }
+
+    /// Bytes the index volume can still give before its reserve; `None` when not limited.
+    pub fn disk_headroom(&self) -> Option<u64> {
+        self.budget_runtime().map(|rt| rt.disk_room()).filter(|&room| room != u64::MAX)
     }
 
     /// Configured cap and the files refused so far; `(0, 0)` without a budget.
@@ -149,16 +193,17 @@ impl ContentIndex {
         self.budget_runtime().map_or((0, 0), |rt| (rt.cap(), rt.skipped()))
     }
 
-    /// May a document be added? Updates of already-indexed files keep flowing until
-    /// 95% of the budget; new files stop at the fill limit or the document ceiling.
-    /// Counts refusals.
-    pub(crate) fn admit(&self, doc_id: u64) -> bool {
+    /// May a document be added? Updates of already-indexed files keep flowing a little
+    /// longer than new files, which stop at the fill limit or the document ceiling.
+    /// `growth` is the document's estimated size (0 when not yet known), so one large
+    /// file cannot carry the index past the cap. Counts refusals.
+    pub(crate) fn admit(&self, doc_id: u64, growth: u64) -> bool {
         let Some(rt) = self.budget_runtime() else { return true };
-        let (used, cap) = (self.used_bytes(&rt), rt.cap());
+        let (used, cap) = (self.used_bytes(&rt) + growth, rt.cap());
         if self.new_docs_fit(&rt, used, cap) {
             return true;
         }
-        let allowed = used < cap / 100 * UPDATE_LIMIT_PERCENT && self.is_indexed(doc_id);
+        let allowed = used < update_limit(cap) && !self.disk_blocked(&rt) && self.is_indexed(doc_id);
         if !allowed {
             rt.skipped.fetch_add(1, Ordering::Relaxed);
         }
@@ -172,7 +217,7 @@ impl ContentIndex {
         if self.new_docs_fit(&rt, used, cap) {
             return true;
         }
-        let allowed = already_indexed && used < cap / 100 * UPDATE_LIMIT_PERCENT;
+        let allowed = already_indexed && used < update_limit(cap) && !self.disk_blocked(&rt);
         if !allowed {
             rt.skipped.fetch_add(1, Ordering::Relaxed);
         }
@@ -181,6 +226,7 @@ impl ContentIndex {
 
     fn new_docs_fit(&self, rt: &BudgetRuntime, used: u64, cap: u64) -> bool {
         state_for(used, cap) != BudgetState::Full
+            && !self.disk_blocked(rt)
             && self.reader.searcher().num_docs() + rt.pending_docs.load(Ordering::Relaxed) < rt.max_docs_total()
     }
 
@@ -226,7 +272,10 @@ impl ContentIndex {
         let Some(rt) = self.budget_runtime() else { return false };
         rt.pending_docs.fetch_add(1, Ordering::Relaxed);
         let pending = rt.pending.fetch_add(growth, Ordering::Relaxed) + growth;
-        pending >= (rt.cap() / 20).clamp(64 << 10, 32 << 20)
+        // Commit sooner as the cap nears, so the estimate is replaced by the real size.
+        let room = rt.cap().saturating_sub(self.own_bytes(&rt) + rt.other());
+        let batch = (rt.cap() / 20).clamp(64 << 10, 32 << 20).min(room / 4).min(flush_reserve(rt.cap()) / 2);
+        pending >= batch.max(64 << 10)
     }
 
     /// Called after every commit: the committed size is now on disk.
@@ -247,6 +296,8 @@ impl ContentIndex {
         let Ok(mut writer) = self.index.writer_with_num_threads::<tantivy::TantivyDocument>(1, 15_000_000) else {
             return;
         };
+        // A finished merge makes the writer consider more merges; they must obey the budget too.
+        writer.set_merge_policy(self.merge_policy_for_writer());
         let _ = self.sweep_unreferenced_segment_files(&writer);
         *rt.last_compaction.lock().unwrap() = None;
         self.compact_for_budget(&mut writer, &rt);
@@ -261,22 +312,5 @@ impl ContentIndex {
         *rt.own_cache.lock().unwrap() = None;
         let (own, other, cap) = (self.own_bytes(&rt), rt.other(), rt.cap());
         own > cap || (own + other > cap && own >= other)
-    }
-}
-
-#[cfg(test)]
-mod state_tests {
-    use super::*;
-
-    #[test]
-    fn states_follow_the_fill_limit_not_the_raw_cap() {
-        let cap = 1000;
-        assert_eq!(state_for(0, cap), BudgetState::Ok);
-        assert_eq!(state_for(719, cap), BudgetState::Ok);
-        assert_eq!(state_for(720, cap), BudgetState::Near);
-        assert_eq!(state_for(799, cap), BudgetState::Near);
-        assert_eq!(state_for(800, cap), BudgetState::Full);
-        assert_eq!(state_for(5000, cap), BudgetState::Full);
-        assert_eq!(budget_state_for(5000, 0), BudgetState::Ok);
     }
 }

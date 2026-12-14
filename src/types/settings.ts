@@ -455,10 +455,8 @@ export interface FileSearchSettings {
   /** Maximum filename rows returned per search (50–2,000). Text matches use
    * their independent bounded window so filename volume never hides them. */
   resultLimit?: number;
-  /** Hard on-disk budget for all content indexes in bytes (512 MiB up to the approved ceiling; 0/absent = 2 GiB). */
+  /** Hard on-disk budget for all content indexes in bytes (at least 512 MiB, no maximum; 0/absent = 2 GiB). */
   maxIndexBytes?: number;
-  /** Highest budget approved in the "index is full" prompt (0/absent = the 3 GiB default ceiling). */
-  indexCeilingBytes?: number;
   /** Budget the user chose to keep; silences the full-index prompt until the index fills again. */
   indexCapAckBytes?: number;
   /** Built-in exclusion set already merged into `exclusions` (backend-managed). */

@@ -53,9 +53,11 @@ export interface IndexStatus {
   skipped_for_budget: number;
   /** Files the last crawl found that content indexing could take (indexed plus waiting). */
   eligible_files: number;
+  /** Bytes the index volume can still give before its free-space reserve; null/absent = not limited or unknown. */
+  disk_headroom_bytes?: number | null;
 }
 
-export type BudgetState = "ok" | "near" | "full" | "paused";
+export type BudgetState = "ok" | "near" | "full" | "paused" | "low_disk";
 
 /** Arguments passed to the search_content Tauri command. */
 export interface ContentQueryArgs {

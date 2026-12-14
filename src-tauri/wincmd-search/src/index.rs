@@ -308,11 +308,12 @@ impl ContentIndex {
         revision_ns: u64,
     ) -> Result<()> {
         // A full budget refuses new files before anything is deleted or added.
-        if !self.admit(meta.doc_id) {
-            return Ok(());
-        }
         let body = crate::limits::char_prefix(body, crate::limits::body_cap(&meta.ext));
         let preview = crate::limits::char_prefix(body, crate::limits::PREVIEW_MAX_BYTES);
+        let growth = crate::budget::estimate_growth(body.len(), preview.len());
+        if !self.admit(meta.doc_id, growth) {
+            return Ok(());
+        }
         // Persist the extraction's observed stamp, never a newer unextracted revision.
         let term = tantivy::Term::from_field_u64(self.f_doc_id, meta.doc_id);
         writer.delete_term(term);

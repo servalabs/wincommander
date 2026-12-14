@@ -418,7 +418,6 @@ export default function SearchFilesPanel() {
         onReindex={content.reindex}
         onRescan={content.rescan}
         maxIndexBytes={content.maxIndexBytes}
-        indexCeilingBytes={content.indexCeilingBytes}
         onChangeMaxIndexBytes={(bytes) => void content.setMaxIndexBytes(bytes)}
         onKeepIndexLimit={() => void content.keepIndexLimit()}
         onRaiseIndexLimit={(bytes) => void content.raiseIndexLimit(bytes)}

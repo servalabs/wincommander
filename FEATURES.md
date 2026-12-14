@@ -239,13 +239,15 @@ the backend and private component before execution.
 - Local keyword search inside supported document and text formats. All words are
   required; any-word matching is used only when that finds nothing. At start only
   new or changed files are re-read, and documents for removed files are deleted.
-- The content index stays under a hard on-disk limit (2 GB by default, 512 MB to
-  3 GB in Search Files settings; a higher step is offered only in the prompt that
-  appears when the index fills). Only a short preview of each file is stored, large
+- The content index stays under a hard on-disk limit (2 GB by default; at least
+  512 MB and no maximum, set in Search Files settings as a preset or a custom size). Only a short preview of each file is stored, large
   logs, data dumps and unknown-type files are capped tighter than documents, and
   dependency and build folders are excluded by default. When the index fills
-  (new files stop at about 80 percent of the limit, leaving room for upkeep), the app
-  asks whether to keep the limit, raise it or choose folders; file-name search is not affected by the limit. With more files than fit,
+  (new files stop at the limit; a warning shows from 90 percent), the app
+  asks whether to keep the limit, raise it by 3 GB (13 to 16 GB, for example) or
+  choose folders, and asks again at every later limit. Indexing also pauses, with a
+  "not enough free disk space" message, when the disk would drop below 5 GB or 5
+  percent free (the larger); file-name search is not affected by the limit. With more files than fit,
   the personal folders come first, then recent, small documents before old, large
   ones. Searching inside files is then partial; the status shows the share indexed.
 - Selected VeraCrypt folders keep filename/content indexes inside their mounted
