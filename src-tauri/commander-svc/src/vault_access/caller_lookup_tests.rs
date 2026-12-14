@@ -152,6 +152,19 @@ impl Fixture {
         // The file grants its reader directly, like a WinCommander container ACL that names SYSTEM.
         icacls(&file, &["/inheritance:r", "/grant:r", &format!("{user}:F")]);
         icacls(&folder, &["/inheritance:r", "/grant:r", &format!("*{AUTHENTICATED_USERS}:(OI)(CI)F")]);
+        // On a CI runner `/inheritance:r` left SYSTEM, Administrators and the runner's own account on both entries
+        // as explicit ACEs, and the stand-in token still holds that account, so the folder never refused it.
+        // Strip them; the owner keeps WRITE_DAC and `Drop` grants the user back for cleanup.
+        let _ = std::process::Command::new("icacls")
+            .arg(&folder)
+            .args(["/remove:g", "*S-1-5-18", "*S-1-5-32-544", &user])
+            .stdout(std::process::Stdio::null())
+            .status();
+        let _ = std::process::Command::new("icacls")
+            .arg(&file)
+            .args(["/remove:g", "*S-1-5-18", "*S-1-5-32-544"])
+            .stdout(std::process::Stdio::null())
+            .status();
         Self { root, folder, file, user }
     }
 
