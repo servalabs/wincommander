@@ -20,22 +20,15 @@ use std::path::Path;
 use crate::error::{Result, SearchError};
 use crate::types::{DocProps, ExtractedDoc, FileMeta};
 
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MB
-
-/// Dispatch to the correct extractor based on file extension.
+/// Dispatch to the correct extractor based on file extension. The text is capped per
+/// file kind (`limits::body_cap`) so logs, data dumps and sniffed files cannot bloat
+/// the index the way a document can.
 pub fn extract_text(meta: FileMeta) -> Result<ExtractedDoc> {
+    let cap = crate::limits::body_cap(&meta.ext);
     let (body, props) = match meta.ext.as_str() {
-        // Plain-text: markup / docs, config / data, source code, scripts.
         // Plain text carries no document-internal properties.
-        "txt" | "text" | "md" | "markdown" | "rst" | "adoc" | "asciidoc" | "org" | "tex"
-        | "html" | "htm" | "xhtml" | "log" | "csv" | "tsv" | "json" | "jsonl" | "ndjson"
-        | "xml" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "config" | "properties"
-        | "env" | "rs" | "py" | "pyw" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "css"
-        | "scss" | "less" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
-        | "cmd" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "java" | "kt" | "kts"
-        | "go" | "rb" | "php" | "swift" | "scala" | "sql" | "r" | "lua" | "pl" | "pm" | "dart"
-        | "vue" | "svelte" | "gradle" | "groovy" | "srt" | "vtt" => {
-            (extract_plain(&meta.path)?, DocProps::default())
+        ext if crate::limits::is_plain_text_ext(ext) => {
+            (plain::extract_plain_bounded(&meta.path, cap)?, DocProps::default())
         }
         "docx" | "pptx" => extract_office(&meta.path)?,
         "xlsx" => extract_xlsx(&meta.path)?,
@@ -52,19 +45,14 @@ pub fn extract_text(meta: FileMeta) -> Result<ExtractedDoc> {
         // Unknown / no extension: index it iff it sniffs as UTF-8 text. Covers
         // README, Dockerfile, .gitignore, novel config suffixes;
         // binaries (NUL in the header) are skipped as Unsupported.
-        other => match sniff_text(&meta.path)? {
+        other => match sniff_text(&meta.path, cap)? {
             Some(text) => (text, DocProps::default()),
             None => return Err(SearchError::Unsupported(other.to_string())),
         },
     };
 
-    let body = if body.len() > MAX_BODY_BYTES {
-        // Truncate at a UTF-8 char boundary.
-        let mut end = MAX_BODY_BYTES;
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        body[..end].to_owned()
+    let body = if body.len() > cap {
+        crate::limits::char_prefix(&body, cap).to_owned()
     } else {
         body
     };
@@ -85,9 +73,10 @@ pub fn extract_text(meta: FileMeta) -> Result<ExtractedDoc> {
 /// UTF-16 file has a NUL in every other byte by design, so both checks must
 /// run before the NUL-means-binary conclusion, or a BOM'd (or BOM-less)
 /// UTF-16 file with an unknown extension gets skipped as "binary". Otherwise
-/// returns the whole file decoded (UTF-8 lossily, or UTF-16 if detected) —
-/// real words survive and odd bytes become harmless replacement chars.
-fn sniff_text(path: &Path) -> Result<Option<String>> {
+/// returns the file decoded (UTF-8 lossily, or UTF-16 if detected; at most
+/// `2 * cap` bytes are read) — real words survive and odd bytes become
+/// harmless replacement chars.
+fn sniff_text(path: &Path, cap: usize) -> Result<Option<String>> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut head = [0u8; 8192];
@@ -98,11 +87,15 @@ fn sniff_text(path: &Path) -> Result<Option<String>> {
     if !has_utf16_bom && !looks_bomless_utf16 && head[..n].contains(&0) {
         return Ok(None);
     }
-    let mut rest = Vec::new();
-    file.read_to_end(&mut rest)?;
-    let mut all = Vec::with_capacity(n + rest.len());
+    // Twice the cap covers UTF-16 (2 bytes per character); a dump is never read whole.
+    let limit = (cap as u64).saturating_mul(2).saturating_sub(n as u64);
+    let mut all = Vec::with_capacity(n + limit.min(1 << 20) as usize);
     all.extend_from_slice(&head[..n]);
-    all.extend_from_slice(&rest);
+    (&mut file).take(limit).read_to_end(&mut all)?;
+    // UTF-16 must end on a whole code unit.
+    if (has_utf16_bom || looks_bomless_utf16) && all.len() % 2 == 1 {
+        all.pop();
+    }
     Ok(Some(decode_text_bytes(&all)))
 }
 
@@ -218,6 +211,32 @@ mod tests {
             "decoded text must not contain NUL bytes: {:?}",
             doc.body
         );
+    }
+
+    fn extract_sized(suffix: &str, ext: &str, bytes: &[u8]) -> ExtractedDoc {
+        let mut f = NamedTempFile::with_suffix(suffix).unwrap();
+        f.write_all(bytes).unwrap();
+        extract_text(make_meta(f.path().to_path_buf(), ext, "big")).unwrap()
+    }
+
+    #[test]
+    fn logs_data_and_sniffed_files_are_capped_tighter_than_documents() {
+        let big = "line of log text with words\n".repeat(200_000); // ~5.6 MB
+        assert_eq!(extract_sized(".log", "log", big.as_bytes()).body.len(), 512 * 1024);
+        assert!(extract_sized(".jsonl", "jsonl", big.as_bytes()).body.len() <= 512 * 1024);
+        assert!(extract_sized(".csv", "csv", big.as_bytes()).body.len() <= 1024 * 1024);
+        assert!(extract_sized(".wcsunknown9", "wcsunknown9", big.as_bytes()).body.len() <= 256 * 1024);
+        assert!(extract_sized(".txt", "txt", big.as_bytes()).body.len() > 4 * 1024 * 1024 - 8);
+    }
+
+    #[test]
+    fn sniffed_utf16_is_cut_on_a_whole_code_unit() {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend("unicode log line\n".repeat(60_000).encode_utf16().flat_map(|u| u.to_le_bytes()));
+        let doc = extract_sized(".wcsunknown8", "wcsunknown8", &bytes);
+        assert!(doc.body.len() <= 256 * 1024);
+        assert!(doc.body.starts_with("unicode log line"));
+        assert!(!doc.body.contains('\u{FFFD}') && !doc.body.contains('\0'));
     }
 
     #[test]

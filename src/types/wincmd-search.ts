@@ -44,7 +44,18 @@ export interface IndexStatus {
   is_indexing:      boolean;
   last_error:       string | null;
   index_size_bytes: number;
+  /** Hard on-disk budget for all content indexes; 0 when none is configured. */
+  max_index_bytes:  number;
+  /** "full" = new files are no longer added (removals and updates still apply);
+   *  "paused" = full and the user has not yet chosen what to do (the app asks). */
+  budget_state:     BudgetState;
+  /** Files not added in the last crawl (and since) because the budget or a document ceiling stopped new documents. */
+  skipped_for_budget: number;
+  /** Files the last crawl found that content indexing could take (indexed plus waiting). */
+  eligible_files: number;
 }
+
+export type BudgetState = "ok" | "near" | "full" | "paused";
 
 /** Arguments passed to the search_content Tauri command. */
 export interface ContentQueryArgs {
