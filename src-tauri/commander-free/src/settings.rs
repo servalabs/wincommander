@@ -748,6 +748,22 @@ pub struct FileSearchSettings {
         alias = "result_limit"
     )]
     pub result_limit: u32,
+    /// Hard on-disk budget for all content indexes; 0 = default (2 GiB). Clamped to
+    /// 512 MiB..`index_ceiling_bytes` when applied. Local only (not a Fleet policy).
+    #[serde(default, rename = "maxIndexBytes")]
+    pub max_index_bytes: u64,
+    /// Highest budget the user approved in the "index is full" prompt; 0 = none, so the
+    /// default 3 GiB ceiling applies. The engine's absolute maximum still caps it.
+    #[serde(default, rename = "indexCeilingBytes")]
+    pub index_ceiling_bytes: u64,
+    /// The budget for which the user chose "keep"; the full-index prompt stays quiet until
+    /// the index has room again and fills up once more. 0 = no decision recorded.
+    #[serde(default, rename = "indexCapAckBytes")]
+    pub index_cap_ack_bytes: u64,
+    /// Highest built-in exclusion set already merged into `exclusions`, so entries
+    /// the user later removes stay removed.
+    #[serde(default, rename = "exclusionDefaultsVersion")]
+    pub exclusion_defaults_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -770,6 +786,10 @@ impl Default for FileSearchSettings {
             initialized: false,
             private_roots: Vec::new(),
             result_limit: default_file_search_result_limit(),
+            max_index_bytes: 0,
+            index_ceiling_bytes: 0,
+            index_cap_ack_bytes: 0,
+            exclusion_defaults_version: 0,
         }
     }
 }
