@@ -73,9 +73,45 @@ fn restricted_without(from: &Token, groups: &[&str]) -> Result<Token, std::io::E
 /// folder's DACL through its group or its backup/restore privileges and the "refused" cases would never be refused.
 fn service_stand_in(from: &Token) -> Token {
     // A standard-user token has no Administrators group to disable, which CreateRestrictedToken may reject.
-    restricted_without(from, &[AUTHENTICATED_USERS, ADMINISTRATORS])
-        .or_else(|_| restricted_without(from, &[AUTHENTICATED_USERS]))
-        .unwrap_or_else(|error| panic!("{error}"))
+    match restricted_without(from, &[AUTHENTICATED_USERS, ADMINISTRATORS]) {
+        Ok(token) => {
+            STAND_IN_VARIANT.store(1, std::sync::atomic::Ordering::SeqCst);
+            token
+        }
+        Err(first) => {
+            STAND_IN_FIRST_ERROR.store(first.raw_os_error().unwrap_or(-1), std::sync::atomic::Ordering::SeqCst);
+            STAND_IN_VARIANT.store(2, std::sync::atomic::Ordering::SeqCst);
+            restricted_without(from, &[AUTHENTICATED_USERS]).unwrap_or_else(|error| panic!("{error}"))
+        }
+    }
+}
+
+static STAND_IN_VARIANT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static STAND_IN_FIRST_ERROR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// What a failed "the folder refuses the service" assertion needs to be understood from a CI log alone.
+fn refusal_diagnostics(folder: &Path, file: &Path) -> String {
+    let run = |program: &str, args: &[&str], extra: Option<&Path>| {
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        if let Some(path) = extra {
+            command.arg(path);
+        }
+        command.output().map_or_else(
+            |error| format!("{program}: {error}"),
+            |out| String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    format!(
+        "\nstand-in variant {} (1 = Authenticated Users + Administrators deny-only, 2 = fallback; first error {})\n\
+         folder acl:\n{}file acl:\n{}whoami /groups:\n{}whoami /priv:\n{}",
+        STAND_IN_VARIANT.load(std::sync::atomic::Ordering::SeqCst),
+        STAND_IN_FIRST_ERROR.load(std::sync::atomic::Ordering::SeqCst),
+        run("icacls", &[], Some(folder)),
+        run("icacls", &[], Some(file)),
+        run("whoami", &["/groups", "/fo", "list"], None),
+        run("whoami", &["/priv", "/fo", "list"], None),
+    )
 }
 
 fn current_user_sid() -> String {
@@ -185,7 +221,7 @@ fn the_service_lookup_steps_and_their_os_errors_on_a_folder_without_a_system_ent
     }
     println!("service stand-in | selected_container_mount_route (mount) -> {mount_route:?}");
     println!("service stand-in | password_change_target -> {change:?}");
-    assert_eq!(steps[3].1, "os error 5", "the folder refuses the service");
+    assert_eq!(steps[3].1, "os error 5", "the folder refuses the service{}", refusal_diagnostics(&fixture.folder, &fixture.file));
     assert_eq!(steps[6].1, "Err(Validation)", "and that refusal becomes Validation");
     assert_eq!(mount_route, Ok(()), "a mount never canonicalizes the parent");
     assert_eq!(change, Err(VaultError::Validation));
@@ -213,7 +249,9 @@ fn a_caller_the_folder_refuses_gets_access_denied_never_not_found() {
     let refused = service_stand_in(&process_token());
     assert_eq!(
         store.password_change_target_as_caller(fixture.path(), "S-1-5-21-owner", 7, refused.0),
-        Err(TargetLookupError::File(FileFault::AccessDenied))
+        Err(TargetLookupError::File(FileFault::AccessDenied)),
+        "{}",
+        refusal_diagnostics(&fixture.folder, &fixture.file)
     );
 }
 
@@ -285,7 +323,8 @@ fn the_caller_renames_a_file_in_a_folder_the_service_cannot_open_and_the_note_fo
     assert_eq!(
         rename_container_as_caller(&target.container_path, &target.container_identity, new_path, service.0),
         Err(RenameFault::File(FileFault::AccessDenied)),
-        "the service's own token never renames it"
+        "the service's own token never renames it{}",
+        refusal_diagnostics(&fixture.folder, &fixture.file)
     );
     assert_eq!(prove_rename_access_as_caller(&target, caller.0), Ok(()));
     assert_eq!(target_exists_as_caller(new_path, caller.0), Ok(false));
