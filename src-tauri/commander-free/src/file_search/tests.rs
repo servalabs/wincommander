@@ -96,9 +96,9 @@ fn old_settings_gain_a_default_budget_and_the_cap_is_clamped() {
     fs.max_index_bytes = 1;
     budget::apply_settings(&fs);
     assert_eq!(budget::cap(), wincmd_search::limits::MIN_MAX_INDEX_BYTES);
-    fs.max_index_bytes = u64::MAX;
+    fs.max_index_bytes = 40 * 1024 * 1024 * 1024;
     budget::apply_settings(&fs);
-    assert_eq!(budget::cap(), wincmd_search::limits::MAX_MAX_INDEX_BYTES);
+    assert_eq!(budget::cap(), 40 * 1024 * 1024 * 1024, "there is no upper clamp");
     fs.max_index_bytes = 1024 * 1024 * 1024;
     budget::apply_settings(&fs);
     assert_eq!(budget::cap(), 1024 * 1024 * 1024);
@@ -140,20 +140,6 @@ fn a_full_index_is_paused_until_the_user_decides_and_asks_again_after_it_empties
     assert_eq!(budget::presented_state(BudgetState::Full), BudgetState::Paused);
 }
 
-#[test]
-fn budgets_above_three_gib_need_an_approved_ceiling_and_never_pass_the_absolute_maximum() {
-    let _guard = CAP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let gib = 1024 * 1024 * 1024;
-    let mut fs = FileSearchSettings { max_index_bytes: 10 * gib, ..FileSearchSettings::default() };
-    budget::apply_settings(&fs);
-    assert_eq!(budget::cap(), 3 * gib, "a hand-edited setting cannot exceed the default ceiling");
-    fs.index_ceiling_bytes = 5 * gib;
-    budget::apply_settings(&fs);
-    assert_eq!(budget::cap(), 5 * gib);
-    fs.index_ceiling_bytes = u64::MAX;
-    budget::apply_settings(&fs);
-    assert_eq!(budget::cap(), wincmd_search::limits::ABSOLUTE_MAX_INDEX_BYTES);
-}
 
 #[test]
 fn personal_folders_are_indexed_before_roots_the_user_added() {
@@ -167,4 +153,40 @@ fn personal_folders_are_indexed_before_roots_the_user_added() {
     let roots = vec![added.clone(), defaults[2].clone(), defaults[0].clone()];
     let ordered = defaults::prioritise_roots_by(roots, &defaults);
     assert_eq!(ordered, vec![defaults[0].clone(), defaults[2].clone(), added]);
+}
+
+#[test]
+fn every_cap_hit_asks_again_so_a_raise_from_13_to_16_gb_prompts_at_the_next_hit() {
+    use wincmd_search::types::BudgetState;
+    let _guard = CAP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gib = 1024 * 1024 * 1024u64;
+    // Cap 13 GB is hit and the user asked: still paused until they answer.
+    let mut fs = FileSearchSettings { max_index_bytes: 13 * gib, ..FileSearchSettings::default() };
+    budget::apply_settings(&fs);
+    assert_eq!(budget::cap(), 13 * gib);
+    assert_eq!(budget::presented_state(BudgetState::Full), BudgetState::Paused);
+    // "Raise by 3 GB": the cap becomes 16 GB and the answer is not carried over.
+    fs.max_index_bytes = 16 * gib;
+    fs.index_cap_ack_bytes = 0;
+    budget::apply_settings(&fs);
+    assert_eq!(budget::cap(), 16 * gib);
+    assert_eq!(budget::presented_state(BudgetState::Full), BudgetState::Paused, "asked again at the next cap");
+    // "Keep 16 GB" quiets only that cap; a later raise to 19 GB asks once more.
+    fs.index_cap_ack_bytes = 16 * gib;
+    budget::apply_settings(&fs);
+    assert_eq!(budget::presented_state(BudgetState::Full), BudgetState::Full);
+    fs.max_index_bytes = 19 * gib;
+    budget::apply_settings(&fs);
+    assert_eq!(budget::presented_state(BudgetState::Full), BudgetState::Paused);
+    // Low disk space is reported as such, never as a question the user can answer by raising.
+    assert_eq!(budget::presented_state(BudgetState::LowDisk), BudgetState::LowDisk);
+}
+
+#[test]
+fn free_disk_space_beyond_the_reserve_is_the_only_room_a_raise_can_use() {
+    let gib = 1024 * 1024 * 1024u64;
+    assert_eq!(budget::room_from(0, 0), u64::MAX, "an unreadable volume does not block");
+    assert_eq!(budget::room_from(4 * gib, 500 * gib), 0, "below the 5 GiB reserve");
+    assert_eq!(budget::room_from(50 * gib, 500 * gib), 25 * gib, "reserve is 5% of a 500 GiB volume");
+    assert_eq!(budget::room_from(8 * gib, 100 * gib), 3 * gib);
 }

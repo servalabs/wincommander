@@ -215,20 +215,22 @@ Windows, release build, one machine).
 | --- | --- | --- | --- |
 | Before (full body stored, no limits) | 190 | 104–111 MB | 293.7 MB |
 | After, 2 GB limit | 176 | 22.0 MB | 51.5 MB |
-| After, 20 MB limit | 157 | 16.1 MB | 19.8 MB |
+| After, 20 MB limit | 162 | 19.7 MB | 19.7 MB |
 
 The 14 documents missing at the 2 GB limit are the multi-MB logs and JSONL files
 that the new per-type size limits skip on purpose (about 44 MB of the 95.9 MB
 corpus), so the drop in size is partly files that are no longer indexed, not only
-less overhead per file. The 20 MB run stops adding files at 80 percent of the
-limit and reports "full".
+less overhead per file. The 20 MB run stops adding files just below the limit (the
+last 2 percent is kept for segments written between size checks) and reports
+"full"; its largest sampled size stayed under the limit in all six rounds.
 
 A second run (`examples/enormous_corpus_proof.rs`) uses 24,000 small text files in
-three roots plus binaries under a 20 MB limit, churned over four restarts: 4,030
-documents were indexed (all 4,000 recent files of the first root before any old
-one), the largest size sampled was 19.0 MB, and "full" with 19,970 files left out
-was reported. Raising the limit to 200 MB and restarting indexed the remaining
-files (27,000 documents, 88 MB). This simulates, and does not measure, a machine
+three roots plus binaries under a 20 MB limit, churned over four restarts: 4,614
+documents were indexed first (all 4,000 recent files of the first root before most
+old ones), the largest size sampled was 19.9 MB of the 20.0 MB limit, and "full"
+with 19,386 files left out was reported. Raising the limit to 200 MB and restarting
+indexed the remaining files (27,000 documents). Two merge paths once let this run
+peak at 31 MB; both now respect the limit. This simulates, and does not measure, a machine
 with many terabytes of files.
 
 ## File-icon reuse

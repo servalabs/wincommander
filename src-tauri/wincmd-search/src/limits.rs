@@ -9,21 +9,26 @@
 pub const DEFAULT_MAX_INDEX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Smallest budget a user (or policy) can configure.
 pub const MIN_MAX_INDEX_BYTES: u64 = 512 * 1024 * 1024;
-/// Largest budget available without an explicit approval: the default ceiling.
-pub const MAX_MAX_INDEX_BYTES: u64 = 3 * 1024 * 1024 * 1024;
-/// Largest budget the engine will ever accept, even from a stored approval. The
-/// raise prompt offers steps up to this value; change it here to move the limit.
-pub const ABSOLUTE_MAX_INDEX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-
-/// Clamp a configured budget. `0` (absent) means the default. `approved_ceiling` is
-/// the highest budget the user explicitly approved in the raise prompt (`0` = none),
-/// so anything above `MAX_MAX_INDEX_BYTES` needs a recorded approval.
-pub fn clamp_max_index_bytes(configured: u64, approved_ceiling: u64) -> u64 {
+/// There is no upper bound on the budget: the user decides at every step, and the only
+/// hard stop is free disk space (`free_space_reserve`).
+pub fn clamp_max_index_bytes(configured: u64) -> u64 {
     if configured == 0 {
-        return DEFAULT_MAX_INDEX_BYTES;
+        DEFAULT_MAX_INDEX_BYTES
+    } else {
+        configured.max(MIN_MAX_INDEX_BYTES)
     }
-    let ceiling = approved_ceiling.clamp(MAX_MAX_INDEX_BYTES, ABSOLUTE_MAX_INDEX_BYTES);
-    configured.clamp(MIN_MAX_INDEX_BYTES, ceiling)
+}
+
+/// Free space that must remain on the index volume: the larger of 5 GiB and 5% of the
+/// volume. Indexing pauses when the index could only grow by eating into it.
+pub fn free_space_reserve(volume_total_bytes: u64) -> u64 {
+    (5 * 1024 * 1024 * 1024).max(volume_total_bytes / 20)
+}
+
+/// Space kept below the cap for segments flushed between two size checks and for the
+/// manifest, so the on-disk total stays at or under the cap while new files are added.
+pub(crate) fn flush_reserve(cap: u64) -> u64 {
+    (cap / 50).clamp(256 << 10, 64 << 20)
 }
 
 /// Content-index document ceilings. They keep a machine with tens of millions of files
@@ -37,13 +42,8 @@ pub const CANDIDATE_QUEUE_MAX: usize = 100_000;
 /// indexed but NOT stored; anything beyond this prefix is re-read from the file.
 pub const PREVIEW_MAX_BYTES: usize = 64 * 1024;
 
-/// Share of the budget that may be filled with documents. The rest is headroom
-/// for merge temporaries and segments flushed between two budget checks.
-pub(crate) const FILL_LIMIT_PERCENT: u64 = 80;
-/// Compaction starts at this share of the fill limit.
-pub(crate) const NEAR_PERCENT_OF_FILL: u64 = 90;
-/// Updates of documents that are already indexed stop at this share of the budget; the rest is merge and flush headroom.
-pub(crate) const UPDATE_LIMIT_PERCENT: u64 = 90;
+/// The warning ("near") starts at this share of the cap; compaction starts with it.
+pub(crate) const NEAR_PERCENT: u64 = 90;
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * 1024;
@@ -156,19 +156,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn budget_is_clamped_to_the_supported_range() {
-        assert_eq!(clamp_max_index_bytes(0, 0), DEFAULT_MAX_INDEX_BYTES);
-        assert_eq!(clamp_max_index_bytes(1, 0), MIN_MAX_INDEX_BYTES);
-        assert_eq!(clamp_max_index_bytes(MIN_MAX_INDEX_BYTES - 1, 0), MIN_MAX_INDEX_BYTES);
-        assert_eq!(clamp_max_index_bytes(DEFAULT_MAX_INDEX_BYTES, 0), DEFAULT_MAX_INDEX_BYTES);
-        assert_eq!(clamp_max_index_bytes(MAX_MAX_INDEX_BYTES + 1, 0), MAX_MAX_INDEX_BYTES);
-        assert_eq!(clamp_max_index_bytes(u64::MAX, 0), MAX_MAX_INDEX_BYTES);
-        // A recorded approval lifts the ceiling, but never past the absolute maximum.
+    fn budget_has_a_floor_but_no_ceiling() {
         let gib = 1024 * 1024 * 1024;
-        assert_eq!(clamp_max_index_bytes(5 * gib, 5 * gib), 5 * gib);
-        assert_eq!(clamp_max_index_bytes(10 * gib, 5 * gib), 5 * gib);
-        assert_eq!(clamp_max_index_bytes(u64::MAX, u64::MAX), ABSOLUTE_MAX_INDEX_BYTES);
-        assert_eq!(clamp_max_index_bytes(5 * gib, 1), MAX_MAX_INDEX_BYTES);
+        assert_eq!(clamp_max_index_bytes(0), DEFAULT_MAX_INDEX_BYTES);
+        assert_eq!(clamp_max_index_bytes(1), MIN_MAX_INDEX_BYTES);
+        assert_eq!(clamp_max_index_bytes(MIN_MAX_INDEX_BYTES - 1), MIN_MAX_INDEX_BYTES);
+        assert_eq!(clamp_max_index_bytes(DEFAULT_MAX_INDEX_BYTES), DEFAULT_MAX_INDEX_BYTES);
+        for size in [3 * gib + 1, 13 * gib, 16 * gib, 10_000 * gib, u64::MAX] {
+            assert_eq!(clamp_max_index_bytes(size), size, "no upper clamp");
+        }
+    }
+
+    #[test]
+    fn free_space_reserve_is_five_gib_or_five_percent_of_the_volume() {
+        let gib = 1024 * 1024 * 1024;
+        assert_eq!(free_space_reserve(0), 5 * gib);
+        assert_eq!(free_space_reserve(100 * gib), 5 * gib);
+        assert_eq!(free_space_reserve(1000 * gib), 50 * gib);
     }
 
     #[test]

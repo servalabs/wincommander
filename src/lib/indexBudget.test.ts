@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-  DEFAULT_INDEX_BUDGET_BYTES, effectiveIndexBudget, effectiveIndexCeiling, formatIndexBytes, indexBudgetLabel,
-  indexBudgetNotice, indexBudgetOptions, indexCoverageSummary, indexLimitPromptText, indexRaiseSteps,
-  indexedPercent, indexUsageSummary, MAX_INDEX_BUDGET_BYTES, MIN_INDEX_BUDGET_BYTES,
+  DEFAULT_INDEX_BUDGET_BYTES, diskAllowsLimit, effectiveIndexBudget, formatIndexBytes, indexBudgetLabel,
+  indexBudgetNotice, indexBudgetOptions, indexCoverageSummary, indexLimitPromptText, indexRaiseLabel, indexRaiseTarget,
+  indexedPercent, indexUsageSummary, MIN_INDEX_BUDGET_BYTES, parseCustomIndexLimit,
 } from "./indexBudget";
 import type { IndexStatus } from "@/types/wincmd-search";
 
@@ -18,19 +18,32 @@ describe("index budget helpers", () => {
     expect(effectiveIndexBudget(undefined)).toBe(DEFAULT_INDEX_BUDGET_BYTES);
     expect(effectiveIndexBudget(0)).toBe(DEFAULT_INDEX_BUDGET_BYTES);
     expect(effectiveIndexBudget(1)).toBe(MIN_INDEX_BUDGET_BYTES);
-    expect(effectiveIndexBudget(10 * GIB)).toBe(MAX_INDEX_BUDGET_BYTES);
+    expect(effectiveIndexBudget(MIN_INDEX_BUDGET_BYTES - 1)).toBe(MIN_INDEX_BUDGET_BYTES);
   });
-  test("a budget above 3 GB needs an approved ceiling and never passes 10 GB", () => {
-    expect(effectiveIndexCeiling(0)).toBe(3 * GIB);
-    expect(effectiveIndexBudget(5 * GIB, 5 * GIB)).toBe(5 * GIB);
-    expect(effectiveIndexBudget(10 * GIB, 5 * GIB)).toBe(5 * GIB);
-    expect(effectiveIndexBudget(50 * GIB, 50 * GIB)).toBe(10 * GIB);
-  });
-  test("settings choices include only approved steps and the current value", () => {
+  test("has no upper clamp: any size of at least 512 MB is applied as chosen", () => {
+    for (const size of [3 * GIB + 1, 13 * GIB, 16 * GIB, 500 * GIB, 10_000 * GIB]) expect(effectiveIndexBudget(size)).toBe(size);
+    expect(indexBudgetOptions(13 * GIB)).toEqual([512 * 1024 ** 2, GIB, 2 * GIB, 3 * GIB, 13 * GIB]);
     expect(indexBudgetOptions(2 * GIB)).toEqual([512 * 1024 ** 2, GIB, 2 * GIB, 3 * GIB]);
-    expect(indexBudgetOptions(5 * GIB, 5 * GIB)).toEqual([512 * 1024 ** 2, GIB, 2 * GIB, 3 * GIB, 5 * GIB]);
-    expect(indexRaiseSteps(2 * GIB)).toEqual([3 * GIB, 5 * GIB, 10 * GIB]);
-    expect(indexRaiseSteps(5 * GIB)).toEqual([10 * GIB]);
+  });
+  test("a raise is relative to the cap in force: 13 GB offers 16 GB, and 16 GB then offers 19 GB", () => {
+    expect(indexRaiseTarget(13 * GIB)).toBe(16 * GIB);
+    expect(indexRaiseLabel(13 * GIB)).toBe("Raise by 3 GB (to 16 GB)");
+    expect(indexRaiseLabel(16 * GIB)).toBe("Raise by 3 GB (to 19 GB)");
+    expect(indexRaiseLabel(2 * GIB)).toBe("Raise by 3 GB (to 5 GB)");
+  });
+  test("a custom size needs at least 512 MB and has no maximum", () => {
+    expect(parseCustomIndexLimit("0.5")).toBe(512 * 1024 ** 2);
+    expect(parseCustomIndexLimit("0.4")).toBeNull();
+    expect(parseCustomIndexLimit("2,5")).toBe(2.5 * GIB);
+    expect(parseCustomIndexLimit("250")).toBe(250 * GIB);
+    for (const bad of ["", "abc", "-3", "0", "Infinity", "1e400"]) expect(parseCustomIndexLimit(bad)).toBeNull();
+  });
+  test("free disk space is the only blocker: low space or too little headroom refuses a raise", () => {
+    expect(diskAllowsLimit(null, 16 * GIB)).toBe(true);
+    expect(diskAllowsLimit(status({ max_index_bytes: 13 * GIB, index_size_bytes: 13 * GIB }), 16 * GIB)).toBe(true);
+    expect(diskAllowsLimit(status({ max_index_bytes: 13 * GIB, index_size_bytes: 13 * GIB, disk_headroom_bytes: 4 * GIB }), 16 * GIB)).toBe(true);
+    expect(diskAllowsLimit(status({ max_index_bytes: 13 * GIB, index_size_bytes: 13 * GIB, disk_headroom_bytes: 2 * GIB }), 16 * GIB)).toBe(false);
+    expect(diskAllowsLimit(status({ budget_state: "low_disk", disk_headroom_bytes: 0 }), 3 * GIB)).toBe(false);
   });
   test("formats usage against the cap and hides it without a budget", () => {
     expect(indexUsageSummary(status())).toBe("120 MB of 2.0 GB");
@@ -61,5 +74,10 @@ describe("index budget helpers", () => {
     expect(text).toContain("1.6 GB of its");
     expect(text).toContain("63% of your files are indexed");
     expect(text).toContain("File-name search is not affected");
+    expect(text).not.toContain("a little before");
+    const low = status({ budget_state: "low_disk", index_size_bytes: 13 * GIB, max_index_bytes: 16 * GIB });
+    expect(indexLimitPromptText(low)).toContain("not enough free disk space");
+    expect(indexBudgetNotice(low)).toContain("Not enough free disk space");
+    expect(indexBudgetNotice(low, true)).toBeNull();
   });
 });

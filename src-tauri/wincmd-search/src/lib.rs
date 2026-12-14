@@ -1335,6 +1335,7 @@ impl SearchEngine {
         status.max_index_bytes = max_index_bytes;
         status.skipped_for_budget = skipped;
         status.budget_state = self.ci.budget_state();
+        status.disk_headroom_bytes = self.ci.disk_headroom();
         if self.watcher_invalid.load(Ordering::Acquire) {
             status.last_error = Some("Search changes require reconciliation; reopen search".into());
         }

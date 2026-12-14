@@ -24,16 +24,19 @@ impl ContentIndex {
     }
 }
 
+/// A segment this deleted (per mille) is worth rewriting even without the usual merge slack.
+const HEAVILY_DELETED_PERMILLE: u64 = 250;
+
 /// Space kept free beyond what a merge needs: manifest and delete files, and flushes
 /// that land between two size checks.
 fn merge_slack(cap: u64) -> u64 {
-    (cap / 50).max(256 << 10)
+    (cap / 25).max(256 << 10)
 }
 
-/// No segment grows past this share of the budget, so any one of them can always be
+/// No segment grows past 5% of the budget, so any one of them can always be
 /// rewritten inside the headroom (a single giant segment could never be compacted).
 fn max_segment_bytes(cap: u64) -> u64 {
-    cap / 10
+    cap / 20
 }
 
 impl ContentIndex {
@@ -60,17 +63,27 @@ impl ContentIndex {
             }
             dirty.sort_by_key(|&(_, _, ratio)| std::cmp::Reverse(ratio));
             *rt.own_cache.lock().unwrap() = None;
-            let mut room = rt.cap().saturating_sub(self.own_bytes(rt) + rt.other() + merge_slack(rt.cap()));
+            let mut room = rt.cap().saturating_sub(self.own_bytes(rt) + rt.other() + rt.merge_reserved() + merge_slack(rt.cap()));
             let mut batch = Vec::new();
-            for (id, bytes, _) in dirty {
+            for &(id, bytes, _) in &dirty {
                 if bytes <= room {
                     room -= bytes;
                     batch.push(id);
                 }
             }
             if batch.is_empty() {
-                return;
+                // Nothing fits with the usual slack. A mostly-deleted segment is still worth
+                // rewriting when its live part fits beside it under the cap itself, since that
+                // is the only way to hand space back; no slack is left then, so only the worst
+                // segment is tried, and only if the disk can take it.
+                let used = self.own_bytes(rt) + rt.other() + rt.merge_reserved();
+                match dirty.first() {
+                    Some(&(id, bytes, ratio)) if ratio >= HEAVILY_DELETED_PERMILLE && used + bytes / 1000 * (1000 - ratio) <= rt.cap() && bytes < rt.disk_room() => batch.push(id),
+                    _ => return,
+                }
             }
+            let batch_bytes: u64 = dirty.iter().filter(|d| batch.contains(&d.0)).map(|d| d.1).sum();
+            rt.reserve_merge(batch_bytes);
             let _ = writer.merge(&batch).wait();
             *rt.own_cache.lock().unwrap() = None;
             let _ = self.reload_and_collect(writer);
@@ -103,7 +116,7 @@ impl MergePolicy for BudgetMergePolicy {
     fn compute_merge_candidates(&self, segments: &[tantivy::SegmentMeta]) -> Vec<MergeCandidate> {
         let used = index_dir_bytes(&self.dir) + self.runtime.other();
         let cap = self.runtime.cap();
-        let mut room = cap.saturating_sub(used + merge_slack(cap));
+        let mut room = cap.saturating_sub(used + self.runtime.merge_reserved() + merge_slack(cap));
         self.inner
             .compute_merge_candidates(segments)
             .into_iter()
@@ -116,6 +129,7 @@ impl MergePolicy for BudgetMergePolicy {
                 let fits = needed <= room && needed <= max_segment_bytes(cap);
                 if fits {
                     room -= needed;
+                    self.runtime.reserve_merge(needed);
                 }
                 fits
             })

@@ -63,7 +63,8 @@ describe("always available index controls", () => {
     expect(markup).toContain("Search index is full: 1.6 GB of its 2.0 GB limit used");
     expect(markup).toContain("63% of your files are indexed");
     expect(markup).toContain("Keep 2.0 GB");
-    for (const step of ["3 GB", "5 GB", "10 GB"]) expect(markup).toContain(`Raise limit to ${step}`);
+    expect(markup).toContain("Raise by 3 GB (to 5 GB)");
+    expect(markup).not.toContain("Raise limit to");
     expect(markup).toContain("Choose folders");
     expect(markup).toContain("File-name search is not affected");
     // Once decided ("full"), only the quiet notice remains.
@@ -72,13 +73,32 @@ describe("always available index controls", () => {
     expect(kept).toContain("new files are not being added");
   });
 
+  test("a 13 GB cap that fills up offers 16 GB, and low disk space blocks the raise and says so", () => {
+    const GIB = 1024 ** 3;
+    const paused = { indexed_docs: 900, pending_docs: 0, is_indexing: false, last_error: null, index_size_bytes: 13 * GIB, max_index_bytes: 13 * GIB, budget_state: "paused" as const, skipped_for_budget: 5, eligible_files: 1000 };
+    const handlers = { onKeepIndexLimit: () => {}, onRaiseIndexLimit: () => {}, maxIndexBytes: 13 * GIB };
+    const markup = render({ indexStatus: paused, ...handlers });
+    expect(markup).toContain("Keep 13 GB");
+    expect(markup).toContain("Raise by 3 GB (to 16 GB)");
+    expect(markup).not.toContain("not enough free disk space");
+    const tight = render({ indexStatus: { ...paused, disk_headroom_bytes: GIB }, ...handlers });
+    expect(tight).toContain("Not enough free disk space to raise the limit to 16 GB");
+    expect(tight).toMatch(/<button[^>]*disabled=""[^>]*>Raise by 3 GB/);
+    const low = render({ indexStatus: { ...paused, budget_state: "low_disk" as const, disk_headroom_bytes: 0 }, ...handlers });
+    expect(low).toContain("not enough free disk space");
+    expect(low).not.toContain("Keep 13 GB");
+    expect(low).toMatch(/<button[^>]*disabled=""[^>]*>Raise by 3 GB/);
+    expect(low).toContain("Choose folders");
+  });
+
   test("offers the size limit only inside the opened settings and keeps it usable while busy", () => {
     const props = { maxIndexBytes: 2 * 1024 ** 3, onChangeMaxIndexBytes: () => {} };
     expect(render(props)).not.toContain("Index size limit");
     const open = render({ ...props, expanded: true, foldersReindexing: true });
     expect(open).toContain('aria-label="Index size limit"');
     expect(open).toContain("2 GB");
-    expect(open.match(/disabled=""/g)?.length).toBe(4);
+    expect(open).toContain('aria-label="Custom index size limit in GB"');
+    expect(open.match(/disabled=""/g)?.length).toBe(5);
   });
 
   test("management failures remain visible even with settings collapsed", () => {

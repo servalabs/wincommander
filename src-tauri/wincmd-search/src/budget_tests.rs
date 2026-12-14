@@ -104,6 +104,7 @@ fn another_index_using_the_budget_counts_against_this_one() {
     ci.set_budget(IndexBudget {
         max_total_bytes: Arc::new(AtomicU64::new(1_000_000)),
         other_used_bytes: Some(Arc::new(move || reader.load(Ordering::Relaxed))),
+        disk_room_bytes: None,
         max_docs_total: 0,
         max_docs_per_root: 0,
     });
@@ -249,4 +250,18 @@ fn only_a_short_preview_is_stored_but_the_whole_body_is_searchable() {
     std::fs::write(&file, "completely different").unwrap();
     let after = engine.get_chunks_restricted(doc_id).unwrap();
     assert!(preview_chars(after) <= crate::limits::PREVIEW_MAX_BYTES + 64);
+}
+
+#[test]
+fn new_files_stop_just_below_the_cap_and_the_warning_starts_at_ninety_percent() {
+    use crate::budget::{budget_state_for, fill_limit, state_for, update_limit};
+    let cap = 100_000_000;
+    assert_eq!(state_for(0, cap), BudgetState::Ok);
+    assert_eq!(state_for(89_999_999, cap), BudgetState::Ok);
+    assert_eq!(state_for(90_000_000, cap), BudgetState::Near);
+    assert_eq!(state_for(97_999_999, cap), BudgetState::Near);
+    assert_eq!(state_for(98_000_000, cap), BudgetState::Full, "the last 2% is the flush reserve");
+    assert_eq!(state_for(500_000_000, cap), BudgetState::Full);
+    assert_eq!(budget_state_for(5000, 0), BudgetState::Ok);
+    assert!(fill_limit(cap) <= cap && update_limit(cap) <= cap && fill_limit(cap) < update_limit(cap));
 }

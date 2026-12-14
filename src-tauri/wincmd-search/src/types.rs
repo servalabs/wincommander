@@ -117,6 +117,9 @@ pub enum BudgetState {
     Full,
     /// Set by the host, never by the engine: full, and the user has not yet decided what to do.
     Paused,
+    /// Not enough free disk space on the index volume to let the index grow.
+    #[serde(rename = "low_disk")]
+    LowDisk,
 }
 
 /// Snapshot of indexer state, polled by the frontend.
@@ -139,6 +142,10 @@ pub struct IndexStatus {
     /// With `skipped_for_budget` this gives the share of files that are searchable by content.
     #[serde(default)]
     pub eligible_files: u64,
+    /// Bytes the index volume can still give before its free-space reserve is touched;
+    /// `None` when unknown or not limited.
+    #[serde(default)]
+    pub disk_headroom_bytes: Option<u64>,
 }
 
 /// Persisted configuration for the search engine.

@@ -11,12 +11,15 @@ lists only a selection of those changes.
 ## Unreleased
 
 - Content search no longer grows without limit. The index of text inside files
-  stays under a hard size limit (2 GB by default, 512 MB to 3 GB in Search Files
-  settings), stores only a 64 KB preview per file, caps large logs, data dumps and
+  stays under a hard size limit (2 GB by default; at least 512 MB, with no
+  maximum, in Search Files settings), stores only a 64 KB preview per file, caps large logs, data dumps and
   unknown-type files more tightly than documents, and by default skips dependency
   and build folders. Existing indexes are rebuilt once after the update. When the
-  index fills up (new files stop at about 80 percent of the limit, leaving room for
-  upkeep), the app asks whether to keep the limit, raise it (3, 5 or 10 GB) or choose folders; searching by file name is
+  index reaches its limit, new files stop (a warning shows from 90 percent) and the app
+  asks whether to keep the limit, raise it by 3 GB (for example from 13 to 16 GB) or
+  choose folders; it asks again each time the new limit is reached. Free disk space
+  is the only other blocker: indexing pauses and the app says so when the disk would
+  drop below 5 GB or 5 percent free, whichever is larger. Searching by file name is
   unaffected. When not every file fits, personal folders and recent, small
   documents are indexed first. Files left out and the share indexed are shown in
   the status. See [PERFORMANCE.md](PERFORMANCE.md#content-index-size) for measured sizes.
