@@ -204,6 +204,33 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   12 files, and the next start took 1.2 s. That is one index on one machine,
   not a general figure.
 
+## Content-index size
+
+Synthetic corpus of 95.9 MB (150 prose files, 8+8 multi-MB logs, 6+6 JSONL, 6 CSV
+and 6 trace files) rewritten six times across restarts, with a sampler recording
+the largest on-disk size seen (`wincmd-search/examples/churn_budget_proof.rs`,
+Windows, release build, one machine).
+
+| | Documents | Steady size | Largest sampled |
+| --- | --- | --- | --- |
+| Before (full body stored, no limits) | 190 | 104–111 MB | 293.7 MB |
+| After, 2 GB limit | 176 | 22.0 MB | 51.5 MB |
+| After, 20 MB limit | 157 | 16.1 MB | 19.8 MB |
+
+The 14 documents missing at the 2 GB limit are the multi-MB logs and JSONL files
+that the new per-type size limits skip on purpose (about 44 MB of the 95.9 MB
+corpus), so the drop in size is partly files that are no longer indexed, not only
+less overhead per file. The 20 MB run stops adding files at 80 percent of the
+limit and reports "full".
+
+A second run (`examples/enormous_corpus_proof.rs`) uses 24,000 small text files in
+three roots plus binaries under a 20 MB limit, churned over four restarts: 4,030
+documents were indexed (all 4,000 recent files of the first root before any old
+one), the largest size sampled was 19.0 MB, and "full" with 19,970 files left out
+was reported. Raising the limit to 200 MB and restarting indexed the remaining
+files (27,000 documents, 88 MB). This simulates, and does not measure, a machine
+with many terabytes of files.
+
 ## File-icon reuse
 
 Native icon lookup keeps the existing eight-request concurrency limit and

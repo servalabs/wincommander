@@ -10,6 +10,16 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Content search no longer grows without limit. The index of text inside files
+  stays under a hard size limit (2 GB by default, 512 MB to 3 GB in Search Files
+  settings), stores only a 64 KB preview per file, caps large logs, data dumps and
+  unknown-type files more tightly than documents, and by default skips dependency
+  and build folders. Existing indexes are rebuilt once after the update. When the
+  limit is reached, new files stop being added and the app asks whether to keep the
+  limit, raise it (3, 5 or 10 GB) or choose folders; searching by file name is
+  unaffected. When not every file fits, personal folders and recent, small
+  documents are indexed first. Files left out and the share indexed are shown in
+  the status. See [PERFORMANCE.md](PERFORMANCE.md#content-index-size) for measured sizes.
 - On a PC joined to an Active Directory domain, WinCommander no longer writes
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also

@@ -65,7 +65,14 @@ not been validated in the named environment. Acceptance work is tracked in
   confirmed or run. The local operation history is a clearable
   display aid, not an audit log ([SECURITY.md](SECURITY.md)). Checked by
   reading the source; not exercised on Windows.
-
+- **Content-index limit is local, and full means partial search.** The limit
+  (default 2 GB) is a per-PC setting, not a Fleet policy. At 80 percent of it new
+  files stop being added; files that were left out are only indexed after the user
+  raises the limit or frees space, and a file that is more important than ones
+  already indexed does not replace them. The ordering across a very large file tree
+  is exact only within each ten-minute crawl window and each pass keeps at most
+  100,000 candidates in memory. Candidate ordering uses modified time, because access
+  times are unreliable on NTFS. Not measured on a real multi-terabyte machine.
 
 ## Build and release
 
