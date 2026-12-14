@@ -19,14 +19,17 @@ use uuid::Uuid;
 
 pub const SETTINGS_VERSION: u32 = 2;
 
-// Productivity, Saved Sites (`server-apps`) and Flows start hidden on every
-// install, persona and density; the user reveals them from Secret Settings.
-// Must equal DEFAULT_ALWAYS_PANELS in src/lib/visibilityDefaults.ts (a bun test
-// compares the two). Clearing this list in 3.6.0 is what exposed these panels.
-const DEFAULT_PERMANENTLY_HIDDEN_PANELS: &[&str] = &["productivity", "server-apps", "flows"];
-// Bump when a panel is added to DEFAULT_PERMANENTLY_HIDDEN_PANELS so profiles
-// saved under an older default get it once; an explicit reveal made after
-// that is kept.
+// Productivity, Saved Sites (`server-apps`), Flows and Dev Tools (`dev`) start
+// hidden on every install, persona and density; the user reveals them from
+// Secret Settings. Must equal DEFAULT_ALWAYS_PANELS in
+// src/lib/visibilityDefaults.ts (a bun test compares the two). Clearing this
+// list in 3.6.0 is what exposed these panels.
+pub(crate) const DEFAULT_PERMANENTLY_HIDDEN_PANELS: &[&str] = &["productivity", "server-apps", "flows", "dev"];
+// What revision 1 re-hid once. `dev` is deliberately not here: it joined the
+// default later and no saved list, not even an empty one, is changed for it.
+const REVISION_1_HIDDEN_PANELS: &[&str] = &["productivity", "server-apps", "flows"];
+// Bump only to re-hide panels in profiles saved under an older default; an
+// explicit reveal made after that is kept.
 const HIDDEN_PANEL_DEFAULTS_REVISION: u32 = 1;
 const DEFAULT_HIDDEN_SIDEBAR_ACTIONS: &[&str] = &["ai-advisor"];
 const USER_SETTINGS_FILENAME: &str = "user-settings.dat";
@@ -2895,7 +2898,7 @@ fn reconcile_hidden_panel_defaults(overlay: &mut serde_json::Value) {
         .get_mut("permanentlyHiddenPanels")
         .and_then(serde_json::Value::as_array_mut)
     {
-        for panel in DEFAULT_PERMANENTLY_HIDDEN_PANELS {
+        for panel in REVISION_1_HIDDEN_PANELS {
             if !hidden.iter().any(|id| id.as_str() == Some(panel)) {
                 hidden.push(serde_json::json!(panel));
             }
@@ -5205,7 +5208,7 @@ mod tests {
         );
     }
 
-    const DEFAULT_HIDDEN: [&str; 3] = ["productivity", "server-apps", "flows"];
+    const DEFAULT_HIDDEN: [&str; 4] = ["productivity", "server-apps", "flows", "dev"];
 
     fn hidden_panels(settings: &AppSettings) -> Vec<String> {
         settings
@@ -5222,7 +5225,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_install_hides_productivity_saved_sites_and_flows() {
+    fn fresh_install_hides_productivity_saved_sites_flows_and_dev_tools() {
         let fresh = restore_profile(
             split_settings_value(serde_json::to_value(create_default_settings()).unwrap())
                 .unwrap()
@@ -5256,7 +5259,7 @@ mod tests {
     fn profile_saved_with_the_cleared_default_hides_the_panels_again() {
         // 3.6.0-3.6.9 saved `[]`; one explicit hide must survive the upgrade.
         for (saved, expected) in [
-            (serde_json::json!([]), DEFAULT_HIDDEN.to_vec()),
+            (serde_json::json!([]), REVISION_1_HIDDEN_PANELS.to_vec()),
             (
                 serde_json::json!(["fleet", "flows"]),
                 vec!["fleet", "flows", "productivity", "server-apps"],
@@ -5271,6 +5274,17 @@ mod tests {
                 personal["app"]["hiddenPanelDefaultsRevision"],
                 HIDDEN_PANEL_DEFAULTS_REVISION
             );
+        }
+    }
+
+    #[test]
+    fn a_saved_list_is_never_given_dev_tools_when_the_default_grew() {
+        // Current revision: an explicit empty list, the old three, and a custom list all stay as saved.
+        for saved in [vec![], vec!["productivity", "server-apps", "flows"], vec!["fleet"]] {
+            let restored = restore_profile(serde_json::json!({
+                "app": { "permanentlyHiddenPanels": saved, "hiddenPanelDefaultsRevision": HIDDEN_PANEL_DEFAULTS_REVISION }
+            }));
+            assert_eq!(hidden_panels(&restored), saved);
         }
     }
 

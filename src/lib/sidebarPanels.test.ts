@@ -10,8 +10,8 @@ import { deriveAccess } from "./rolloutPolicy";
 import { normalizeStartupSettings } from "./startupHydration";
 import { DEFAULT_ALWAYS_PANELS } from "./visibilityDefaults";
 
-// Owner rule: these never appear on a new install until revealed in Secret Settings.
-const ALWAYS_HIDDEN: PanelId[] = ["productivity", "server-apps", "flows"];
+// Owner rule: these are hidden on every install with no saved choice, until revealed in Secret Settings.
+const ALWAYS_HIDDEN: PanelId[] = ["productivity", "server-apps", "flows", "dev"];
 const WIDEST_CAPABILITIES: CapabilityBundle[] = ["privacy", "network", "monitoring", "safeguards"];
 
 function rustDefaultHiddenPanels(): string[] {
@@ -73,7 +73,7 @@ describe("always-hidden panels on a new install", () => {
   for (const [name, app] of firstRunProfiles) {
     for (const persona of PERSONAS) {
       for (const density of DENSITIES) {
-        test(`${name}: ${persona} / ${density} rail omits Productivity, Saved Sites and Flows`, () => {
+        test(`${name}: ${persona} / ${density} rail omits Productivity, Saved Sites, Flows and Dev Tools`, () => {
           const rail = railPanels(choose(hydrate(app), persona, density));
 
           expect(rail).toContain("dashboard");
@@ -99,7 +99,34 @@ describe("always-hidden panels on a new install", () => {
     const revealed = choose(hydrate({ permanentlyHiddenPanels: [] }), "secure", "expert");
 
     const rail = railPanels(revealed);
-    for (const id of ALWAYS_HIDDEN) expect(rail).toContain(id);
+    // Dev Tools has no rail item (navTier hidden); its own shortcut is checked below.
+    for (const id of ALWAYS_HIDDEN.filter((p) => p !== "dev")) expect(rail).toContain(id);
+  });
+
+  const shown = (id: string, permanentlyHiddenPanels: readonly string[] | null | undefined) => isSidebarPanelShown(id as PanelId, {
+    permanentlyHiddenPanels, lockedPanelIds: [], borrowedActive: false, showUnlockedPanels: false, isAdmin: true, secretSettingsRevealed: true,
+  });
+
+  test("Dev Tools: unset is hidden, an explicit empty list shows it, an explicit list is respected", () => {
+    expect(shown("dev", undefined)).toBe(false);
+    expect(shown("dev", null)).toBe(false);
+    expect(shown("dev", [])).toBe(true);
+    expect(shown("dev", ["productivity", "server-apps", "flows"])).toBe(true);
+    expect(shown("dev", ["dev"])).toBe(false);
+    expect(shown("flows", ["dev"])).toBe(true);
+  });
+
+  test("the command palette uses the same default list as the sidebar and the Secret Settings table", () => {
+    const source = (path: string) => readFileSync(path, "utf8");
+    expect(source("src/components/GlobalCommandPalette.tsx")).toContain("permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS");
+    expect(source("src/panels/secret/VisibilityTable.tsx")).toContain("permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS");
+    expect(source("src/lib/sidebarPanels.ts")).toContain("permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS");
+    expect(source("src/components/Sidebar.tsx")).toContain('isSidebarPanelShown("dev"');
+  });
+
+  test("the unhideable pages stay out of the default list", () => {
+    expect(DEFAULT_ALWAYS_PANELS).not.toContain("dashboard");
+    expect(DEFAULT_ALWAYS_PANELS).not.toContain("system-identity");
   });
 });
 

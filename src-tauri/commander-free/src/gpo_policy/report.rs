@@ -205,6 +205,8 @@ pub fn report_with<R: PolicyReader + Clone>(reader: R) -> Value {
         },
         "hiddenFeatures": hidden_features,
         "pages": {
+            // Every install, policy or not, until the user shows them in Secret Settings; a saved choice wins.
+            "hiddenByAppDefault": crate::settings::DEFAULT_PERMANENTLY_HIDDEN_PANELS,
             "hiddenForStaff": pages::hidden_panels(&effective, managed, false),
             "hiddenDuringAdministratorSession": pages::hidden_panels(&effective, false, true),
             "protected": pages::table().protected,
@@ -338,6 +340,7 @@ mod tests {
         assert_eq!(r["staffProfile"]["triggers"], json!(["HideShred"]));
         assert_eq!(r["hiddenFeatures"], json!(["HideShred"]));
         assert_eq!(r["pages"]["hiddenForStaff"], json!(["server-apps", "flows", "productivity", "secret", "dev"]));
+        assert_eq!(r["pages"]["hiddenByAppDefault"], json!(["productivity", "server-apps", "flows", "dev"]));
         assert_eq!(r["pages"]["hiddenDuringAdministratorSession"], json!([]));
 
         let locked: Vec<&str> = r["lockedSettings"].as_array().unwrap().iter().map(|l| l["path"].as_str().unwrap()).collect();

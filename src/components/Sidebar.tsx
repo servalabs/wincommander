@@ -200,6 +200,17 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
     showUnlockedPanels,
   ]);
 
+  // Dev Tools has no rail item; this debug-build shortcut follows the same hidden rules as the rest.
+  const devShortcutShown = isSidebarPanelShown("dev", {
+    permanentlyHiddenPanels: appSettings?.app?.permanentlyHiddenPanels,
+    lockedPanelIds: appSettings?.app?.lockedPanelIds,
+    borrowedActive,
+    showUnlockedPanels: showUnlockedPanels === true,
+    isAdmin: systemInfo?.isAdmin,
+    secretSettingsRevealed,
+    rollout,
+  });
+
   const orderedNavItems = useMemo(() => {
     return [...visibleNavItems].sort((a, b) => {
       const aMod = getModuleForPanel(a.id);
@@ -383,7 +394,7 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
             </div>
           </>
         )}
-        {isDevBuild && (
+        {isDevBuild && devShortcutShown && (
           <button
             className={`sidebar-item sidebar-item--dev ${activePanel === "dev" ? "active" : ""}`}
             onClick={() => {
