@@ -132,9 +132,3 @@ export function editShieldSensitivity(
 ): ResolvedShieldSensitivity {
   return customProfile(shieldSensitivityToStored({ ...current, ...change, mode: "custom" }));
 }
-
-/** A Fleet-bound machine always runs the strict detector defaults, so the
- * selector is shown read-only there. */
-export function shieldSensitivityManagedByFleet(fleetEnabled: boolean): boolean {
-  return fleetEnabled;
-}

@@ -354,7 +354,7 @@ class SensitivityTests(unittest.TestCase):
             _sens=sens, _device_detected_streak=0, _multi_face_detected_streak=0, _no_face_detected_streak=0,
             _face_recovery_streak=0, _presence_loss_active=False, _presence_loss_since=None, _presence_in_grace=False,
             _look_away=ContinuousLookAway(delay, sens.blur_to_blackout_seconds), _gaze=self.gaze_state(buffer_frames),
-            _invalid_streak=0, _yaw_latched=False, _full_turn_since=None, _full_turn_last=0.0, _debug_gaze_reason=None, _debug_gaze_events=0, _is_locked=False, _lock_reason="",
+            _invalid_streak=0, _full_turn_since=None, _full_turn_last=0.0, _debug_gaze_reason=None, _debug_gaze_events=0, _is_locked=False, _lock_reason="",
             phone=False, faces=[_points()])
         detector.obj_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(detections=[SimpleNamespace(categories=[SimpleNamespace(category_name="cell phone")])] if detector.phone else []))
         detector.face_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=detector.faces))
@@ -475,13 +475,25 @@ class SensitivityTests(unittest.TestCase):
         gaze = lambda yaw: self.worker_methods["_check_gaze"](detector, _points(yaw))
         self.assertEqual(gaze(0.19), "clear")
         self.assertEqual(gaze(0.21), "blur")
-        self.assertEqual(gaze(0.17), "blur")     # below 0.20 but above 0.20 * (1 - 0.2)
+        self.assertEqual(gaze(0.17), "clear")    # overlay not up yet: no hysteresis
+        detector._is_locked, detector._lock_reason = True, "LOOK AWAY"
+        self.assertEqual(gaze(0.17), "blur")     # overlay up: below 0.20 but above 0.20 * (1 - 0.2)
         self.assertEqual(gaze(0.15), "clear")
+        detector._is_locked, detector._lock_reason = False, ""
         self.assertEqual(gaze(0.17), "clear")    # must cross the full threshold again
         strict = self.make_detector()
+        strict._is_locked, strict._lock_reason = True, "LOOK AWAY"
         strict_gaze = lambda yaw: self.worker_methods["_check_gaze"](strict, _points(yaw))
         self.assertEqual(strict_gaze(0.13), "blur")
         self.assertEqual(strict_gaze(0.115), "clear")  # strict has no hysteresis
+
+    def test_half_glances_around_the_threshold_never_blur_in_balanced(self):
+        detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        seen = set()
+        for index in range(300):  # 30 s alternating just below / just above the 0.20 threshold
+            detector.faces = [_points(0.21 if index % 2 else 0.17)]
+            seen.add(self.run_frame(detector, 100 + index * 0.1))
+        self.assertEqual(seen, {""})
 
     # ---- Multi-face and phone are instant in every mode ---------------------------------------------
     def test_multi_face_and_phone_are_instant_blackouts_in_every_mode(self):

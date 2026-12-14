@@ -931,7 +931,6 @@ class ShieldWorker(QThread):
         self.capture_speed = max(1, min(4, int(capture_speed)))
         self._look_away = ContinuousLookAway(look_away_delay_seconds, self._sens.blur_to_blackout_seconds)
         self._invalid_streak = 0
-        self._yaw_latched = False
         self._full_turn_since = None
         self._full_turn_last = 0.0
         self._presence_loss_since = None
@@ -1083,9 +1082,12 @@ class ShieldWorker(QThread):
         if sens.presence_only:
             # A face in frame is presence; only a missing face matters here.
             return "clear"
-        yaw_blur = sens.yaw_blur * (1.0 - sens.yaw_hysteresis) if self._yaw_latched else sens.yaw_blur
+        # Hysteresis applies only while the look-away overlay is actually showing, so
+        # a head hovering at the threshold neither flickers the overlay nor, before
+        # it shows, keeps a raw "blur" streak alive that would eventually trigger it.
+        overlay_up = self._is_locked and "LOOK AWAY" in self._lock_reason
+        yaw_blur = sens.yaw_blur * (1.0 - sens.yaw_hysteresis) if overlay_up else sens.yaw_blur
         state, reason = classify_gaze_with_reason(landmarks, yaw_blur, sens.yaw_blackout, sens.edge_margin)
-        self._yaw_latched = reason in ("yaw", "full_turn")
         if reason == "full_turn" and sens.full_turn_grace_seconds > 0:
             now = time.monotonic()
             if self._full_turn_since is None or not 0 <= now - self._full_turn_last <= 2.0:
