@@ -417,6 +417,10 @@ pub struct AppPreferences {
     /// Independent user preference; never overwritten by a Fleet Shield epoch.
     #[serde(default)]
     pub local_privacy_shield_look_away_delay_seconds: Option<u32>,
+    /// Local look-away sensitivity profile; supersedes the legacy delay above and
+    /// is never touched by a Fleet epoch. Absent means Balanced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_privacy_shield_sensitivity: Option<crate::shield_sensitivity::LocalShieldSensitivity>,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default)]
@@ -1027,6 +1031,7 @@ impl Default for AppPreferences {
     fn default() -> Self {
         Self {
             local_privacy_shield_look_away_delay_seconds: None,
+            local_privacy_shield_sensitivity: None,
             theme: default_theme(),
             first_run_complete: false,
             has_seen_mandatory_tour: false,

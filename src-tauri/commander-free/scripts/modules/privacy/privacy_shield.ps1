@@ -558,6 +558,8 @@ function Start-PrivacyShield {
         [ValidateRange(0, 120)][int]$AwayGraceSeconds,
         [ValidateRange(0.0, 0.05)][double]$EdgeMargin,
         [ValidateRange(0, 60)][int]$DegenerateGraceFrames,
+        [ValidateRange(0, 60)][int]$FullTurnGraceSeconds,
+        [ValidateRange(0.0, 0.5)][double]$YawHysteresis,
         [switch]$PresenceOnly,
         [int]$DeviceWakeMultiplier = 2,
         [int]$MultiFaceWakeMultiplier = 2,
@@ -800,7 +802,7 @@ class ShieldSensitivity:
     faces and phones are never affected by any of these values."""
     def __init__(self, yaw_blur=0.12, yaw_blackout=0.46, blur_to_blackout_seconds=0,
                  away_grace_seconds=0, edge_margin=0.02, degenerate_grace_frames=0,
-                 presence_only=False):
+                 presence_only=False, full_turn_grace_seconds=0, yaw_hysteresis=0.0):
         def number(value, default, low, high):
             try:
                 value = float(value)
@@ -816,12 +818,19 @@ class ShieldSensitivity:
         self.edge_margin = number(edge_margin, 0.02, 0.0, 0.05)
         self.degenerate_grace_frames = int(number(degenerate_grace_frames, 0, 0, 60))
         self.presence_only = bool(presence_only)
+        # A deliberate full turn (e.g. to a second monitor) is a soft look-away for
+        # this long before it becomes the instant FULL TURN blackout; 0 = instant.
+        self.full_turn_grace_seconds = int(number(full_turn_grace_seconds, 0, 0, 60))
+        # Once blurred, the yaw must fall this fraction BELOW the blur threshold to
+        # count as attentive again, so a head hovering at the threshold doesn't flicker.
+        self.yaw_hysteresis = number(yaw_hysteresis, 0.0, 0.0, 0.5)
 
     def describe(self):
         return (f"yaw_blur={self.yaw_blur:g}, yaw_blackout={self.yaw_blackout:g}, "
                 f"blur_to_blackout_seconds={self.blur_to_blackout_seconds}, away_grace_seconds={self.away_grace_seconds}, "
                 f"edge_margin={self.edge_margin:g}, degenerate_grace_frames={self.degenerate_grace_frames}, "
-                f"presence_only={self.presence_only}")
+                f"presence_only={self.presence_only}, full_turn_grace_seconds={self.full_turn_grace_seconds}, "
+                f"yaw_hysteresis={self.yaw_hysteresis:g}")
 
 
 def write_capture_result(path, result):
@@ -922,6 +931,9 @@ class ShieldWorker(QThread):
         self.capture_speed = max(1, min(4, int(capture_speed)))
         self._look_away = ContinuousLookAway(look_away_delay_seconds, self._sens.blur_to_blackout_seconds)
         self._invalid_streak = 0
+        self._yaw_latched = False
+        self._full_turn_since = None
+        self._full_turn_last = 0.0
         self._presence_loss_since = None
         self._presence_in_grace = False
 
@@ -1071,7 +1083,18 @@ class ShieldWorker(QThread):
         if sens.presence_only:
             # A face in frame is presence; only a missing face matters here.
             return "clear"
-        state, reason = classify_gaze_with_reason(landmarks, sens.yaw_blur, sens.yaw_blackout, sens.edge_margin)
+        yaw_blur = sens.yaw_blur * (1.0 - sens.yaw_hysteresis) if self._yaw_latched else sens.yaw_blur
+        state, reason = classify_gaze_with_reason(landmarks, yaw_blur, sens.yaw_blackout, sens.edge_margin)
+        self._yaw_latched = reason in ("yaw", "full_turn")
+        if reason == "full_turn" and sens.full_turn_grace_seconds > 0:
+            now = time.monotonic()
+            if self._full_turn_since is None or not 0 <= now - self._full_turn_last <= 2.0:
+                self._full_turn_since = now
+            self._full_turn_last = now
+            if now - self._full_turn_since < sens.full_turn_grace_seconds:
+                state = "blur"
+        else:
+            self._full_turn_since = None
         if reason == "invalid" and sens.degenerate_grace_frames > 0:
             # Brief landmark glitches are a soft blur first; only a sustained
             # run of unusable landmarks becomes the protective blackout.
@@ -1591,6 +1614,8 @@ class ShieldApp(QObject):
         parser.add_argument('--edge-margin', type=float, default=0.02)
         parser.add_argument('--degenerate-grace-frames', type=int, default=0)
         parser.add_argument('--presence-only', action='store_true')
+        parser.add_argument('--full-turn-grace-seconds', type=int, default=0)
+        parser.add_argument('--yaw-hysteresis', type=float, default=0.0)
         parser.add_argument('--device-wake-multiplier', type=int, default=2)
         parser.add_argument('--multi-face-wake-multiplier', type=int, default=2)
         parser.add_argument('--buffer-frames', type=int, default=6)
@@ -1629,7 +1654,8 @@ class ShieldApp(QObject):
             yaw_blur=self.args.yaw_blur_ratio, yaw_blackout=self.args.yaw_blackout_ratio,
             blur_to_blackout_seconds=self.args.escalate_blackout_seconds,
             away_grace_seconds=self.args.away_grace_seconds, edge_margin=self.args.edge_margin,
-            degenerate_grace_frames=self.args.degenerate_grace_frames, presence_only=self.args.presence_only)
+            degenerate_grace_frames=self.args.degenerate_grace_frames, presence_only=self.args.presence_only,
+            full_turn_grace_seconds=self.args.full_turn_grace_seconds, yaw_hysteresis=self.args.yaw_hysteresis)
         log(f"Shield sensitivity: look_away_delay_seconds={self.args.look_away_delay_seconds}, {self.sensitivity.describe()}")
 
         # Defaults if no flags set (default to basic eye tracker behavior)
@@ -1797,7 +1823,8 @@ if __name__ == "__main__":
         foreach ($sensitivity in @(
             @('YawBlurRatio', '--yaw-blur-ratio'), @('YawBlackoutRatio', '--yaw-blackout-ratio'),
             @('EscalateBlackoutSeconds', '--escalate-blackout-seconds'), @('AwayGraceSeconds', '--away-grace-seconds'),
-            @('EdgeMargin', '--edge-margin'), @('DegenerateGraceFrames', '--degenerate-grace-frames'))) {
+            @('EdgeMargin', '--edge-margin'), @('DegenerateGraceFrames', '--degenerate-grace-frames'),
+            @('FullTurnGraceSeconds', '--full-turn-grace-seconds'), @('YawHysteresis', '--yaw-hysteresis'))) {
             if ($PSBoundParameters.ContainsKey($sensitivity[0])) {
                 $pythonArgs += $sensitivity[1]
                 $pythonArgs += ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $PSBoundParameters[$sensitivity[0]]))

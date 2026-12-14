@@ -15,18 +15,18 @@ if ((Get-PrivacyShieldNativeOptions -CommandLine "$noChecks --detector-options-e
 if ($null -ne (Get-PrivacyShieldNativeOptions -CommandLine "$noChecks --detector-options-explicit --detector-options-explicit")) { throw 'Duplicate detector options marker must be rejected.' }
 # Local look-away sensitivity flags are launch-only. Get-PrivacyShieldNativeOptions feeds the closed,
 # deny-unknown-fields Fleet ShieldNativeOptions contract, so it must neither report nor trip over them.
-$sens = "$base --look-away-delay-seconds 2 --yaw-blur-ratio 0.18 --yaw-blackout-ratio 0.46 --escalate-blackout-seconds 10 --away-grace-seconds 5 --edge-margin 0.01 --degenerate-grace-frames 6 --presence-only"
+$sens = "$base --look-away-delay-seconds 2 --yaw-blur-ratio 0.18 --yaw-blackout-ratio 0.46 --escalate-blackout-seconds 10 --away-grace-seconds 5 --edge-margin 0.01 --degenerate-grace-frames 6 --full-turn-grace-seconds 8 --yaw-hysteresis 0.2 --presence-only"
 $withSens = Get-PrivacyShieldNativeOptions -CommandLine $sens
 if ($null -eq $withSens) { throw 'Sensitivity flags must not make the native options unreadable.' }
 $expectedKeys = (Get-PrivacyShieldNativeOptions -CommandLine "$base --look-away-delay-seconds 2").Keys | Sort-Object
 $actualKeys = $withSens.Keys | Sort-Object
 if (($expectedKeys -join ',') -ne ($actualKeys -join ',')) { throw "Sensitivity flags leaked into the native options: $($actualKeys -join ',')" }
 if ($withSens.lookAwayDelaySeconds -ne 2) { throw 'The delay must still be read back alongside sensitivity flags.' }
-foreach ($flag in '--yaw-blur-ratio', '--yaw-blackout-ratio', '--escalate-blackout-seconds', '--away-grace-seconds', '--edge-margin', '--degenerate-grace-frames', '--presence-only') {
+foreach ($flag in '--yaw-blur-ratio', '--yaw-blackout-ratio', '--escalate-blackout-seconds', '--away-grace-seconds', '--edge-margin', '--degenerate-grace-frames', '--full-turn-grace-seconds', '--yaw-hysteresis', '--presence-only') {
     if (" $flag 1" -match '(?:^|\s)--blur-(?:gaze|faces|phone)(?:\s|$)') { throw "$flag must not look like a blur-mode flag to Get-PrivacyShieldStatus." }
 }
 $startParams = (Get-Command Start-PrivacyShield).Parameters
-foreach ($name in 'YawBlurRatio', 'YawBlackoutRatio', 'EscalateBlackoutSeconds', 'AwayGraceSeconds', 'EdgeMargin', 'DegenerateGraceFrames', 'PresenceOnly') {
+foreach ($name in 'YawBlurRatio', 'YawBlackoutRatio', 'EscalateBlackoutSeconds', 'AwayGraceSeconds', 'EdgeMargin', 'DegenerateGraceFrames', 'FullTurnGraceSeconds', 'YawHysteresis', 'PresenceOnly') {
     if (-not $startParams.ContainsKey($name)) { throw "Start-PrivacyShield is missing -$name." }
 }
 # Omitted sensitivity parameters must not be forwarded (older callers and Fleet starts keep the strict defaults).

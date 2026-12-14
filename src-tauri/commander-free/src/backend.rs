@@ -5259,6 +5259,13 @@ pub async fn run_backend_script(
                 let delay = crate::fleet_agent::effective_shield_look_away_delay(&settings, active.map(|policy| policy.0))?;
                 set_shield_parameter(&mut params, "LookAwayDelaySeconds", delay.to_string());
                 enforce_shield_look_away_detection(&mut params, active.map(|policy| policy.1));
+                // Fleet-bound machines keep the detector's strict defaults; local ones use the saved profile.
+                crate::shield_sensitivity::apply_start_params(
+                    &mut params,
+                    settings.app.local_privacy_shield_sensitivity.as_ref(),
+                    settings.app.local_privacy_shield_look_away_delay_seconds,
+                    matches!(profile, LocalShieldStartProfile::FleetBound(_)),
+                );
                 if let Some(policy) = active {
                     set_shield_parameter(&mut params, "CaptureOnDevice", policy.2.to_string());
                     set_shield_parameter(&mut params, "CaptureOnMultiFace", policy.3.to_string());

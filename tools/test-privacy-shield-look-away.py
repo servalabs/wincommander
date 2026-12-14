@@ -329,8 +329,8 @@ def _points(yaw=0.0, left=0.25, right=0.75, top=0.3, chin=0.7):
 
 
 STRICT = dict(yaw_blur=0.12, yaw_blackout=0.46, edge_margin=0.02)
-BALANCED = dict(look_away_delay=2, sens=dict(yaw_blur=0.18, yaw_blackout=0.46, blur_to_blackout_seconds=10,
-                away_grace_seconds=5, edge_margin=0.01, degenerate_grace_frames=6))
+BALANCED = dict(look_away_delay=3, sens=dict(yaw_blur=0.20, yaw_blackout=0.50, blur_to_blackout_seconds=30,
+                away_grace_seconds=15, edge_margin=0.01, degenerate_grace_frames=8, full_turn_grace_seconds=8, yaw_hysteresis=0.2))
 
 
 class SensitivityTests(unittest.TestCase):
@@ -344,7 +344,9 @@ class SensitivityTests(unittest.TestCase):
         self.classify = _load(_node("classify_gaze_with_reason"), extra={"np": SimpleNamespace(isfinite=math.isfinite)})["classify_gaze_with_reason"]
         self.gaze_state = _load(_node("GazeState", ast.ClassDef))["GazeState"]
         self.worker_methods = _load(_node("_observe_missing_face", owner=worker), _node("_check_gaze", owner=worker),
-            extra={"classify_gaze_with_reason": self.classify, "os": __import__("os"), "log": lambda _: None})
+            extra={"classify_gaze_with_reason": self.classify, "os": __import__("os"), "log": lambda _: None,
+                   "time": SimpleNamespace(monotonic=lambda: self.clock[0])})
+        self.clock = [0.0]
 
     def make_detector(self, sens=None, delay=0, buffer_frames=1):
         sens = self.sens_cls(**(sens or {}))
@@ -352,7 +354,7 @@ class SensitivityTests(unittest.TestCase):
             _sens=sens, _device_detected_streak=0, _multi_face_detected_streak=0, _no_face_detected_streak=0,
             _face_recovery_streak=0, _presence_loss_active=False, _presence_loss_since=None, _presence_in_grace=False,
             _look_away=ContinuousLookAway(delay, sens.blur_to_blackout_seconds), _gaze=self.gaze_state(buffer_frames),
-            _invalid_streak=0, _debug_gaze_reason=None, _debug_gaze_events=0, _is_locked=False, _lock_reason="",
+            _invalid_streak=0, _yaw_latched=False, _full_turn_since=None, _full_turn_last=0.0, _debug_gaze_reason=None, _debug_gaze_events=0, _is_locked=False, _lock_reason="",
             phone=False, faces=[_points()])
         detector.obj_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(detections=[SimpleNamespace(categories=[SimpleNamespace(category_name="cell phone")])] if detector.phone else []))
         detector.face_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=detector.faces))
@@ -361,6 +363,7 @@ class SensitivityTests(unittest.TestCase):
         return detector
 
     def run_frame(self, detector, now):
+        self.clock[0] = now
         env = {"self": detector, "mp_image": object(), "is_clear": True, "reason": "", "time": SimpleNamespace(monotonic=lambda: now),
                "now_ts": now, "log": lambda _: None}
         exec(detect_code, env)
@@ -379,6 +382,7 @@ class SensitivityTests(unittest.TestCase):
         self.assertEqual((sens.yaw_blur, sens.yaw_blackout, sens.blur_to_blackout_seconds, sens.away_grace_seconds,
                           sens.edge_margin, sens.degenerate_grace_frames, sens.presence_only),
                          (0.12, 0.46, 0, 0, 0.02, 0, False))
+        self.assertEqual((sens.full_turn_grace_seconds, sens.yaw_hysteresis), (0, 0.0))
 
     def test_strict_classifier_matches_the_legacy_function_everywhere(self):
         nan = float("nan")
@@ -410,21 +414,21 @@ class SensitivityTests(unittest.TestCase):
     # ---- Turn tolerance, delay, jitter -------------------------------------------------------------
     def test_balanced_ignores_small_turns_that_strict_blurs(self):
         detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
-        detector.faces = [_points(0.15)]
+        detector.faces = [_points(0.17)]
         self.assertEqual({v for v in self.timeline(detector, 30).values()}, {""})
         strict = self.make_detector()
-        strict.faces = [_points(0.15)]
+        strict.faces = [_points(0.17)]
         self.assertEqual(self.run_frame(strict, 100.0), "LOOK AWAY")
 
     def test_look_away_grace_then_blur_then_timeout_blackout(self):
         detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
         detector.faces = [_points(0.25)]
-        reasons = self.timeline(detector, 14)
-        self.assertEqual(reasons[1.9], "")
-        self.assertEqual(reasons[2.0], "LOOK AWAY")
-        self.assertEqual(reasons[11.9], "LOOK AWAY")
-        self.assertEqual(reasons[12.0], "LOOK AWAY (TIMEOUT)")
-        self.assertEqual(reasons[14.0], "LOOK AWAY (TIMEOUT)")
+        reasons = self.timeline(detector, 35)
+        self.assertEqual(reasons[2.9], "")
+        self.assertEqual(reasons[3.0], "LOOK AWAY")
+        self.assertEqual(reasons[32.9], "LOOK AWAY")
+        self.assertEqual(reasons[33.0], "LOOK AWAY (TIMEOUT)")
+        self.assertEqual(reasons[35.0], "LOOK AWAY (TIMEOUT)")
 
     def test_jitter_back_to_the_screen_restarts_the_grace(self):
         detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
@@ -440,16 +444,44 @@ class SensitivityTests(unittest.TestCase):
 
     def test_zero_escalation_never_blacks_out_a_blur(self):
         sens = dict(BALANCED["sens"], blur_to_blackout_seconds=0)
-        detector = self.make_detector(sens, 2)
+        detector = self.make_detector(sens, 3)
         detector.faces = [_points(0.25)]
         reasons = self.timeline(detector, 120, step=0.5)
-        self.assertEqual({v for k, v in reasons.items() if k >= 2.0}, {"LOOK AWAY"})
+        self.assertEqual({v for k, v in reasons.items() if k >= 3.0}, {"LOOK AWAY"})
 
-    def test_full_turn_stays_instant_and_independent_of_the_grace(self):
+    def test_full_turn_without_a_grace_is_still_an_instant_blackout(self):
+        detector = self.make_detector(dict(BALANCED["sens"], full_turn_grace_seconds=0), BALANCED["look_away_delay"])
+        detector.faces = [_points(0.6)]
+        self.assertEqual(self.timeline(detector, 0.5)[0.2], "LOOK AWAY (FULL TURN)")
+
+    def test_second_monitor_turn_is_a_soft_look_away_before_the_full_turn_blackout(self):
         detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
-        detector.faces = [_points(0.5)]
-        reasons = self.timeline(detector, 0.5)
-        self.assertEqual(reasons[0.2], "LOOK AWAY (FULL TURN)")
+        detector.faces = [_points(0.6)]
+        reasons = self.timeline(detector, 9)
+        self.assertEqual({v for k, v in reasons.items() if k < 3.0}, {""})
+        self.assertEqual({v for k, v in reasons.items() if 3.0 <= k < 8.0}, {"LOOK AWAY"})
+        self.assertEqual(reasons[8.3], "LOOK AWAY (FULL TURN)")
+        detector.faces = [_points(0.02)]  # turning back before the grace ends never blacks out
+        fresh = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        fresh.faces = [_points(0.6)]
+        seen = [self.run_frame(fresh, 100 + i * 0.1) for i in range(60)]
+        fresh.faces = [_points(0.02)]
+        seen += [self.run_frame(fresh, 106 + i * 0.1) for i in range(10)]
+        self.assertNotIn("LOOK AWAY (FULL TURN)", seen)
+        self.assertEqual(seen[-1], "")
+
+    def test_hysteresis_keeps_a_blur_until_the_head_is_clearly_back(self):
+        detector = self.make_detector(BALANCED["sens"], 0)
+        gaze = lambda yaw: self.worker_methods["_check_gaze"](detector, _points(yaw))
+        self.assertEqual(gaze(0.19), "clear")
+        self.assertEqual(gaze(0.21), "blur")
+        self.assertEqual(gaze(0.17), "blur")     # below 0.20 but above 0.20 * (1 - 0.2)
+        self.assertEqual(gaze(0.15), "clear")
+        self.assertEqual(gaze(0.17), "clear")    # must cross the full threshold again
+        strict = self.make_detector()
+        strict_gaze = lambda yaw: self.worker_methods["_check_gaze"](strict, _points(yaw))
+        self.assertEqual(strict_gaze(0.13), "blur")
+        self.assertEqual(strict_gaze(0.115), "clear")  # strict has no hysteresis
 
     # ---- Multi-face and phone are instant in every mode ---------------------------------------------
     def test_multi_face_and_phone_are_instant_blackouts_in_every_mode(self):
@@ -465,13 +497,13 @@ class SensitivityTests(unittest.TestCase):
     def test_presence_grace_blurs_after_the_delay_then_blacks_out(self):
         detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
         detector.faces = []
-        reasons = self.timeline(detector, 7)
+        reasons = self.timeline(detector, 17)
         self.assertEqual(reasons[0.5], "")    # latched; the look-away delay still applies
-        self.assertEqual(reasons[2.4], "")
-        self.assertEqual(reasons[2.5], "PRESENCE LOST (GRACE)")
-        self.assertEqual(reasons[5.4], "PRESENCE LOST (GRACE)")
-        self.assertEqual(reasons[5.5], "PRESENCE LOST")
-        self.assertEqual(reasons[7.0], "PRESENCE LOST")
+        self.assertEqual(reasons[3.4], "")
+        self.assertEqual(reasons[3.5], "PRESENCE LOST (GRACE)")
+        self.assertEqual(reasons[15.4], "PRESENCE LOST (GRACE)")
+        self.assertEqual(reasons[15.5], "PRESENCE LOST")
+        self.assertEqual(reasons[17.0], "PRESENCE LOST")
 
     def test_presence_grace_reasons_keep_the_presence_class_and_presentation(self):
         presentation = _load(_node("overlay_presentation"))["overlay_presentation"]
@@ -486,9 +518,9 @@ class SensitivityTests(unittest.TestCase):
     def test_returning_before_the_grace_ends_clears_the_blur_without_a_blackout(self):
         detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
         detector.faces = []
-        self.timeline(detector, 4.0)
+        self.timeline(detector, 6.0)
         detector.faces = [_points()]
-        now = 104.1
+        now = 106.1
         seen = []
         for _ in range(20):
             seen.append(self.run_frame(detector, now)); now += 0.1
@@ -512,8 +544,8 @@ class SensitivityTests(unittest.TestCase):
         graced = self.make_detector(BALANCED["sens"], 0, buffer_frames=1)
         graced.faces = [degenerate]
         reasons = [self.run_frame(graced, 100 + i * 0.1) for i in range(14)]
-        self.assertEqual(set(reasons[:6]), {"LOOK AWAY"})      # six soft-blur frames
-        self.assertNotIn("LOOK AWAY (FULL TURN)", reasons[:8])
+        self.assertEqual(set(reasons[:8]), {"LOOK AWAY"})      # eight soft-blur frames
+        self.assertNotIn("LOOK AWAY (FULL TURN)", reasons[:9])
         self.assertEqual(reasons[-1], "LOOK AWAY (FULL TURN)")
         graced.faces = [_points()]
         self.run_frame(graced, 102.0)
@@ -525,14 +557,15 @@ class SensitivityTests(unittest.TestCase):
             detector.faces = [face]
             self.assertEqual({v for v in self.timeline(detector, 5, 0.25).values()}, {""})
         detector.faces = []
-        reasons = self.timeline(detector, 8.0, start=300.0)
-        self.assertEqual(reasons[8.0], "PRESENCE LOST")
+        reasons = self.timeline(detector, 16.0, start=300.0)
+        self.assertEqual(reasons[16.0], "PRESENCE LOST")
 
     def test_unsafe_values_are_clamped_or_defaulted(self):
         sens = self.sens_cls(yaw_blur=float("nan"), yaw_blackout="x", blur_to_blackout_seconds=-5,
                              away_grace_seconds=10**6, edge_margin=9, degenerate_grace_frames=500)
         self.assertEqual((sens.yaw_blur, sens.yaw_blackout, sens.blur_to_blackout_seconds), (0.12, 0.46, 0))
         self.assertEqual((sens.away_grace_seconds, sens.edge_margin, sens.degenerate_grace_frames), (120, 0.05, 60))
+        self.assertEqual((sens.full_turn_grace_seconds, sens.yaw_hysteresis), (0, 0.0))
         inverted = self.sens_cls(yaw_blur=0.4, yaw_blackout=0.2)
         self.assertGreaterEqual(inverted.yaw_blackout, inverted.yaw_blur + 0.05 - 1e-9)
 
