@@ -10,6 +10,14 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Privacy Shield look-away sensitivity: choose Strict, Balanced, Relaxed or
+  Custom in the Privacy Shield card. Balanced is the new default on a PC that
+  is not Fleet-managed: small head movements are ignored, the screen blurs
+  after a short grace, blacks out after a longer look-away, and a missing face
+  blurs before it blacks out. Strict is the previous behaviour. A second person
+  or a phone in view still blacks the screen out immediately in every mode, and
+  a Fleet-managed PC keeps the previous behaviour. The confidence slider is
+  renamed "Phone detection confidence".
 - On a PC joined to an Active Directory domain, WinCommander no longer writes
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also

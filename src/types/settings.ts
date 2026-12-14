@@ -175,9 +175,28 @@ export interface RdpNode {
   username: string;
 }
 
+export type ShieldSensitivityMode = 'strict' | 'balanced' | 'relaxed' | 'custom';
+
+/** User-local look-away sensitivity (never written by Fleet). Mirrors `LocalShieldSensitivity` in
+ *  shield_sensitivity.rs; every field but `mode` is only used by `custom` (and `presenceOnly` by `relaxed`). */
+export interface LocalShieldSensitivity {
+  mode?: ShieldSensitivityMode | null;
+  yawBlur?: number | null;
+  yawBlackout?: number | null;
+  lookAwayDelaySeconds?: number | null;
+  blurToBlackoutSeconds?: number | null;
+  awayGraceSeconds?: number | null;
+  edgeMargin?: number | null;
+  degenerateGraceFrames?: number | null;
+  presenceOnly?: boolean | null;
+}
+
 export interface AppPreferences {
-  /** User-local look-away delay; independent of Fleet Shield policy. */
+  /** Legacy user-local look-away delay; read only as a migration input when
+   *  `localPrivacyShieldSensitivity` is absent. */
   localPrivacyShieldLookAwayDelaySeconds?: number | null;
+  /** User-local look-away sensitivity profile; absent means Balanced. */
+  localPrivacyShieldSensitivity?: LocalShieldSensitivity | null;
   theme: 'dark' | 'light';
   firstRunComplete: boolean;
   /** Whether the mandatory first-run spotlight tour has been completed.
