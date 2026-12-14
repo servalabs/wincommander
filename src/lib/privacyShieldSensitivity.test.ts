@@ -12,10 +12,13 @@ describe("Privacy Shield look-away sensitivity presets", () => {
     const { strict, balanced, relaxed } = SHIELD_SENSITIVITY_PRESETS;
     expect([strict.yawBlur, strict.yawBlackout, strict.lookAwayDelaySeconds, strict.blurToBlackoutSeconds, strict.awayGraceSeconds, strict.edgeMargin, strict.degenerateGraceFrames, strict.presenceOnly])
       .toEqual([0.12, 0.46, 0, 0, 0, 0.02, 0, false]);
+    expect([strict.fullTurnGraceSeconds, strict.yawHysteresis]).toEqual([0, 0]);
     expect([balanced.yawBlur, balanced.yawBlackout, balanced.lookAwayDelaySeconds, balanced.blurToBlackoutSeconds, balanced.awayGraceSeconds, balanced.edgeMargin, balanced.degenerateGraceFrames])
-      .toEqual([0.18, 0.46, 2, 10, 5, 0.01, 6]);
+      .toEqual([0.2, 0.5, 3, 30, 15, 0.01, 8]);
+    expect([balanced.fullTurnGraceSeconds, balanced.yawHysteresis]).toEqual([8, 0.2]);
     expect([relaxed.yawBlur, relaxed.yawBlackout, relaxed.lookAwayDelaySeconds, relaxed.blurToBlackoutSeconds, relaxed.awayGraceSeconds, relaxed.edgeMargin, relaxed.degenerateGraceFrames])
-      .toEqual([0.25, 0.5, 4, 10, 10, 0, 12]);
+      .toEqual([0.28, 0.55, 6, 60, 30, 0, 15]);
+    expect([relaxed.fullTurnGraceSeconds, relaxed.yawHysteresis]).toEqual([15, 0.2]);
   });
 
   test("an unset preference is Balanced, and the legacy delay migrates onto the strict thresholds", () => {
@@ -41,9 +44,9 @@ describe("Privacy Shield look-away sensitivity presets", () => {
   });
 
   test("custom values are clamped, blank fields use Balanced and blackout stays above blur", () => {
-    const wild = resolveShieldSensitivity({ mode: "custom", yawBlur: 9, yawBlackout: Number.NaN, lookAwayDelaySeconds: 999, blurToBlackoutSeconds: -4, awayGraceSeconds: 999, edgeMargin: 5, degenerateGraceFrames: 999 });
-    expect([wild.yawBlur, wild.yawBlackout, wild.lookAwayDelaySeconds, wild.blurToBlackoutSeconds, wild.awayGraceSeconds, wild.edgeMargin, wild.degenerateGraceFrames])
-      .toEqual([0.35, 0.46, 30, 0, 60, 0.03, 30]);
+    const wild = resolveShieldSensitivity({ mode: "custom", yawBlur: 9, yawBlackout: Number.NaN, lookAwayDelaySeconds: 999, blurToBlackoutSeconds: -4, awayGraceSeconds: 999, edgeMargin: 5, degenerateGraceFrames: 999, fullTurnGraceSeconds: 999 });
+    expect([wild.yawBlur, wild.yawBlackout, wild.lookAwayDelaySeconds, wild.blurToBlackoutSeconds, wild.awayGraceSeconds, wild.edgeMargin, wild.degenerateGraceFrames, wild.fullTurnGraceSeconds])
+      .toEqual([0.35, 0.5, 30, 0, 60, 0.03, 30, 30]);
     const blank = resolveShieldSensitivity({ mode: "custom" });
     expect(blank).toEqual({ ...SHIELD_SENSITIVITY_PRESETS.balanced, mode: "custom" });
     const tight = resolveShieldSensitivity({ mode: "custom", yawBlur: 0.33, yawBlackout: 0.34 });
@@ -54,8 +57,8 @@ describe("Privacy Shield look-away sensitivity presets", () => {
     const edited = editShieldSensitivity(SHIELD_SENSITIVITY_PRESETS.relaxed, { lookAwayDelaySeconds: 9 });
     expect(edited.mode).toBe("custom");
     expect(edited.lookAwayDelaySeconds).toBe(9);
-    expect(edited.yawBlur).toBe(0.25);
-    expect(edited.awayGraceSeconds).toBe(10);
+    expect(edited.yawBlur).toBe(0.28);
+    expect(edited.awayGraceSeconds).toBe(30);
   });
 
   test("picking a preset restores its values and keeps presence-only only where it applies", () => {

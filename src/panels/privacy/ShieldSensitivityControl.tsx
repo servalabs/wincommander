@@ -18,8 +18,8 @@ import type { ShieldSensitivityMode } from "../../types/settings";
 
 const MODE_SUMMARY: Record<ShieldSensitivityMode, string> = {
     strict: "Blurs the moment you turn even slightly away. Best for shared or public spaces.",
-    balanced: "Ignores small head movements; blurs after a couple of seconds away and blacks out after a longer absence.",
-    relaxed: "Most forgiving: a larger turn and a longer grace before anything happens.",
+    balanced: "Everyday use: glances at a keyboard, notes or a second monitor, a sneeze or leaning back do nothing. The screen blurs after a few seconds of looking away and blacks out after a longer absence.",
+    relaxed: "Most forgiving: a bigger turn and longer grace before anything happens.",
     custom: "Your own values. Changing any slider below switches to Custom.",
 };
 
@@ -102,6 +102,8 @@ export default function ShieldSensitivityControl({ running, fleetManaged }: { ru
                         onChange={(v) => edit({ blurToBlackoutSeconds: v })} />
                     <TuneSlider label="Away from desk grace" value={seconds(profile.awayGraceSeconds)} {...LIMITS.awayGraceSeconds} current={profile.awayGraceSeconds} disabled={locked}
                         onChange={(v) => edit({ awayGraceSeconds: v })} />
+                    <TuneSlider label="Full-turn grace (e.g. second monitor)" value={seconds(profile.fullTurnGraceSeconds)} {...LIMITS.fullTurnGraceSeconds} current={profile.fullTurnGraceSeconds} disabled={locked}
+                        onChange={(v) => edit({ fullTurnGraceSeconds: v })} />
                     <TuneSlider label="Frame-edge margin" value={`${(profile.edgeMargin * 100).toFixed(1)}%`} {...LIMITS.edgeMargin} current={profile.edgeMargin} disabled={locked}
                         onChange={(v) => edit({ edgeMargin: v })} />
                     <TuneSlider label="Unclear-face grace (frames)" value={`${profile.degenerateGraceFrames}`} {...LIMITS.degenerateGraceFrames} current={profile.degenerateGraceFrames} disabled={locked}

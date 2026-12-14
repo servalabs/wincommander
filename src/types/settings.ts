@@ -189,6 +189,7 @@ export interface LocalShieldSensitivity {
   edgeMargin?: number | null;
   degenerateGraceFrames?: number | null;
   presenceOnly?: boolean | null;
+  fullTurnGraceSeconds?: number | null;
 }
 
 export interface AppPreferences {

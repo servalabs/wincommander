@@ -12,15 +12,18 @@ export interface ResolvedShieldSensitivity {
   edgeMargin: number;
   degenerateGraceFrames: number;
   presenceOnly: boolean;
+  fullTurnGraceSeconds: number;
+  /** Not user-editable: 0 for Strict, otherwise the Balanced value. */
+  yawHysteresis: number;
 }
 
 type PresetMode = Exclude<ShieldSensitivityMode, "custom">;
 
 /** Strict reproduces the detector's original constants exactly. */
 export const SHIELD_SENSITIVITY_PRESETS: Record<PresetMode, ResolvedShieldSensitivity> = {
-  strict: { mode: "strict", yawBlur: 0.12, yawBlackout: 0.46, lookAwayDelaySeconds: 0, blurToBlackoutSeconds: 0, awayGraceSeconds: 0, edgeMargin: 0.02, degenerateGraceFrames: 0, presenceOnly: false },
-  balanced: { mode: "balanced", yawBlur: 0.18, yawBlackout: 0.46, lookAwayDelaySeconds: 2, blurToBlackoutSeconds: 10, awayGraceSeconds: 5, edgeMargin: 0.01, degenerateGraceFrames: 6, presenceOnly: false },
-  relaxed: { mode: "relaxed", yawBlur: 0.25, yawBlackout: 0.5, lookAwayDelaySeconds: 4, blurToBlackoutSeconds: 10, awayGraceSeconds: 10, edgeMargin: 0, degenerateGraceFrames: 12, presenceOnly: false },
+  strict: { mode: "strict", yawBlur: 0.12, yawBlackout: 0.46, lookAwayDelaySeconds: 0, blurToBlackoutSeconds: 0, awayGraceSeconds: 0, edgeMargin: 0.02, degenerateGraceFrames: 0, presenceOnly: false, fullTurnGraceSeconds: 0, yawHysteresis: 0 },
+  balanced: { mode: "balanced", yawBlur: 0.2, yawBlackout: 0.5, lookAwayDelaySeconds: 3, blurToBlackoutSeconds: 30, awayGraceSeconds: 15, edgeMargin: 0.01, degenerateGraceFrames: 8, presenceOnly: false, fullTurnGraceSeconds: 8, yawHysteresis: 0.2 },
+  relaxed: { mode: "relaxed", yawBlur: 0.28, yawBlackout: 0.55, lookAwayDelaySeconds: 6, blurToBlackoutSeconds: 60, awayGraceSeconds: 30, edgeMargin: 0, degenerateGraceFrames: 15, presenceOnly: false, fullTurnGraceSeconds: 15, yawHysteresis: 0.2 },
 };
 
 export const SHIELD_SENSITIVITY_MODES: readonly ShieldSensitivityMode[] = ["strict", "balanced", "relaxed", "custom"];
@@ -34,6 +37,7 @@ export const SHIELD_SENSITIVITY_LIMITS = {
   awayGraceSeconds: { min: 0, max: 60, step: 1 },
   edgeMargin: { min: 0, max: 0.03, step: 0.005 },
   degenerateGraceFrames: { min: 0, max: 30, step: 1 },
+  fullTurnGraceSeconds: { min: 0, max: 30, step: 1 },
 } as const;
 
 const MIN_BLACKOUT_GAP = 0.05;
@@ -69,6 +73,8 @@ function customProfile(stored: LocalShieldSensitivity): ResolvedShieldSensitivit
     edgeMargin: clampNumber(stored.edgeMargin, limits.edgeMargin.min, limits.edgeMargin.max, base.edgeMargin),
     degenerateGraceFrames: clampInteger(stored.degenerateGraceFrames, limits.degenerateGraceFrames.min, limits.degenerateGraceFrames.max, base.degenerateGraceFrames),
     presenceOnly: stored.presenceOnly === true,
+    fullTurnGraceSeconds: clampInteger(stored.fullTurnGraceSeconds, limits.fullTurnGraceSeconds.min, limits.fullTurnGraceSeconds.max, base.fullTurnGraceSeconds),
+    yawHysteresis: base.yawHysteresis,
   });
 }
 
@@ -102,13 +108,13 @@ export function shieldSensitivityToStored(profile: ResolvedShieldSensitivity): L
   if (profile.mode !== "custom") {
     return {
       mode: profile.mode, yawBlur: null, yawBlackout: null, lookAwayDelaySeconds: null, blurToBlackoutSeconds: null,
-      awayGraceSeconds: null, edgeMargin: null, degenerateGraceFrames: null, presenceOnly,
+      awayGraceSeconds: null, edgeMargin: null, degenerateGraceFrames: null, presenceOnly, fullTurnGraceSeconds: null,
     };
   }
   return {
     mode: "custom", yawBlur: profile.yawBlur, yawBlackout: profile.yawBlackout, lookAwayDelaySeconds: profile.lookAwayDelaySeconds,
     blurToBlackoutSeconds: profile.blurToBlackoutSeconds, awayGraceSeconds: profile.awayGraceSeconds, edgeMargin: profile.edgeMargin,
-    degenerateGraceFrames: profile.degenerateGraceFrames, presenceOnly,
+    degenerateGraceFrames: profile.degenerateGraceFrames, presenceOnly, fullTurnGraceSeconds: profile.fullTurnGraceSeconds,
   };
 }
 
