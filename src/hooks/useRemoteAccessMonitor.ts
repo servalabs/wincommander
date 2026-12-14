@@ -25,6 +25,8 @@ export default function useRemoteAccessMonitor(
   enabled: boolean,
   toolOverrides: Record<string, boolean> | null,
   onStartupRearm?: (operation: StartupProtectionOperation, succeeded: boolean) => void,
+  /** Licence state; null while it is still loading. */
+  paid: boolean | null = true,
 ) {
   const lastReconciled = useRef<string>("");
 
@@ -40,6 +42,14 @@ export default function useRemoteAccessMonitor(
     const reconcile = async () => {
       if (cancelled) return;
       try {
+        if (!paid) {
+          // Without a licence nothing can be started. Stop is still allowed,
+          // and only the Pro sidecar can be running anything.
+          const pro = await invoke<{ installed?: boolean }>("get_pro_install_status");
+          if (cancelled || !pro?.installed) return;
+          await invoke("stop_remote_access_monitor").catch(() => {});
+          return;
+        }
         if (!enabled) {
           recordDiagnostic({ operationId, feature: "remote_access", action: "stop", stage: "sidecar", lifecycle: "applying", outcome: "started", severity: "info", retryability: "never", suggestedNextAction: "none", durationMs: Date.now() - startedAt, privacyClass: "restricted", context: { state: "disabled", retry_count: attempt } });
           await invoke("stop_remote_access_monitor");
@@ -75,12 +85,13 @@ export default function useRemoteAccessMonitor(
 
     // Skip only a previously successful reconciliation. A sidecar startup
     // race must not make an ON preference silently inert until settings move.
-    if (fingerprint === lastReconciled.current) return;
+    if (paid === null || (paid && fingerprint === lastReconciled.current)) return;
+    if (!paid) lastReconciled.current = "";
 
     void reconcile();
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [enabled, toolOverrides, onStartupRearm]);
+  }, [enabled, toolOverrides, onStartupRearm, paid]);
 }

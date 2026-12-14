@@ -112,8 +112,8 @@ const PRIVACY_TOGGLES_RAW: ToggleDef[] = [
     statusCmd: "Get-ClipboardHistoryStatus",
     minExperience: "standard",
     impact: "Clipboard history log stores everything you've copied",
-    radar: true,
-    radarRequiresAntiCleanup: true,
+    // "clipboardHistoryOff" (Secure + Expert) is the one Fix All offers.
+    excludeFromFixAll: true,
     safeDefault: true,
     radarCategory: "privacy",
     radarSeverity: "warning",

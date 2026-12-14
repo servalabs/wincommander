@@ -215,12 +215,13 @@ pub fn detect_head(b: &[u8]) -> Option<&'static str> {
 /// compatible brands when the major brand is the generic HEIF one.
 fn bmff_brand(b: &[u8]) -> &'static str {
     let size = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
-    let end = size.clamp(16, b.len());
-    let compatible: Vec<&[u8]> = b.get(16..end).unwrap_or(&[]).chunks_exact(4).collect();
+    // `get` yields nothing for a box shorter than 16 bytes or a head cut inside the header.
+    let brands = b.get(16..size.min(b.len())).unwrap_or_default();
+    let (compatible, _partial_brand) = brands.as_chunks::<4>();
     match &b[8..12] {
         b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" => "heic",
         b"mif1" | b"msf1" => {
-            if compatible.iter().any(|c| *c == b"avif" || *c == b"avis") {
+            if compatible.contains(b"avif") || compatible.contains(b"avis") {
                 "avif"
             } else {
                 "heic"

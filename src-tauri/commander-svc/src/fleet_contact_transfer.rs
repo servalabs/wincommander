@@ -122,7 +122,7 @@ pub(crate) fn handle(store: &FleetMachinePolicy, args: Value) -> Result<Value, &
                 || target
                     .len()
                     .checked_add(bytes.len())
-                    .map_or(true, |n| n > limit)
+                    .is_none_or(|n| n > limit)
             {
                 return Err("invalid_contact_chunk");
             }

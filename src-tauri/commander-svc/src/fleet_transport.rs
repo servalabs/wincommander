@@ -142,7 +142,7 @@ async fn attempt(
                 if body
                     .len()
                     .checked_add(chunk.len())
-                    .map_or(true, |size| size > crate::fleet_presence::MAX_RESPONSE)
+                    .is_none_or(|size| size > crate::fleet_presence::MAX_RESPONSE)
                 {
                     return Err(Outcome::Unverified);
                 }
@@ -240,7 +240,7 @@ async fn run_with<'a>(
         }
         if cached
             .as_ref()
-            .map_or(true, |(profile, _)| profile != &snapshot.profile)
+            .is_none_or(|(profile, _)| profile != &snapshot.profile)
         {
             let pins = fleet_agent_core::SpkiPinSet::from_hex_list_strict(&snapshot.profile.spki_pins);
             if !snapshot.profile.spki_pins.trim().is_empty() && pins.is_none() {

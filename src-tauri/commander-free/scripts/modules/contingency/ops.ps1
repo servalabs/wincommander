@@ -385,8 +385,10 @@ function Unlock-RDPAccess {
     Assert-IsAdmin
     try {
         Remove-NetFirewallRule -DisplayName 'WC-LockRDP' -EA SilentlyContinue
+        # Fleet's block has its own name; unlocking on this PC lifts it too.
+        Remove-NetFirewallRule -DisplayName 'WC-LockRDP-Fleet' -EA SilentlyContinue
         Remove-NetFirewallRule -DisplayName 'WC-RDP-Lock' -EA SilentlyContinue
-        $remaining = Get-NetFirewallRule -DisplayName 'WC-LockRDP' -ErrorAction SilentlyContinue
+        $remaining = Get-NetFirewallRule -DisplayName 'WC-LockRDP', 'WC-LockRDP-Fleet' -ErrorAction SilentlyContinue
         if ($remaining) { throw 'Firewall read-back still found the WC-LockRDP rule' }
         return @{ success = $true; locked = $false; ruleName = 'WC-LockRDP'; observed = $false }
     }
