@@ -104,6 +104,21 @@ pub struct ContentHit {
     pub tags: String,
 }
 
+/// How full the on-disk budget is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BudgetState {
+    /// Plenty of room (or no budget configured).
+    #[default]
+    Ok,
+    /// Compacting to reclaim space; still adding documents.
+    Near,
+    /// No new documents are added; removals and updates of indexed files still apply.
+    Full,
+    /// Set by the host, never by the engine: full, and the user has not yet decided what to do.
+    Paused,
+}
+
 /// Snapshot of indexer state, polled by the frontend.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IndexStatus {
@@ -112,6 +127,18 @@ pub struct IndexStatus {
     pub is_indexing: bool,
     pub last_error: Option<String>,
     pub index_size_bytes: u64,
+    /// Hard on-disk budget for all content indexes; 0 when none is configured.
+    #[serde(default)]
+    pub max_index_bytes: u64,
+    #[serde(default)]
+    pub budget_state: BudgetState,
+    /// Files not added in the last crawl (and since) because the budget or a document ceiling stopped new documents.
+    #[serde(default)]
+    pub skipped_for_budget: u64,
+    /// Files the last crawl found that content indexing could take (indexed + waiting).
+    /// With `skipped_for_budget` this gives the share of files that are searchable by content.
+    #[serde(default)]
+    pub eligible_files: u64,
 }
 
 /// Persisted configuration for the search engine.

@@ -42,6 +42,15 @@ pub mod error;
 pub mod extract;
 pub mod filters;
 pub mod index;
+pub mod limits;
+mod budget;
+mod budget_merge;
+mod crawl_queue;
+mod priority;
+#[cfg(test)]
+mod priority_tests;
+#[cfg(test)]
+mod budget_tests;
 mod coalesce;
 mod drain;
 mod housekeeping;
@@ -70,6 +79,8 @@ use std::thread;
 
 use tantivy::schema::Value;
 use tantivy::IndexWriter;
+
+pub use budget::{budget_state_for, index_dir_bytes, IndexBudget};
 
 use backend::{ForensicBackend, SemanticBackend};
 use chunk::chunk_doc;
@@ -1320,6 +1331,10 @@ impl SearchEngine {
     pub fn status(&self) -> IndexStatus {
         let mut status = self.status.lock().unwrap().clone();
         status.index_size_bytes = self.ci.size_on_disk();
+        let (max_index_bytes, skipped) = self.ci.budget_summary();
+        status.max_index_bytes = max_index_bytes;
+        status.skipped_for_budget = skipped;
+        status.budget_state = self.ci.budget_state();
         if self.watcher_invalid.load(Ordering::Acquire) {
             status.last_error = Some("Search changes require reconciliation; reopen search".into());
         }
@@ -1419,10 +1434,18 @@ impl SearchEngine {
                     return Ok(vec![]);
                 }
             }
+            // Only the preview is stored. A longer body is re-read from the file, and only
+            // on the restricted path, after the path checks above have passed.
+            let mut body = get_str(self.ci.f_preview);
+            if restricted && get_u64(self.ci.f_body_len) > body.len() as u64 {
+                if let Some(full) = self.reread_unchanged_body(&meta, get_u64(self.ci.f_revision_ns)) {
+                    body = full;
+                }
+            }
             let extracted = types::ExtractedDoc {
                 meta,
                 title: get_str(self.ci.f_title),
-                body: get_str(self.ci.f_body),
+                body,
                 props: types::DocProps {
                     author: get_str(self.ci.f_author),
                     doc_title: get_str(self.ci.f_doc_title),
@@ -1432,6 +1455,26 @@ impl SearchEngine {
             return Ok(chunk_doc(&extracted));
         }
         Ok(vec![])
+    }
+
+    /// Full extracted text, only if the file is still the revision that was indexed.
+    fn reread_unchanged_body(&self, meta: &FileMeta, indexed_revision: u64) -> Option<String> {
+        if indexed_revision == 0 || reconcile::revision_ns(&meta.path).ok() != Some(indexed_revision) {
+            return None;
+        }
+        extract::extract_text(meta.clone()).ok().map(|doc| doc.body)
+    }
+
+    /// Enforce a hard on-disk budget on this engine's index from now on.
+    pub fn set_budget(&self, budget: IndexBudget) {
+        self.ci.set_budget(budget);
+    }
+
+    /// Sweep, collect and compact, then report whether this index alone exceeds the
+    /// budget and should be rebuilt. Call after `set_budget`, before `start_indexing`.
+    pub fn needs_budget_rebuild(&self) -> bool {
+        self.ci.maintain_for_budget();
+        self.ci.exceeds_budget()
     }
 }
 
