@@ -75,7 +75,7 @@ export function indexCoverageSummary(status: IndexStatus | null): string | null 
 
 /** Text for a near-full or full index; null while there is room or the prompt is showing. */
 const FULL_NOTICE =
-  "Index is full: new files are not being added, so search inside files is partial. Names are still searched for every file. Raise the size limit or choose fewer folders.";
+  "Index is full: new files are not being added, so search inside files is partial. File-name search is not affected by this limit. Raise the size limit or choose fewer folders.";
 
 export function indexBudgetNotice(status: IndexStatus | null, promptShown = false): string | null {
   switch (status?.budget_state) {
@@ -94,6 +94,6 @@ export function indexBudgetNotice(status: IndexStatus | null, promptShown = fals
 /** The question asked when the index fills up. Never claims more than the figures show. */
 export function indexLimitPromptText(status: IndexStatus): string {
   const percent = indexedPercent(status);
-  const share = percent === null ? "" : `, ${percent}% of your files indexed`;
-  return `Search index reached its ${formatIndexBytes(status.max_index_bytes)} limit (${formatIndexBytes(status.index_size_bytes)} used${share}). New files are not being added. Searching by file name still covers every file; searching inside files is partial.`;
+  const share = percent === null ? "" : ` ${percent}% of your files are indexed.`;
+  return `Search index is full: ${formatIndexBytes(status.index_size_bytes)} of its ${formatIndexBytes(status.max_index_bytes)} limit used (some space is kept free for upkeep, so new files stop a little before the limit).${share} New files are not being added, so searching inside files is partial. File-name search is not affected by this limit.`;
 }

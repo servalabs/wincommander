@@ -13,7 +13,7 @@ import { mergeIndexedRoots, removeIndexedRoot } from "@/lib/searchFilesPanel";
 import { effectiveIndexBudget, effectiveIndexCeiling } from "@/lib/indexBudget";
 import type { ContentDisplayRow } from "@/lib/contentSearch";
 import type { Chunk, ContentHit, IndexStatus } from "@/types/wincmd-search";
-import type { FileSearchSettings } from "@/types/settings";
+import type { FileSearchSettings, SettingsPatch } from "@/types/settings";
 import { refreshSearchPrivacy, useSearchPrivacy } from "./useSearchPrivacy";
 import { mayShowSearchPath, searchPrivacyLease } from "@/lib/searchPrivacy";
 import type { ContentPrivacyStatus } from "@/lib/searchPrivacy";
@@ -194,14 +194,15 @@ export function useContentIndex(query: string, filterTokens: string): ContentInd
   const saveIndexLimits = useCallback(async (patch: Partial<FileSearchSettings>, resume: boolean) => {
     setManagementError(null);
     try {
-      const current = appSettings?.app?.fileSearch ?? { roots: [], exclusions: [], initialized: false };
-      await patchAppSettings({ app: { fileSearch: { ...current, ...patch } } });
+      // Only the changed keys: the backend also writes exclusions and the prompt choice itself.
+      // The type wants the whole object; the backend merges a partial one.
+      await patchAppSettings({ app: { fileSearch: patch } } as unknown as SettingsPatch);
       if (resume) await rescan();
       else setIndexRefresh((value) => value + 1);
     } catch {
       setManagementError("Could not save the index size limit. Try again.");
     }
-  }, [appSettings?.app?.fileSearch, patchAppSettings, rescan]);
+  }, [patchAppSettings, rescan]);
 
   const indexCeilingBytes = appSettings?.app?.fileSearch?.indexCeilingBytes;
   const maxIndexBytes = effectiveIndexBudget(appSettings?.app?.fileSearch?.maxIndexBytes, indexCeilingBytes);

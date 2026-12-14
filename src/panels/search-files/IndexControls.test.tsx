@@ -60,12 +60,12 @@ describe("always available index controls", () => {
     const paused = { indexed_docs: 900, pending_docs: 0, is_indexing: false, last_error: null, index_size_bytes: 1.6 * 1024 ** 3, max_index_bytes: 2 * 1024 ** 3, budget_state: "paused" as const, skipped_for_budget: 370, eligible_files: 1000 };
     const handlers = { onKeepIndexLimit: () => {}, onRaiseIndexLimit: () => {}, maxIndexBytes: 2 * 1024 ** 3 };
     const markup = render({ indexStatus: paused, ...handlers });
-    expect(markup).toContain("Search index reached its 2.0 GB limit");
-    expect(markup).toContain("63% of your files indexed");
+    expect(markup).toContain("Search index is full: 1.6 GB of its 2.0 GB limit used");
+    expect(markup).toContain("63% of your files are indexed");
     expect(markup).toContain("Keep 2.0 GB");
     for (const step of ["3 GB", "5 GB", "10 GB"]) expect(markup).toContain(`Raise limit to ${step}`);
     expect(markup).toContain("Choose folders");
-    expect(markup).toContain("file name still covers every file");
+    expect(markup).toContain("File-name search is not affected");
     // Once decided ("full"), only the quiet notice remains.
     const kept = render({ indexStatus: { ...paused, budget_state: "full" }, ...handlers });
     expect(kept).not.toContain("Keep 2.0 GB");

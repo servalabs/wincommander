@@ -65,6 +65,14 @@ not been validated in the named environment. Acceptance work is tracked in
   confirmed or run. The local operation history is a clearable
   display aid, not an audit log ([SECURITY.md](SECURITY.md)). Checked by
   reading the source; not exercised on Windows.
+- **Index format change (schema 8).** An ordinary index from an older build is
+  rebuilt once when the app next opens it for writing. Until then, and for any
+  reader that opens it without writing, the old index is reported as needing a
+  rebuild: this includes the Pro Fleet content-search reader, so Pro must be
+  built from a Free checkout at or after this change, and a VeraCrypt volume
+  mounted read-only keeps an index that cannot be read until one writable mount
+  rebuilds it. Checked in the source and the unit tests, not on an installed
+  upgrade.
 - **Content-index limit is local, and full means partial search.** The limit
   (default 2 GB) is a per-PC setting, not a Fleet policy. At 80 percent of it new
   files stop being added; files that were left out are only indexed after the user

@@ -15,8 +15,8 @@ lists only a selection of those changes.
   settings), stores only a 64 KB preview per file, caps large logs, data dumps and
   unknown-type files more tightly than documents, and by default skips dependency
   and build folders. Existing indexes are rebuilt once after the update. When the
-  limit is reached, new files stop being added and the app asks whether to keep the
-  limit, raise it (3, 5 or 10 GB) or choose folders; searching by file name is
+  index fills up (new files stop at about 80 percent of the limit, leaving room for
+  upkeep), the app asks whether to keep the limit, raise it (3, 5 or 10 GB) or choose folders; searching by file name is
   unaffected. When not every file fits, personal folders and recent, small
   documents are indexed first. Files left out and the share indexed are shown in
   the status. See [PERFORMANCE.md](PERFORMANCE.md#content-index-size) for measured sizes.

@@ -243,9 +243,9 @@ the backend and private component before execution.
   3 GB in Search Files settings; a higher step is offered only in the prompt that
   appears when the index fills). Only a short preview of each file is stored, large
   logs, data dumps and unknown-type files are capped tighter than documents, and
-  dependency and build folders are excluded by default. When the limit is reached
-  new files stop being added, the app asks whether to keep the limit, raise it or
-  choose folders, and name search still covers every file. With more files than fit,
+  dependency and build folders are excluded by default. When the index fills
+  (new files stop at about 80 percent of the limit, leaving room for upkeep), the app
+  asks whether to keep the limit, raise it or choose folders; file-name search is not affected by the limit. With more files than fit,
   the personal folders come first, then recent, small documents before old, large
   ones. Searching inside files is then partial; the status shows the share indexed.
 - Selected VeraCrypt folders keep filename/content indexes inside their mounted

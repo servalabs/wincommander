@@ -57,9 +57,9 @@ describe("index budget helpers", () => {
     expect(indexBudgetNotice(status({ budget_state: "paused" }))).toContain("not being added");
     expect(indexBudgetNotice(null)).toBeNull();
     const text = indexLimitPromptText(status({ budget_state: "paused", index_size_bytes: 1.6 * GIB, eligible_files: 1000, skipped_for_budget: 370 }));
-    expect(text).toContain("2.0 GB limit");
-    expect(text).toContain("1.6 GB used");
-    expect(text).toContain("63% of your files indexed");
-    expect(text).toContain("file name still covers every file");
+    expect(text).toContain("of its 2.0 GB limit used");
+    expect(text).toContain("1.6 GB of its");
+    expect(text).toContain("63% of your files are indexed");
+    expect(text).toContain("File-name search is not affected");
   });
 });
