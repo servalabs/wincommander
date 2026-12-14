@@ -180,14 +180,14 @@ class LookAwayTimerTests(unittest.TestCase):
     def test_real_detection_block_delays_gaze_without_delaying_phone_or_presence(self):
         detector = SimpleNamespace(check_phone=True, check_faces=True, check_gaze=True, buffer_frames=1,
             _device_detected_streak=0, _multi_face_detected_streak=0, _no_face_detected_streak=0,
-            _face_recovery_streak=0, _presence_loss_active=False, _look_away=ContinuousLookAway(3),
+            _face_recovery_streak=0, _presence_loss_active=False, _presence_in_grace=False, _look_away=ContinuousLookAway(3),
             phone=False, face=True, away=True)
         detector.obj_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(detections=[SimpleNamespace(categories=[SimpleNamespace(category_name="cell phone")])] if detector.phone else []))
         detector.face_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=[object()] if detector.face else []))
         detector.profile = False
         detector._check_gaze = lambda _: "blackout" if detector.profile else "blur" if detector.away else "clear"
         detector._gaze = SimpleNamespace(observe=lambda value: value)
-        detector._observe_missing_face = lambda: (True, False)
+        detector._observe_missing_face = lambda *_: (True, False)
         def frame(now):
             env = {"self": detector, "mp_image": object(), "is_clear": True, "reason": "", "time": SimpleNamespace(monotonic=lambda: now), "now_ts": now, "log": lambda _: None}
             exec(detect_code, env)
@@ -285,6 +285,275 @@ class LookAwayTimerTests(unittest.TestCase):
         frame(True); self.assertEqual(events, [(True, "", {})])
         frame(False, unknown=True, reason="PHONE DETECTED")
         self.assertEqual(events[-1], (False, "PHONE DETECTED", {}))
+
+
+def _node(name, kind=ast.FunctionDef, owner=None):
+    body = owner.body if owner is not None else tree.body
+    return next(node for node in body if isinstance(node, kind) and node.name == name)
+
+
+def _load(*nodes, extra=None):
+    local = dict(extra or {})
+    exec(compile(ast.Module(body=list(nodes), type_ignores=[]), str(SOURCE), "exec"), local)
+    return local
+
+
+def _legacy_classify(landmarks, math):
+    """Verbatim copy of the pre-sensitivity classifier: the Strict reference."""
+    try:
+        nose, left, right = landmarks[1], landmarks[234], landmarks[454]
+        width = right.x - left.x
+        if width <= 0.01:
+            return "blackout", "invalid"
+        yaw = abs((nose.x - (left.x + right.x) / 2.0) / width)
+        if not math.isfinite(yaw):
+            return "blackout", "invalid"
+        clipped = left.x <= 0.02 or right.x >= 0.98 or getattr(landmarks[10], "y", 0.5) <= 0.02 or getattr(landmarks[152], "y", 0.5) >= 0.98
+        if clipped:
+            return "blur", "frame_edge"
+        if yaw >= 0.46:
+            return "blackout", "full_turn"
+        if yaw >= 0.12:
+            return "blur", "yaw"
+        return "clear", "clear"
+    except (IndexError, AttributeError, TypeError, ValueError):
+        return "blackout", "invalid"
+
+
+def _points(yaw=0.0, left=0.25, right=0.75, top=0.3, chin=0.7):
+    points = [SimpleNamespace(x=0.5, y=0.5) for _ in range(455)]
+    points[234].x, points[454].x = left, right
+    points[1].x = (left + right) / 2 + yaw * (right - left)
+    points[10].y, points[152].y = top, chin
+    return points
+
+
+STRICT = dict(yaw_blur=0.12, yaw_blackout=0.46, edge_margin=0.02)
+BALANCED = dict(look_away_delay=2, sens=dict(yaw_blur=0.18, yaw_blackout=0.46, blur_to_blackout_seconds=10,
+                away_grace_seconds=5, edge_margin=0.01, degenerate_grace_frames=6))
+
+
+class SensitivityTests(unittest.TestCase):
+    """Drive the real embedded classifier, timers and detection block with synthetic landmarks.
+    No camera is opened and no model is loaded."""
+
+    def setUp(self):
+        import math
+        self.math = math
+        self.sens_cls = _load(_node("ShieldSensitivity", ast.ClassDef))["ShieldSensitivity"]
+        self.classify = _load(_node("classify_gaze_with_reason"), extra={"np": SimpleNamespace(isfinite=math.isfinite)})["classify_gaze_with_reason"]
+        self.gaze_state = _load(_node("GazeState", ast.ClassDef))["GazeState"]
+        self.worker_methods = _load(_node("_observe_missing_face", owner=worker), _node("_check_gaze", owner=worker),
+            extra={"classify_gaze_with_reason": self.classify, "os": __import__("os"), "log": lambda _: None})
+
+    def make_detector(self, sens=None, delay=0, buffer_frames=1):
+        sens = self.sens_cls(**(sens or {}))
+        detector = SimpleNamespace(check_phone=True, check_faces=True, check_gaze=True, buffer_frames=buffer_frames,
+            _sens=sens, _device_detected_streak=0, _multi_face_detected_streak=0, _no_face_detected_streak=0,
+            _face_recovery_streak=0, _presence_loss_active=False, _presence_loss_since=None, _presence_in_grace=False,
+            _look_away=ContinuousLookAway(delay, sens.blur_to_blackout_seconds), _gaze=self.gaze_state(buffer_frames),
+            _invalid_streak=0, _debug_gaze_reason=None, _debug_gaze_events=0, _is_locked=False, _lock_reason="",
+            phone=False, faces=[_points()])
+        detector.obj_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(detections=[SimpleNamespace(categories=[SimpleNamespace(category_name="cell phone")])] if detector.phone else []))
+        detector.face_detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=detector.faces))
+        detector._check_gaze = lambda landmarks: self.worker_methods["_check_gaze"](detector, landmarks)
+        detector._observe_missing_face = lambda now=None: self.worker_methods["_observe_missing_face"](detector, now)
+        return detector
+
+    def run_frame(self, detector, now):
+        env = {"self": detector, "mp_image": object(), "is_clear": True, "reason": "", "time": SimpleNamespace(monotonic=lambda: now),
+               "now_ts": now, "log": lambda _: None}
+        exec(detect_code, env)
+        return env["reason"]
+
+    def timeline(self, detector, seconds, step=0.1, start=100.0):
+        """Reasons per frame, keyed by elapsed seconds (rounded to 0.1)."""
+        out = {}
+        for index in range(int(round(seconds / step)) + 1):
+            out[round(index * step, 1)] = self.run_frame(detector, start + index * step)
+        return out
+
+    # ---- Strict is exactly the legacy behaviour -------------------------------------------------
+    def test_defaults_are_the_strict_legacy_values(self):
+        sens = self.sens_cls()
+        self.assertEqual((sens.yaw_blur, sens.yaw_blackout, sens.blur_to_blackout_seconds, sens.away_grace_seconds,
+                          sens.edge_margin, sens.degenerate_grace_frames, sens.presence_only),
+                         (0.12, 0.46, 0, 0, 0.02, 0, False))
+
+    def test_strict_classifier_matches_the_legacy_function_everywhere(self):
+        nan = float("nan")
+        cases = []
+        for yaw in (0.0, 0.05, 0.1199, 0.12, 0.13, 0.2, 0.3, 0.4599, 0.46, 0.47, 0.6, -0.12, -0.46, nan):
+            for left, right in ((0.25, 0.75), (0.02, 0.5), (0.0201, 0.97), (0.3, 0.98), (0.3, 0.9799), (0.5, 0.5), (0.5, 0.505), (-0.1, 0.5)):
+                for top, chin in ((0.3, 0.7), (0.02, 0.7), (0.0201, 0.98), (0.3, 0.9799)):
+                    cases.append(_points(yaw, left, right, top, chin))
+        cases.append([])  # IndexError path
+        for points in cases:
+            self.assertEqual(self.classify(points), _legacy_classify(points, self.math))
+            self.assertEqual(self.classify(points, **STRICT), _legacy_classify(points, self.math))
+
+    def test_strict_timeline_is_unchanged_blur_immediately_and_never_escalates(self):
+        detector = self.make_detector()
+        detector.faces = [_points(0.13)]
+        reasons = self.timeline(detector, 60)
+        self.assertEqual(reasons[0.0], "LOOK AWAY")
+        self.assertEqual({reason for reason in reasons.values()}, {"LOOK AWAY"})
+
+    def test_strict_presence_loss_is_a_blackout_at_the_latch_with_no_grace(self):
+        detector = self.make_detector(buffer_frames=1)
+        detector.faces = []
+        reasons = self.timeline(detector, 1.0)
+        self.assertEqual(reasons[0.4], "")
+        self.assertEqual(reasons[0.5], "PRESENCE LOST")
+        self.assertEqual({v for k, v in reasons.items() if k >= 0.5}, {"PRESENCE LOST"})
+
+    # ---- Turn tolerance, delay, jitter -------------------------------------------------------------
+    def test_balanced_ignores_small_turns_that_strict_blurs(self):
+        detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        detector.faces = [_points(0.15)]
+        self.assertEqual({v for v in self.timeline(detector, 30).values()}, {""})
+        strict = self.make_detector()
+        strict.faces = [_points(0.15)]
+        self.assertEqual(self.run_frame(strict, 100.0), "LOOK AWAY")
+
+    def test_look_away_grace_then_blur_then_timeout_blackout(self):
+        detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        detector.faces = [_points(0.25)]
+        reasons = self.timeline(detector, 14)
+        self.assertEqual(reasons[1.9], "")
+        self.assertEqual(reasons[2.0], "LOOK AWAY")
+        self.assertEqual(reasons[11.9], "LOOK AWAY")
+        self.assertEqual(reasons[12.0], "LOOK AWAY (TIMEOUT)")
+        self.assertEqual(reasons[14.0], "LOOK AWAY (TIMEOUT)")
+
+    def test_jitter_back_to_the_screen_restarts_the_grace(self):
+        detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        now = 100.0
+        for _ in range(6):  # 1.5 s away, then a glance back, repeatedly
+            for _ in range(15):
+                detector.faces = [_points(0.25)]
+                self.assertEqual(self.run_frame(detector, now), "")
+                now += 0.1
+            detector.faces = [_points(0.02)]
+            self.assertEqual(self.run_frame(detector, now), "")
+            now += 0.1
+
+    def test_zero_escalation_never_blacks_out_a_blur(self):
+        sens = dict(BALANCED["sens"], blur_to_blackout_seconds=0)
+        detector = self.make_detector(sens, 2)
+        detector.faces = [_points(0.25)]
+        reasons = self.timeline(detector, 120, step=0.5)
+        self.assertEqual({v for k, v in reasons.items() if k >= 2.0}, {"LOOK AWAY"})
+
+    def test_full_turn_stays_instant_and_independent_of_the_grace(self):
+        detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        detector.faces = [_points(0.5)]
+        reasons = self.timeline(detector, 0.5)
+        self.assertEqual(reasons[0.2], "LOOK AWAY (FULL TURN)")
+
+    # ---- Multi-face and phone are instant in every mode ---------------------------------------------
+    def test_multi_face_and_phone_are_instant_blackouts_in_every_mode(self):
+        for sens, delay in ((None, 0), (BALANCED["sens"], 2), (dict(BALANCED["sens"], presence_only=True, away_grace_seconds=60), 30)):
+            detector = self.make_detector(sens, delay)
+            detector.faces = [_points(), _points()]
+            self.assertEqual(self.run_frame(detector, 100.0), "MULTIPLE FACES")
+            detector.faces = [_points()]
+            detector.phone = True
+            self.assertEqual(self.run_frame(detector, 101.0), "PHONE DETECTED")
+
+    # ---- Presence grace -----------------------------------------------------------------------------------
+    def test_presence_grace_blurs_after_the_delay_then_blacks_out(self):
+        detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        detector.faces = []
+        reasons = self.timeline(detector, 7)
+        self.assertEqual(reasons[0.5], "")    # latched; the look-away delay still applies
+        self.assertEqual(reasons[2.4], "")
+        self.assertEqual(reasons[2.5], "PRESENCE LOST (GRACE)")
+        self.assertEqual(reasons[5.4], "PRESENCE LOST (GRACE)")
+        self.assertEqual(reasons[5.5], "PRESENCE LOST")
+        self.assertEqual(reasons[7.0], "PRESENCE LOST")
+
+    def test_presence_grace_reasons_keep_the_presence_class_and_presentation(self):
+        presentation = _load(_node("overlay_presentation"))["overlay_presentation"]
+        self.assertEqual(presentation(False, "PRESENCE LOST (GRACE)"), "blur")
+        self.assertEqual(presentation(False, "PRESENCE LOST"), "blackout")
+        self.assertEqual(presentation(False, "LOOK AWAY"), "blur")
+        self.assertEqual(presentation(False, "LOOK AWAY (TIMEOUT)"), "blackout")
+        self.assertEqual(presentation(False, "LOOK AWAY (FULL TURN)"), "blackout")
+        self.assertEqual(presentation(False, "MULTIPLE FACES"), "blackout")
+        self.assertIn("PRESENCE LOST", "PRESENCE LOST (GRACE)")  # backend classifies by substring
+
+    def test_returning_before_the_grace_ends_clears_the_blur_without_a_blackout(self):
+        detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        detector.faces = []
+        self.timeline(detector, 4.0)
+        detector.faces = [_points()]
+        now = 104.1
+        seen = []
+        for _ in range(20):
+            seen.append(self.run_frame(detector, now)); now += 0.1
+        self.assertNotIn("PRESENCE LOST", seen)
+        self.assertEqual(seen[-1], "")
+
+    # ---- Frame edge, degenerate landmarks, presence only ---------------------------------------------------
+    def test_edge_margin_relaxes_the_frame_edge_blur_only_when_configured(self):
+        near_edge = _points(0.0, left=0.015, right=0.7)
+        self.assertEqual(self.classify(near_edge, **STRICT), ("blur", "frame_edge"))
+        self.assertEqual(self.classify(near_edge, yaw_blur=0.18, yaw_blackout=0.46, edge_margin=0.01)[0], "clear")
+        self.assertEqual(self.classify(_points(0.0, left=0.005, right=0.7), 0.18, 0.46, 0.01), ("blur", "frame_edge"))
+        self.assertEqual(self.classify(_points(0.0, left=0.0, right=0.7), 0.18, 0.46, 0.0), ("blur", "frame_edge"))
+
+    def test_degenerate_landmarks_get_a_short_grace_then_blackout(self):
+        degenerate = _points(0.0, left=0.5, right=0.5)
+        strict = self.make_detector(buffer_frames=1)
+        strict.faces = [degenerate]
+        strict_reasons = [self.run_frame(strict, 100 + i * 0.1) for i in range(5)]
+        self.assertEqual(strict_reasons[2], "LOOK AWAY (FULL TURN)")  # 3 consecutive frames, as today
+        graced = self.make_detector(BALANCED["sens"], 0, buffer_frames=1)
+        graced.faces = [degenerate]
+        reasons = [self.run_frame(graced, 100 + i * 0.1) for i in range(14)]
+        self.assertEqual(set(reasons[:6]), {"LOOK AWAY"})      # six soft-blur frames
+        self.assertNotIn("LOOK AWAY (FULL TURN)", reasons[:8])
+        self.assertEqual(reasons[-1], "LOOK AWAY (FULL TURN)")
+        graced.faces = [_points()]
+        self.run_frame(graced, 102.0)
+        self.assertEqual(graced._invalid_streak, 0)
+
+    def test_presence_only_never_blurs_a_face_in_frame_but_still_loses_presence(self):
+        detector = self.make_detector(dict(BALANCED["sens"], presence_only=True), 2)
+        for face in (_points(0.3), _points(0.5), _points(0.0, left=0.0, right=0.6), _points(0.0, left=0.5, right=0.5)):
+            detector.faces = [face]
+            self.assertEqual({v for v in self.timeline(detector, 5, 0.25).values()}, {""})
+        detector.faces = []
+        reasons = self.timeline(detector, 8.0, start=300.0)
+        self.assertEqual(reasons[8.0], "PRESENCE LOST")
+
+    def test_unsafe_values_are_clamped_or_defaulted(self):
+        sens = self.sens_cls(yaw_blur=float("nan"), yaw_blackout="x", blur_to_blackout_seconds=-5,
+                             away_grace_seconds=10**6, edge_margin=9, degenerate_grace_frames=500)
+        self.assertEqual((sens.yaw_blur, sens.yaw_blackout, sens.blur_to_blackout_seconds), (0.12, 0.46, 0))
+        self.assertEqual((sens.away_grace_seconds, sens.edge_margin, sens.degenerate_grace_frames), (120, 0.05, 60))
+        inverted = self.sens_cls(yaw_blur=0.4, yaw_blackout=0.2)
+        self.assertGreaterEqual(inverted.yaw_blackout, inverted.yaw_blur + 0.05 - 1e-9)
+
+    def test_overlay_label_hides_the_internal_reason_suffixes(self):
+        overlay_class = _node("ShieldOverlay", ast.ClassDef)
+        method = _node("update_state", owner=overlay_class)
+        local = _load(_node("overlay_presentation"), method)
+        texts = []
+        overlay = SimpleNamespace(blurred_screen=None, hide=lambda: None, show=lambda: None, update=lambda: None,
+            label=SimpleNamespace(hide=lambda: None, show=lambda: None, setText=texts.append))
+        for reason in ("LOOK AWAY (TIMEOUT)", "PRESENCE LOST (GRACE)", "LOOK AWAY (FULL TURN)"):
+            local["update_state"](overlay, False, reason)
+        self.assertEqual(texts, ["LOOK AWAY", "PRESENCE LOST", "LOOK AWAY"])
+
+    def test_timeout_clock_belongs_to_the_active_blur_and_ignores_stalls(self):
+        timer = ContinuousLookAway(2, 10)
+        self.assertFalse(timer.observe(True, 0.0)); self.assertFalse(timer.timed_out(0.0))
+        self.assertTrue(timer.observe(True, 2.0)); self.assertFalse(timer.timed_out(11.9))
+        self.assertTrue(timer.observe(True, 3.0)); self.assertTrue(timer.timed_out(12.0))
+        self.assertFalse(timer.observe(True, 20.0)); self.assertFalse(timer.timed_out(20.0))  # >2 s unobserved gap restarts
+        self.assertFalse(ContinuousLookAway(0, 0).timed_out(1e9))
 
 
 if __name__ == "__main__":
