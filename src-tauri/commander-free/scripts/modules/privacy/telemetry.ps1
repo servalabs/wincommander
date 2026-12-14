@@ -159,9 +159,16 @@ function Enable-Telemetry {
     Assert-IsAdmin
     try {
         $officeOsmOwned = Test-TelemetrySharedItemOwned -Item 'OfficeOsmPolicy'
+        # A value that cannot be removed must not stop the service and task
+        # restore below; the leftovers are reported once everything else is done.
+        $notRemoved = @()
         foreach ($r in $Script:WC_TELEMETRY_REGISTRY_VALUES) {
             if ($officeOsmOwned -and $r.Path -like 'HKLM:*\Office\16.0\OSM') { continue }
-            Remove-RegistryValueSafe -Path $r.Path -Name $r.Name
+            try { Remove-RegistryValueSafe -Path $r.Path -Name $r.Name }
+            catch {
+                if ($_.Exception.Message -like 'Not changed:*') { throw }
+                $notRemoved += "$($r.Name) ($($_.Exception.Message))"
+            }
         }
 
         # Values versions up to 3.6.9 wrote that no other toggle writes or reads.
@@ -187,7 +194,7 @@ function Enable-Telemetry {
         # leave it and carry on with the undo.
         foreach ($r in $legacyRemovals) {
             try { Remove-RegistryValueSafe -Path $r.Path -Name $r.Name }
-            catch { if ($_.Exception.Message -notlike 'Not changed:*') { throw } }
+            catch { if ($_.Exception.Message -notlike 'Not changed:*') { $notRemoved += "$($r.Name) ($($_.Exception.Message))" } }
         }
 
         if (Get-Service -Name $Script:WC_TELEMETRY_SERVICE -ErrorAction SilentlyContinue) {
@@ -225,6 +232,7 @@ function Enable-Telemetry {
             [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', $null, 'Machine')
         }
 
+        if ($notRemoved.Count) { throw "Telemetry services and tasks are restored, but these values could not be removed: $($notRemoved -join '; ')" }
         return @{ status = 'enabled' }
     }
     catch {

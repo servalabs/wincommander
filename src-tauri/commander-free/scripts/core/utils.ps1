@@ -1092,6 +1092,13 @@ function _WC-RemoveRegKeyOwnershipAware {
     return (-not (Test-Path $Path))
 }
 
+function Test-WCShredFailureSilenced {
+    # Callers that pass -ErrorAction SilentlyContinue to Remove-ItemSecure asked
+    # for a best-effort erase; honour that for an erase that did not take, but
+    # never for other refusals (Group Policy, a missing file).
+    param([Parameter(Mandatory = $true)]$ErrorRecord)
+    return ($ErrorRecord.Exception.Data['WCShredFailed'] -eq $true -and $ErrorActionPreference -in @('SilentlyContinue', 'Ignore'))
+}
 function Remove-ItemSecure {
     <#
     .SYNOPSIS
@@ -1116,7 +1123,8 @@ function Remove-ItemSecure {
     foreach ($p in $Path) {
         if ($Name) {
             # Registry property erase
-            Invoke-7Erase -Path $p -Type "RegistryProperty" -Name $Name
+            try { Invoke-7Erase -Path $p -Type "RegistryProperty" -Name $Name }
+            catch { if (Test-WCShredFailureSilenced $_) { continue }; throw }
             continue
         }
 
@@ -1133,7 +1141,8 @@ function Remove-ItemSecure {
         }
 
         # Use original input path ($p) — $item.FullName is empty for registry keys
-        Invoke-7Erase -Path $p -Type $type
+        try { Invoke-7Erase -Path $p -Type $type }
+        catch { if (Test-WCShredFailureSilenced $_) { continue }; throw }
     }
 }
 
@@ -1164,6 +1173,52 @@ function Set-ShredPolicy {
     $script:WC_SHRED_PASSES      = $Passes
     $script:WC_SHRED_MEDIA_AWARE = $MediaAware
     return @{ status = "ok"; passes = $Passes; mediaAware = $MediaAware }
+}
+
+function ConvertTo-WCRegistryProviderPath {
+    # Accepts HKCU:\, HKLM:\, HKCR:\, HKU:\, HKCC:\ (also with no backslash after
+    # the colon), Registry::HKEY_*\, Registry::HKLM\ and
+    # Microsoft.PowerShell.Core\Registry::HKEY_*\ (what .PSPath returns). Returns
+    # the canonical Registry::HKEY_*\subkey form, which needs no PSDrive. A path
+    # that does not start with a registry root is returned unchanged.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $roots = @{ HKCU = 'HKEY_CURRENT_USER'; HKLM = 'HKEY_LOCAL_MACHINE'; HKCR = 'HKEY_CLASSES_ROOT'; HKU = 'HKEY_USERS'; HKCC = 'HKEY_CURRENT_CONFIG' }
+    $p = ($Path -replace '^Microsoft\.PowerShell\.Core\\', '') -replace '^Registry::', ''
+    if ($p -match '^(HKCU|HKLM|HKCR|HKU|HKCC)(?::\\?|\\|$)(.*)$') { return 'Registry::' + $roots[$Matches[1]] + '\' + $Matches[2] }
+    if ($p -match '^(HKEY_[A-Za-z_]+)(?:\\(.*))?$') { return 'Registry::' + $Matches[1].ToUpperInvariant() + '\' + $Matches[2] }
+    return $Path
+}
+
+function New-WCShredFailure {
+    # Tagged so Remove-ItemSecure can tell "this erase did not take" from the
+    # Group Policy refusal, which must always propagate.
+    param([Parameter(Mandatory = $true)][string]$Message)
+    $exception = [System.InvalidOperationException]::new($Message)
+    $exception.Data['WCShredFailed'] = $true
+    return $exception
+}
+
+function Assert-WCRegistryKeyNotHiveRoot {
+    # Defence in depth behind the path checks: a hive root's name has no backslash.
+    param([Parameter(Mandatory = $true)]$Key)
+    if ($Key.Name -notlike '*\*') {
+        $name = $Key.Name
+        $Key.Close()
+        throw "Refusing to erase a registry hive root: $name"
+    }
+}
+
+function Get-WCRegistryKeyIfPresent {
+    # Opens a key read-only. $null means the key is absent; any other failure
+    # (access denied, bad path) throws so a protected key is not mistaken for a
+    # deleted one.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue -ErrorVariable getError
+    if ($null -ne $key) { return $key }
+    if ($getError -and $getError[0].CategoryInfo.Category -ne 'ObjectNotFound') {
+        throw (New-WCShredFailure "Could not open registry key '$Path': $($getError[0].Exception.Message)")
+    }
+    return $null
 }
 
 function Invoke-7Erase {
@@ -1243,11 +1298,29 @@ function Invoke-7Erase {
     # Wrap erase body so depth counter and TRIM flush run on every exit path
     # (return, throw, or fall-through).
     try {
-        # Convert to provider path — use -LiteralPath so brackets/wildcards in
-        # folder names are not expanded, causing silent early return with no deletion.
-        $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
-        if (-not $resolved) { throw "Path not found: $Path" }
-        $Path = $resolved.ProviderPath
+        if ($Type -eq "Registry" -or $Type -eq "RegistryProperty") {
+            # A registry ProviderPath ("HKEY_CURRENT_USER\...") carries no provider
+            # prefix, so no registry cmdlet can resolve it again. Keep a form they can.
+            $Path = ConvertTo-WCRegistryProviderPath -Path $Path
+            if ($Path -notmatch '^Registry::HKEY_[A-Z_]+\\') { throw "Not a registry path: $Path" }
+            $subPath = ($Path -replace '^Registry::HKEY_[A-Z_]+\\', '').TrimEnd('\')
+            if ($subPath -eq '') { throw "Refusing to erase a registry hive root: $Path" }
+            if (@($subPath -split '\\' | Where-Object { $_ -in @('', '.', '..') }).Count -gt 0) {
+                throw "Refusing a registry path with empty or relative segments: $Path"
+            }
+            $Path = $Path.TrimEnd('\')
+            # The guard at the top saw the caller's spelling; HKU:\<sid>\..., HKCU:Software\...
+            # and Registry::HKLM\... only become recognisable once normalised.
+            if ($Type -eq 'RegistryProperty' -and $Name) { Assert-WCNotDomainPolicy -Path $Path -Name $Name }
+            elseif ($Type -eq 'Registry') { Assert-WCNotDomainPolicy -Path $Path -Subtree }
+        }
+        else {
+            # Convert to provider path — use -LiteralPath so brackets/wildcards in
+            # folder names are not expanded, causing silent early return with no deletion.
+            $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
+            if (-not $resolved) { throw "Path not found: $Path" }
+            $Path = $resolved.ProviderPath
+        }
 
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 
@@ -1351,71 +1424,85 @@ function Invoke-7Erase {
             return @{ status = "ok"; deleted = $true; type = "file" }
         }
         elseif ($Type -eq "Registry") {
-            $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+            $item = Get-WCRegistryKeyIfPresent -Path $Path
             if ($null -eq $item) { return }
+            Assert-WCRegistryKeyNotHiveRoot -Key $item
+            try { $valueNames = @($item.GetValueNames()) } finally { $item.Close() }
+
+            # One stubborn value or subkey must not stop its siblings being erased;
+            # the read-back below decides whether the erase worked.
+            $lastError = $null
 
             # Overwrite all values in this key
-            foreach ($valName in $item.GetValueNames()) {
-                Invoke-7Erase -Path $Path -Type "RegistryProperty" -Name $valName
+            foreach ($valName in $valueNames) {
+                try { Invoke-7Erase -Path $Path -Type "RegistryProperty" -Name $valName }
+                catch { $lastError = $_.Exception.Message }
             }
 
             # Recursively erase subkeys
-            Get-ChildItem -LiteralPath $Path | ForEach-Object {
-                Invoke-7Erase -Path $_.PSPath -Type "Registry"
+            foreach ($child in @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue)) {
+                try { Invoke-7Erase -Path $child.PSPath -Type "Registry" }
+                catch { $lastError = $_.Exception.Message }
             }
 
             Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+            # Read back independently of the cmdlets above, which are silenced.
+            if ($null -ne (Get-WCRegistryKeyIfPresent -Path $Path)) {
+                $detail = if ($lastError) { " ($lastError)" } else { '' }
+                throw (New-WCShredFailure "Shred failed - registry key still present: $Path$detail")
+            }
         }
         elseif ($Type -eq "RegistryProperty") {
             if (-not $Name) { return }
 
+            # Read the kind from the key itself so every path spelling works
+            # and the overwrite keeps the value's type.
+            $regKey = Get-WCRegistryKeyIfPresent -Path $Path
+            if ($null -eq $regKey) { return }
+            Assert-WCRegistryKeyNotHiveRoot -Key $regKey
             try {
-                # Use native GetValueKind() for absolute type precision
-                $regKey = $null
-                try {
-                    $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(($Path -replace '^HKCU:\\', ''), $true)
-                    if (-not $regKey) {
-                        $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(($Path -replace '^HKLM:\\', ''), $true)
-                    }
-                    if (-not $regKey) { return }
-
-                    $valueKind = $regKey.GetValueKind($Name)
-
-                    for ($i = 0; $i -lt $Passes; $i++) {
-                        $randomValue = $null
-                        switch ($valueKind) {
-                            'DWord' {
-                                $bytes = [Byte[]]::new(4)
-                                $rng.GetBytes($bytes)
-                                $randomValue = [BitConverter]::ToInt32($bytes, 0)
-                            }
-                            'QWord' {
-                                $bytes = [Byte[]]::new(8)
-                                $rng.GetBytes($bytes)
-                                $randomValue = [BitConverter]::ToInt64($bytes, 0)
-                            }
-                            'Binary' {
-                                $randomValue = New-Object byte[] 64
-                                $rng.GetBytes($randomValue)
-                            }
-                            'MultiString' {
-                                $randomValue = @([Guid]::NewGuid().ToString(), [Guid]::NewGuid().ToString())
-                            }
-                            Default {
-                                # String, ExpandString, or Unknown
-                                $randomValue = [Guid]::NewGuid().ToString()
-                            }
-                        }
-                        Set-ItemProperty -LiteralPath $Path -Name $Name -Value $randomValue -ErrorAction SilentlyContinue
-                    }
-                }
-                finally {
-                    if ($regKey) { $regKey.Close() }
-                }
-
-                Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
+                if (@($regKey.GetValueNames()) -notcontains $Name) { return }
+                $valueKind = [string]$regKey.GetValueKind($Name)
             }
-            catch {}
+            finally { $regKey.Close() }
+
+            if ($valueKind -notin @('String', 'ExpandString', 'Binary', 'DWord', 'MultiString', 'QWord')) { $valueKind = 'String' }
+
+            for ($i = 0; $i -lt $Passes; $i++) {
+                $randomValue = $null
+                switch ($valueKind) {
+                    'DWord' {
+                        $bytes = [Byte[]]::new(4)
+                        $rng.GetBytes($bytes)
+                        $randomValue = [BitConverter]::ToInt32($bytes, 0)
+                    }
+                    'QWord' {
+                        $bytes = [Byte[]]::new(8)
+                        $rng.GetBytes($bytes)
+                        $randomValue = [BitConverter]::ToInt64($bytes, 0)
+                    }
+                    'Binary' {
+                        $randomValue = New-Object byte[] 64
+                        $rng.GetBytes($randomValue)
+                    }
+                    'MultiString' {
+                        $randomValue = @([Guid]::NewGuid().ToString(), [Guid]::NewGuid().ToString())
+                    }
+                    Default {
+                        # String or ExpandString
+                        $randomValue = [Guid]::NewGuid().ToString()
+                    }
+                }
+                # An overwrite that fails must not stop the delete; the read-back decides.
+                Set-ItemProperty -LiteralPath $Path -Name $Name -Value $randomValue -Type $valueKind -ErrorAction SilentlyContinue
+            }
+
+            Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
+            $after = Get-WCRegistryKeyIfPresent -Path $Path
+            if ($null -ne $after) {
+                try { $stillThere = @($after.GetValueNames()) -contains $Name } finally { $after.Close() }
+                if ($stillThere) { throw (New-WCShredFailure "Shred failed - registry value still present: $Path [$Name]") }
+            }
         }
     }
     finally {

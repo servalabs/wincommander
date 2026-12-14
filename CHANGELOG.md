@@ -18,6 +18,12 @@ lists only a selection of those changes.
   [WEAKNESSES.md](WEAKNESSES.md) lists what is not covered. PCs that are not on
   a domain behave as before. A PC outside a domain is no longer refused just
   because Windows Management Instrumentation cannot answer.
+- Secure erase of registry keys and values now works. It did nothing for any
+  registry target, so features that remove registry entries through it (Windows
+  Update re-enable, classic context menu, OneDrive removal, Explorer
+  Home/Gallery, IPv4 preference, notification and telemetry resets) left them
+  in place while reporting success. It now overwrites and deletes the entry,
+  reads it back, and reports an error if it is still there.
 - Changing Remote Desktop redirection, and the "Post-update cleanup" task, no
   longer remove the other values stored in the policy key they write to.
 - The tweak that turns off background Group Policy refresh is refused on a
