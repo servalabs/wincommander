@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use super::state::Volume;
+use super::walk;
 use super::{HostAnswer, HostKind, HostOrder, HostQuery};
+use crate::gate::FolderGate;
 use crate::query::{self, Clock, Kind, Order, Query};
-use crate::FileHit;
 
 /// Typed filters replace the same limit typed in the text, so a caller's own controls
 /// always win over what a person happened to type.
@@ -50,7 +51,11 @@ fn query_for(request: &HostQuery) -> Result<Query, String> {
     Ok(query)
 }
 
-pub(super) fn answer(volumes: &[Arc<Volume>], request: &HostQuery) -> HostAnswer {
+pub(super) fn answer(
+    volumes: &[Arc<Volume>],
+    request: &HostQuery,
+    gate: &mut dyn FolderGate,
+) -> HostAnswer {
     let covered: Vec<String> = volumes
         .iter()
         .map(|volume| format!("{}:", volume.live.drive()))
@@ -66,36 +71,10 @@ pub(super) fn answer(volumes: &[Arc<Volume>], request: &HostQuery) -> HostAnswer
     let wanted = offset.saturating_add(limit).saturating_add(1);
     let now = request.now_unix.min(u32::MAX as u64) as u32;
 
-    // Rows are read through these guards after the merge, so each volume's table stays
-    // fixed for the whole answer.
-    let tables: Vec<_> = volumes.iter().map(|volume| volume.live.read()).collect();
-    let mut merged: Vec<(usize, query::Hit)> = Vec::new();
-    for (number, table) in tables.iter().enumerate() {
-        let found = query::search(&table.index, &query, wanted, now);
-        merged.extend(found.hits.into_iter().map(|hit| (number, hit)));
-    }
-    merged.sort_unstable_by_key(|(number, hit)| {
-        let (key, row) = hit.sort_key(query.order);
-        (key, *number, row)
-    });
-    let has_more = merged.len() > offset.saturating_add(limit);
-    let hits = merged
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|(number, hit)| {
-            let index = &tables[number].index;
-            let row = hit.row as usize;
-            FileHit {
-                path: index.path(row),
-                name: index.name(row).to_owned(),
-                size: index.size(row),
-                modified: index.modified(row),
-                is_directory: index.is_directory(row),
-                score: hit.score,
-            }
-        })
-        .collect();
+    // No table lock is held across the gate; see `walk`.
+    let visible = walk::visible_hits(volumes, &query, wanted, now, gate);
+    let has_more = visible.len() > offset.saturating_add(limit);
+    let hits = visible.into_iter().skip(offset).take(limit).collect();
     HostAnswer::Ready {
         hits,
         has_more,
