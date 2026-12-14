@@ -406,7 +406,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
             }
             return response.success;
         } finally { setDnsBusy(false); }
-    }, [applySecureDNS, refreshNetwork, patchAppSettings, isPaid, dnsWriteBlocked]);
+    }, [applySecureDNS, refreshNetwork, patchAppSettings, isPaid, dnsWriteBlocked, dnsBlockMessage]);
 
     const handleDnsToggle = useCallback(async (checked: boolean) => {
         if (dnsWriteBlocked) { showError(dnsBlockMessage); return; }
@@ -489,7 +489,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
             } finally { setDnsBusy(false); }
         });
     }, [secureDNS, dnsBusy, disableDnsCensorshipProtection, clearSecureDNS, applySecureDNS,
-        applyControldSet, refreshNetwork, patchAppSettings, scheduleDns, cancelControld, dnsWriteBlocked]);
+        applyControldSet, refreshNetwork, patchAppSettings, scheduleDns, cancelControld, dnsWriteBlocked, dnsBlockMessage]);
 
     const openDnsProGate = useCallback(() => {
         window.dispatchEvent(new CustomEvent("license-gate-open", {
@@ -652,7 +652,7 @@ function NetworkAdaptersCard({ embedded = false }: { embedded?: boolean } = {}) 
                 return response.success;
             } finally { setDnsBusy(false); }
         });
-    }, [dnsBusy, effectiveDns, dnsProvider, disableDnsCensorshipProtection, clearSecureDNS, applySecureDNS, previousProvider, refreshNetwork, patchAppSettings, scheduleDns, cancelDns, cancelControld, dnsWriteBlocked]);
+    }, [dnsBusy, effectiveDns, dnsProvider, disableDnsCensorshipProtection, clearSecureDNS, applySecureDNS, previousProvider, refreshNetwork, patchAppSettings, scheduleDns, cancelDns, cancelControld, dnsWriteBlocked, dnsBlockMessage]);
 
     // An Advanced provider is "active" only once it's actually applied
     // (dnsProvider reflects backend state) — not merely selected in the UI.
