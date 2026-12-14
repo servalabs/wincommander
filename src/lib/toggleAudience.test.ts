@@ -187,6 +187,18 @@ describe("Secure + Expert only toggles", () => {
     expect(isFindingOfferedTo(audience, "drift:remoteAssistance")).toBe(false);
   });
 
+  test("no toggle that cuts remote access (RDP, Remote Assistance) is offered by Fix All", () => {
+    // Blocking incoming Remote Desktop is a manual machine-wide button in Privacy, not a
+    // toggle; a bulk Fix All must never lock admins out of a managed PC.
+    const cutsRemoteAccess = /remote.?assistance|remote.?desktop|rdp.?(lock|block|deny)|fDenyTS|termservice/i;
+    const offending = ALL_TOGGLES.filter(
+      (t) =>
+        !t.excludeFromFixAll &&
+        [t.id, t.enableCmd, t.disableCmd, t.settingsPath].some((v) => typeof v === "string" && cutsRemoteAccess.test(v)),
+    ).map((t) => t.id);
+    expect(offending).toEqual([]);
+  });
+
   test("no Fix All exclusion is contradicted by a radar opt-in", () => {
     expect(ALL_TOGGLES.filter((t) => t.excludeFromFixAll && t.radar).map((t) => t.id)).toEqual([]);
   });
