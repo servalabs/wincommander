@@ -64,9 +64,34 @@ pub fn host_of(text: &str) -> Option<String> {
     (!host.is_empty() && !numeric).then_some(host)
 }
 
+/// The explicit port of a URL or `host:port` text; the scheme's default port when there is none.
+pub fn port_of(text: &str) -> Option<u16> {
+    let t = text.trim();
+    let (scheme, rest) = t.split_once("://").map_or(("", t), |(s, r)| (s, r));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+    match authority.rsplit_once(':').filter(|_| !authority.ends_with(']')) {
+        Some((_, port)) => port.parse().ok(),
+        None => match scheme.to_ascii_lowercase().as_str() {
+            "https" => Some(443),
+            "http" => Some(80),
+            _ => None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_port_of_a_url_is_explicit_or_the_scheme_default() {
+        assert_eq!(port_of("https://fleet.corp.local:8787/api"), Some(8787));
+        assert_eq!(port_of("https://fleet.corp.local"), Some(443));
+        assert_eq!(port_of("http://u@h:81"), Some(81));
+        assert_eq!(port_of("fleet.corp.local"), None);
+        assert_eq!(port_of("https://[::1]"), Some(443));
+    }
 
     #[test]
     fn exact_names_and_subdomains_are_protected_but_lookalikes_are_not() {

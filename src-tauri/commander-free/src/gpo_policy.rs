@@ -43,6 +43,7 @@
 #[allow(dead_code)]
 mod engine;
 mod model;
+pub(crate) mod network;
 pub(crate) mod pages;
 pub(crate) mod report;
 #[allow(dead_code)]

@@ -89,6 +89,20 @@
         <text id="HiddenPages_Value" valueName="HiddenPages" required="false" maxLength="1024" />
       </elements>
     </policy>
+    <policy name="EnforcedBlocklists" class="Machine" displayName="$(string.EnforcedBlocklists_Name)" explainText="$(string.EnforcedBlocklists_Explain)" presentation="$(presentation.EnforcedBlocklists)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="EnforcedBlocklists_Value" valueName="EnforcedBlocklists" required="false" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="EnforcedPortBlocks" class="Machine" displayName="$(string.EnforcedPortBlocks_Name)" explainText="$(string.EnforcedPortBlocks_Explain)" presentation="$(presentation.EnforcedPortBlocks)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
+      <parentCategory ref="WinCommander" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="EnforcedPortBlocks_Value" valueName="EnforcedPortBlocks" required="false" maxLength="1024" />
+      </elements>
+    </policy>
     <policy name="ManagedBannerText" class="Machine" displayName="$(string.ManagedBannerText_Name)" explainText="$(string.ManagedBannerText_Explain)" presentation="$(presentation.ManagedBannerText)" key="SOFTWARE\Policies\ServaLabs\WinCommander">
       <parentCategory ref="WinCommander" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />

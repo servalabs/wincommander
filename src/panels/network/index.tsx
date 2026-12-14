@@ -7,6 +7,7 @@ import { useAppState } from "../../context/AppContext";
 import { reportSettingsWriteFailure } from "../../lib/settingsWriteRecovery";
 import { isPrivilegedWriteBlocked, MACHINE_SCOPE_ELEVATION_MESSAGE } from "../../lib/machineScopeElevation";
 import { useRolloutAccess } from "../../lib/rolloutStore";
+import { ENFORCED_BLOCKLISTS_POLICY, enforcedBlocklistIds } from "../../lib/rolloutPolicy";
 import { DNS_LOCKED_BY_POLICY_MESSAGE } from "../../lib/rolloutPolicy";
 import useVisibility from "../../hooks/useVisibility";
 import useEntitlements from "../../hooks/useEntitlements";
@@ -103,9 +104,16 @@ interface BlocklistItemProps {
     loading?: boolean;
     disabled?: boolean;
     logos?: string[];
+    /** Who enforces this list; the list shows on and cannot be switched here. */
+    lockedBy?: string;
 }
 
-function BlocklistItem({ name, description, entryCount, isApplied, onToggle, loading, disabled, logos }: BlocklistItemProps) {
+function BlocklistItem({ name, description, entryCount, isApplied, onToggle, loading, disabled, logos, lockedBy }: BlocklistItemProps) {
+    if (lockedBy) {
+        isApplied = true;
+        disabled = true;
+        description = `${description} Enforced by ${lockedBy}.`;
+    }
     if (logos && logos.length > 0) {
         return (
             <button
@@ -1018,6 +1026,10 @@ function NetworkSecurityControls() {
     const { networkBlocklistStatus, refreshNetwork, systemInfo } = useAppState();
     const needsElevation = isPrivilegedWriteBlocked(true, systemInfo?.isAdmin);
     const visibility = useVisibility();
+    const rollout = useRolloutAccess();
+    const enforcedIds = enforcedBlocklistIds(rollout.policy);
+    const enforcedBy = rollout.policy.values[ENFORCED_BLOCKLISTS_POLICY]?.source === 'fleet' ? 'Fleet' : 'Group Policy';
+    const lockedBy = (name: string) => (enforcedIds.includes(name) ? enforcedBy : undefined);
     const {
         getBlocklistStatus,
         addBlocklistToHosts,
@@ -1192,6 +1204,7 @@ function NetworkSecurityControls() {
                                                     loading={actionLoading === item.name}
                                                     disabled={anyLoading || needsElevation}
                                                     logos={BRAND_LOGOS[item.name]}
+                                                    lockedBy={lockedBy(item.name)}
                                                 />
                                                 {item.name === 'telemetry-blocklist' && <TelemetryProtectionDetails status={status} disabled={anyLoading || needsElevation} onRepair={() => void handleToggle(item.name, true)} />}
                                                 </div>
@@ -1218,6 +1231,7 @@ function NetworkSecurityControls() {
                                                     loading={actionLoading === item.name}
                                                     disabled={anyLoading || needsElevation}
                                                     logos={BRAND_LOGOS[item.name]}
+                                                    lockedBy={lockedBy(item.name)}
                                                 />
                                             ))}
                                         </div>

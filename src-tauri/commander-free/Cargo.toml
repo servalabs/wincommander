@@ -150,6 +150,7 @@ wincmd-clip-rules = { path = "../wincmd-clip-rules" }
 # report's reasons always match what Pro decided).
 wincmd-filetype = { path = "../wincmd-filetype" }
 wincmd-rollout = { path = "../wincmd-rollout" }
+wincmd-netpolicy = { path = "../wincmd-netpolicy" }
 # Clipboard Guard's per-user listener/read/engine/action/report library
 # (plan §4.2 Phase 1c re-point): paste_monitor.rs drives this crate's
 # event-driven listener + bounded read + wincmd-clip-rules matching/

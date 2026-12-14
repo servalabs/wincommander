@@ -22,6 +22,8 @@ import {
   parseHiddenPages,
   policyExcludedFindingIds,
   STAFF_HIDDEN_PANELS,
+  enforcedBlocklistIds,
+  enforcedPortBlockIds,
   toggleLockInfo,
 } from "./rolloutPolicy";
 
@@ -91,7 +93,7 @@ describe("staff versus administrator", () => {
   });
 
   test("panels hidden by policy follow the staff profile only", () => {
-    for (const id of ["server-apps", "flows", "productivity", "secret"] as const) {
+    for (const id of ["server-apps", "flows", "productivity", "secret", "dev"] as const) {
       expect(isPanelHiddenByPolicy(id, STAFF)).toBe(true);
       expect(isPanelHiddenByPolicy(id, ADMIN)).toBe(false);
       expect(isPanelHiddenByPolicy(id, ACCESS_OPEN)).toBe(false);
@@ -277,7 +279,7 @@ describe("HiddenPages (generic hide-pages list)", () => {
 
   test("combines with a narrow flag and the staff profile without repeats", () => {
     const access = deriveAccess(policy({ HiddenPages: ["flows,network", "group"], HideFlowsPanel: [true, "group"], HideShred: [true, "group"] }), NO_ADMIN);
-    expect([...access.hiddenPanels].sort()).toEqual(["flows", "network", "productivity", "secret", "server-apps"]);
+    expect([...access.hiddenPanels].sort()).toEqual(["dev", "flows", "network", "productivity", "secret", "server-apps"]);
   });
 
   test("negative control: nothing set, a non-text value or an empty list hides nothing", () => {
@@ -289,6 +291,16 @@ describe("HiddenPages (generic hide-pages list)", () => {
 
   test("a Fleet list applies when Group Policy does not define the name", () => {
     expect(hiding("vault", NO_ADMIN, "fleet").hiddenPanels).toEqual(["vault"]);
+  });
+});
+
+describe("EnforcedBlocklists", () => {
+  test("names the enforced list ids, trimmed, case-blind, without repeats or the app's prefix", () => {
+    expect(enforcedBlocklistIds(policy({}))).toEqual([]);
+    expect(enforcedBlocklistIds(policy({ EnforcedBlocklists: [" Remote-Access, blocklist.social-media,,remote-access", "fleet"] }))).toEqual(["remote-access", "social-media"]);
+    expect(enforcedBlocklistIds(policy({ EnforcedBlocklists: [true, "group"] }))).toEqual([]);
+    expect(enforcedPortBlockIds(policy({ EnforcedPortBlocks: ["Telnet, tftp", "group"] }))).toEqual(["telnet", "tftp"]);
+    expect(enforcedPortBlockIds(policy({ EnforcedBlocklists: ["telnet", "group"] }))).toEqual([]);
   });
 });
 

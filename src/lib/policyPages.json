@@ -1,7 +1,7 @@
 {
   "pages": ["dashboard", "privacy", "network", "tweaks", "apps", "vault", "private-mesh", "system-identity", "productivity", "fleet", "server-apps", "search-files", "maintenance", "cleanup", "advisor", "secret", "flows", "dev"],
   "protected": ["dashboard", "system-identity"],
-  "staffHidden": ["server-apps", "flows", "productivity", "secret"],
+  "staffHidden": ["server-apps", "flows", "productivity", "secret", "dev"],
   "narrowFlags": {
     "HideSavedSitesPanel": "server-apps",
     "HideFlowsPanel": "flows",

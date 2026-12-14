@@ -216,6 +216,10 @@ pub const POLICIES: &[PolicyDef] = &[
     ),
     // Read by the screens and the report (gpo_policy::pages), like the one-page flags; no settings path.
     text("HiddenPages", true, &[]),
+    // Hosts blocklist ids; applied by the SYSTEM service (wincmd-netpolicy), shown on and locked in the Network panel.
+    text("EnforcedBlocklists", true, &[]),
+    // Firewall port-block preset ids; applied by the SYSTEM service (wincmd-netpolicy).
+    text("EnforcedPortBlocks", true, &[]),
     flag(
         "EnforceWifiGuard",
         &[Effect::Set {

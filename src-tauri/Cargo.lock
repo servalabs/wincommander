@@ -997,6 +997,7 @@ dependencies = [
  "webview2-com",
  "wincmd-clip-rules",
  "wincmd-filetype",
+ "wincmd-netpolicy",
  "wincmd-pq-experiment",
  "wincmd-rollout",
  "wincmd-search",
@@ -1035,6 +1036,7 @@ dependencies = [
  "uuid",
  "wincmd-clip-rules",
  "wincmd-fileindex",
+ "wincmd-netpolicy",
  "wincmd-pq-experiment",
  "wincmd-shared",
  "wincmd-volume",
@@ -7830,6 +7832,11 @@ dependencies = [
 [[package]]
 name = "wincmd-netpolicy"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wincmd-rollout",
+]
 
 [[package]]
 name = "wincmd-pq-experiment"

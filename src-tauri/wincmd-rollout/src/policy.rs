@@ -75,6 +75,10 @@ pub const POLICY_REGISTRY: &[PolicyDef] = &[
     def("HiddenPages", PolicyKind::Text, true),
     // Wi-Fi Guard counts as on and cannot be switched off in the app. Observation only; it never cuts the network.
     def("EnforceWifiGuard", PolicyKind::Flag, true),
+    // Comma-separated hosts blocklist ids the SYSTEM service keeps in the hosts file (wincmd-netpolicy).
+    def("EnforcedBlocklists", PolicyKind::Text, true),
+    // Comma-separated firewall port-block preset ids from wincmd-netpolicy's fixed catalogue; applied by the SYSTEM service.
+    def("EnforcedPortBlocks", PolicyKind::Text, true),
 ];
 
 /// Registry value names are case-insensitive, so the lookup is too.
@@ -214,7 +218,7 @@ mod tests {
         for d in POLICY_REGISTRY {
             assert!(seen.insert(d.name), "duplicate {}", d.name);
         }
-        assert_eq!(POLICY_REGISTRY.len(), 25);
+        assert_eq!(POLICY_REGISTRY.len(), 27);
         for name in ["UpdatesManagedByIT", "HideFlowsPanel", "ForceCasualPersona", "FixAllExcludeClipboardSync"] {
             let def = policy_def(name).unwrap();
             assert!(def.fleet_settable && def.kind == PolicyKind::Flag, "{name}");

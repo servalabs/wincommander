@@ -2,11 +2,15 @@
 import { useState } from 'react';
 import { Button, HTMLSelect, InputGroup, Switch } from '@/components/ui/bp';
 import usePortGuardFirewall from '@/hooks/usePortGuardFirewall';
+import { useRolloutAccess } from '@/lib/rolloutStore';
+import { enforcedPortBlockIds } from '@/lib/rolloutPolicy';
 import { firewallEnabled, parsePortSpec } from '@/lib/portGuard';
 import { InfoPopover } from './InfoTip';
 
 export default function PortGuardFirewall() {
   const firewall = usePortGuardFirewall();
+  const rollout = useRolloutAccess();
+  const enforcedPresets = enforcedPortBlockIds(rollout.policy);
   const { rules, error, busy, ping, run } = firewall;
   const [ports, setPorts] = useState(''); const [label, setLabel] = useState('');
   const [protocol, setProtocol] = useState('TCP');
@@ -30,6 +34,7 @@ export default function PortGuardFirewall() {
       <Button minimal icon="refresh" disabled={busy} onClick={() => { void run(async () => {}); }}>Refresh rules</Button>
     </div>
     {error && <p role="alert">{error}</p>}
+    {enforcedPresets.length > 0 && <p>Enforced by {rollout.policy.values.EnforcedPortBlocks?.source === 'fleet' ? 'Fleet' : 'Group Policy'}: {enforcedPresets.join(', ')}. The service keeps these WINCOMMANDER_POLICY_* firewall rules in place; removing one here only lasts until its next check.</p>}
     <Switch checked={ping} disabled={busy} label="Block pings" onChange={event => {
       const enabled = (event.target as HTMLInputElement).checked;
       void run(() => firewall.changePing(enabled));

@@ -1252,7 +1252,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     }
   }, [activePanel, systemInfo]);
 
-  // Saved Sites, Flows, Productivity and Secret Settings are hidden from staff by policy; a
+  // Saved Sites, Flows, Productivity, Dev Tools and Secret Settings are hidden from staff by policy; a
   // deep link, a saved last panel or an administrator session ending must not leave one open.
   useEffect(() => {
     if (isPanelHiddenByPolicy(activePanel, rolloutAccess)) setActivePanel("dashboard");

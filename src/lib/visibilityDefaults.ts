@@ -35,6 +35,7 @@ export const DEFAULT_BORROWED_PANELS = [
   "productivity",
   "flows",
   "fleet",
+  "dev",
 ] satisfies PanelId[];
 
 // An explicit persisted array, including an empty one, is always respected.

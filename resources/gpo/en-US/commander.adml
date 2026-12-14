@@ -77,6 +77,33 @@ When not configured, Fleet may manage this setting. Group Policy wins: when a li
 
 Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\HiddenPages
 Type: REG_SZ   (empty or absent = nothing hidden)</string>
+      <string id="EnforcedBlocklists_Name">Enforce hosts blocklists (Network Control)</string>
+      <string id="EnforcedBlocklists_Explain">Keeps the listed Network Control blocklists in this PC's hosts file, with nobody signed in, and shows them switched on and locked in the app. The WinCommander background service applies them within about a minute of a policy refresh and again after anyone edits the hosts file. Removing the setting removes the block it wrote; lines you or the app wrote elsewhere in the hosts file are never touched.
+
+Enter list ids separated by commas, for example:  remote-access,social-media
+  remote-access = AnyDesk, TeamViewer and other remote access tools      social-media = Facebook, Instagram, Threads, TikTok, X/Twitter, Snapchat, Pinterest, Reddit
+  telemetry-blocklist  ai-sites  piracy-torrent  cloud-upload  adobe  autodesk  altium  solidworks  corel  glasswire  lightburn  easeus  wondershare
+
+Unknown ids are ignored and shown by wincommander-free.exe --policy-report. Names that would cut Active Directory, Windows Update, Microsoft sign-in, the licence server or the Fleet server are never written, whatever the list holds. DNS is never changed. A hosts file blocks exact names only (no wildcards), and only for programs that use the Windows resolver: it is not a filter against someone using a VPN, a proxy or a typed IP address.
+
+Group Policy wins over Fleet. Fleet can set this name on machine-mode PCs.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\EnforcedBlocklists
+Type: REG_SZ   (empty or absent = nothing enforced)</string>
+      <string id="EnforcedPortBlocks_Name">Enforce firewall port blocks (Network Control)</string>
+      <string id="EnforcedPortBlocks_Explain">Keeps the listed ready-made Windows Firewall block rules on this PC, with nobody signed in. The WinCommander background service creates them (named WINCOMMANDER_POLICY_*) within about a minute of a policy refresh and checks them again every 15 minutes. Removing the setting or a preset from the list deletes its rules. Nothing outside these rules is changed.
+
+Enter preset ids separated by commas, for example:  telnet,remote-access-ports
+  telnet = Telnet, TCP 23            ftp-plain = plain FTP, TCP 21            tftp = UDP 69
+  remote-access-ports = default ports of VNC, TeamViewer, AnyDesk and RustDesk (other routes and relays still work)
+  legacy-name-discovery = LLMNR, mDNS and SSDP (UDP 5355, 5353, 1900)
+
+Only these presets exist: a custom rule cannot be written here. Presets are refused, and shown by wincommander-free.exe --policy-report, if they would touch DNS, Kerberos, LDAP, SMB, RPC and its dynamic ports, NTP, DHCP, RDP, WinRM, Active Directory web services, ports 80 or 443, or the Fleet server's port. Lockdown mode (block all outbound) is never applied by policy because it cuts Active Directory.
+
+Group Policy wins over Fleet. Fleet can set this name on machine-mode PCs.
+
+Registry: HKLM\SOFTWARE\Policies\ServaLabs\WinCommander\EnforcedPortBlocks
+Type: REG_SZ   (empty or absent = no policy rules)</string>
       <string id="ManagedBannerText_Name">Custom managed-policy banner message</string>
       <string id="ManagedBannerText_Explain">Optional. When one or more WinCommander policies are active, the app shows a "managed by your organisation" banner. This setting customises that message, for example to include a helpdesk contact or company name.
 
@@ -171,7 +198,7 @@ Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked
       <string id="HideLockdown_Name">Hide the Lockdown action</string>
       <string id="HideLockdown_Explain">When enabled, the Lockdown and Full Lockdown actions are removed from the sidebar and the panic hotkey is ignored. The backend refuses the command as well, so it cannot be reached another way. "Unlock as administrator" gives it back for that session.
 
-This policy also puts the PC into the managed profile: Casual persona and Guided interface, no first-run tour, no update prompts, and the Saved Sites, Flows, Productivity and Secret Settings panels hidden, until someone uses "Unlock as administrator". Use HideSavedSitesPanel, HideFlowsPanel and the other single-item policies when you want only one thing hidden.
+This policy also puts the PC into the managed profile: Casual persona and Guided interface, no first-run tour, no update prompts, and the Saved Sites, Flows, Productivity, Dev Tools and Secret Settings panels hidden, until someone uses "Unlock as administrator". Use HideSavedSitesPanel, HideFlowsPanel and the other single-item policies when you want only one thing hidden.
 
 When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
@@ -180,7 +207,7 @@ Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked
       <string id="HideShred_Name">Hide the Secure Shredder action</string>
       <string id="HideShred_Explain">When enabled, Secure Shredder is removed from the sidebar, the command palette, search results and the Explorer right-click menu. The backend refuses the command as well, so it cannot be reached another way. "Unlock as administrator" gives it back for that session.
 
-This policy also puts the PC into the managed profile: Casual persona and Guided interface, no first-run tour, no update prompts, and the Saved Sites, Flows, Productivity and Secret Settings panels hidden, until someone uses "Unlock as administrator". Use HideSavedSitesPanel, HideFlowsPanel and the other single-item policies when you want only one thing hidden.
+This policy also puts the PC into the managed profile: Casual persona and Guided interface, no first-run tour, no update prompts, and the Saved Sites, Flows, Productivity, Dev Tools and Secret Settings panels hidden, until someone uses "Unlock as administrator". Use HideSavedSitesPanel, HideFlowsPanel and the other single-item policies when you want only one thing hidden.
 
 When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
@@ -189,7 +216,7 @@ Type: DWORD   1 = Enabled   0 = Disabled (enforces nothing, but Fleet is blocked
       <string id="HideTraceWipes_Name">Hide the trace-wipe actions</string>
       <string id="HideTraceWipes_Explain">When enabled, the forensic trace-wipe categories and their schedules are removed from System Cleanup. The backend refuses the command as well, so it cannot be reached another way. "Unlock as administrator" gives it back for that session.
 
-This policy also puts the PC into the managed profile: Casual persona and Guided interface, no first-run tour, no update prompts, and the Saved Sites, Flows, Productivity and Secret Settings panels hidden, until someone uses "Unlock as administrator". Use HideSavedSitesPanel, HideFlowsPanel and the other single-item policies when you want only one thing hidden.
+This policy also puts the PC into the managed profile: Casual persona and Guided interface, no first-run tour, no update prompts, and the Saved Sites, Flows, Productivity, Dev Tools and Secret Settings panels hidden, until someone uses "Unlock as administrator". Use HideSavedSitesPanel, HideFlowsPanel and the other single-item policies when you want only one thing hidden.
 
 When not configured, the user decides, and Fleet may manage this setting. When disabled (the value 0 is written), the user decides, but Group Policy has still taken this setting, so Fleet cannot manage it on this PC. To leave it to Fleet, use Not configured, not Disabled.
 
@@ -242,6 +269,16 @@ Type: REG_SZ per setting</string>
       <presentation id="ForceSecureDNS">
         <textBox refId="ForceSecureDNS_Value">
           <label>DNS-over-HTTPS resolver URL:</label>
+        </textBox>
+      </presentation>
+      <presentation id="EnforcedBlocklists">
+        <textBox refId="EnforcedBlocklists_Value">
+          <label>Blocklist ids, separated by commas:</label>
+        </textBox>
+      </presentation>
+      <presentation id="EnforcedPortBlocks">
+        <textBox refId="EnforcedPortBlocks_Value">
+          <label>Preset ids, separated by commas:</label>
         </textBox>
       </presentation>
       <presentation id="HiddenPages">

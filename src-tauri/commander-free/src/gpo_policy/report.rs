@@ -195,6 +195,8 @@ pub fn report_with<R: PolicyReader + Clone>(reader: R) -> Value {
                 "effect": "Wi-Fi Guard counts as on and cannot be switched off in WinCommander; the stored switch is not rewritten.",
                 "runsOnlyWhen": "the WinCommander window is running on this PC with a Pro licence; nothing runs without it",
             },
+            "hostsBlocklists": super::network::hosts_report(&effective),
+            "portBlocks": super::network::port_blocks_report(&effective),
             "secureDns": {
                 "lockedSettings": dns_locked,
                 "appliedToWindows": false,
@@ -335,7 +337,7 @@ mod tests {
         assert_eq!(r["staffProfile"]["managed"], json!(true));
         assert_eq!(r["staffProfile"]["triggers"], json!(["HideShred"]));
         assert_eq!(r["hiddenFeatures"], json!(["HideShred"]));
-        assert_eq!(r["pages"]["hiddenForStaff"], json!(["server-apps", "flows", "productivity", "secret"]));
+        assert_eq!(r["pages"]["hiddenForStaff"], json!(["server-apps", "flows", "productivity", "secret", "dev"]));
         assert_eq!(r["pages"]["hiddenDuringAdministratorSession"], json!([]));
 
         let locked: Vec<&str> = r["lockedSettings"].as_array().unwrap().iter().map(|l| l["path"].as_str().unwrap()).collect();

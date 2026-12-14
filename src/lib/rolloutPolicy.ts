@@ -61,6 +61,22 @@ export function parseHiddenPages(raw: unknown): HiddenPagesParse {
   return out;
 }
 
+export const ENFORCED_BLOCKLISTS_POLICY = "EnforcedBlocklists";
+export const ENFORCED_PORT_BLOCKS_POLICY = "EnforcedPortBlocks";
+
+function idList(policy: EffectivePolicy, name: string): string[] {
+  const text = policy.values[name]?.value;
+  if (typeof text !== "string") return [];
+  const ids = text.split(",").map((part) => part.trim().toLowerCase().replace(/^blocklist\./, "")).filter(Boolean);
+  return [...new Set(ids)];
+}
+
+/** Hosts blocklist ids an administrator enforces (the SYSTEM service applies them): shown on and locked in Network Control. */
+export const enforcedBlocklistIds = (policy: EffectivePolicy): string[] => idList(policy, ENFORCED_BLOCKLISTS_POLICY);
+
+/** Firewall port-block preset ids an administrator enforces (the SYSTEM service creates the rules). */
+export const enforcedPortBlockIds = (policy: EffectivePolicy): string[] => idList(policy, ENFORCED_PORT_BLOCKS_POLICY);
+
 function hiddenPagesFromPolicy(policy: EffectivePolicy): PanelId[] {
   return parseHiddenPages(policy.values[HIDDEN_PAGES_POLICY]?.value).hidden;
 }

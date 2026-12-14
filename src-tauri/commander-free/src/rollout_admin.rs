@@ -86,7 +86,8 @@ pub fn require_feature_allowed(feature: HiddenFeature) -> Result<(), String> {
 /// Backend guard for the generic backend dispatcher (`run_backend_script`): a trace wipe, or a
 /// schedule that would create one, is refused while policy `HideTraceWipes` hides trace wipes
 /// from staff and no administrator session is active; a DNS-changing command is refused while
-/// `ForceSecureDNS` owns the DNS settings. Every other command passes untouched.
+/// `ForceSecureDNS` owns the DNS settings; adding or removing a blocklist that `EnforcedBlocklists`
+/// enforces is refused. Every other command passes untouched.
 pub fn require_backend_call_allowed(
     command: &str,
     params: &std::collections::HashMap<String, String>,
@@ -99,6 +100,8 @@ pub fn require_backend_call_allowed(
             Some(message) => Err(message),
             None => Ok(()),
         }
+    } else if let Some(message) = crate::gpo_policy::network::blocklist_change_refusal(&current_policy(), command, params) {
+        Err(message)
     } else {
         Ok(())
     }

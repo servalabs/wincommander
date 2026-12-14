@@ -27,7 +27,7 @@ export function isSidebarPanelShown(id: PanelId, state: SidebarPanelState): bool
   // account, or before Windows reports this process's token.
   if (id === "fleet" && !canOpenFleetNavigation(state.isAdmin)) return false;
 
-  // A managed PC hides Saved Sites, Flows, Productivity and Secret Settings from staff. This
+  // A managed PC hides Saved Sites, Flows, Productivity, Dev Tools and Secret Settings from staff. This
   // comes before the Secret Settings reveal below: policy outranks the 5x click.
   if (state.rollout && isPanelHiddenByPolicy(id, state.rollout)) return false;
 
