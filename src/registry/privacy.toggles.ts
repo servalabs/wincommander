@@ -111,6 +111,7 @@ const PRIVACY_TOGGLES_RAW: ToggleDef[] = [
     disableCmd: "Enable-ClipboardHistory",
     statusCmd: "Get-ClipboardHistoryStatus",
     minExperience: "standard",
+    minPersona: "secure",
     impact: "Clipboard history log stores everything you've copied",
     // "clipboardHistoryOff" (Secure + Expert) is the one Fix All offers.
     excludeFromFixAll: true,
@@ -144,8 +145,8 @@ const PRIVACY_TOGGLES_RAW: ToggleDef[] = [
     disableCmd: "Enable-CloudClipboardSync",
     defaultOn: true,
     safeDefault: true,
-    excludeFromFixAllPersonas: ["casual"],
     minExperience: "standard",
+    minPersona: "secure",
     impact: "Clipboard contents sync to other devices via Microsoft servers",
     radar: true,
     radarCategory: "privacy",

@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { ALL_TOGGLES, getRadarDriftToggles, getToggleById } from "../registry";
-import { setByPath, type ToggleDef } from "../types/toggles";
+import { ALL_TOGGLES, getRadarDriftToggles } from "../registry";
+import { setByPath } from "../types/toggles";
 import type { AppSettings, ThreatPersona } from "../types/settings";
-import type { CapabilityBundle, Density } from "../types/persona";
 import {
   getToggleAudience,
   isToggleApplicable,
@@ -17,60 +16,7 @@ import { ACCESS_OPEN, deriveAccess } from "./rolloutPolicy";
 import { buildRadarReport } from "./radarScan";
 import { automaticFixAllCandidates } from "./automaticFixAll";
 import { mayAutoHeal } from "./autoHeal";
-
-const PERSONAS: ThreatPersona[] = ["casual", "secure"];
-const DENSITIES: Density[] = ["guided", "expert"];
-const PROFILE_SETS: CapabilityBundle[][] = [
-  ["privacy"],
-  ["network"],
-  ["privacy", "network", "monitoring", "safeguards"],
-];
-const ALL_LICENSED = () => true;
-const UNCHECKED = "__unchecked__";
-
-function toggle(id: string): ToggleDef {
-  const found = getToggleById(id);
-  if (!found) throw new Error(`missing toggle ${id}`);
-  return found;
-}
-
-/** Every toggle is wanted ON but reported OFF, so each one would become a
- *  recommendation and a drift finding if any path let it through. */
-function settingsFor(
-  persona: ThreatPersona,
-  density: Density,
-  capabilities: CapabilityBundle[],
-  isServerSku = true,
-): AppSettings {
-  const settings: Record<string, unknown> = {
-    app: {
-      persona,
-      density,
-      experienceLevel: density === "expert" ? "advanced" : "standard",
-      capabilities,
-      modules: { privacy: true, tweaks: true, network: true, cleanup: true },
-      firstRunComplete: true,
-      autoHeal: true,
-    },
-    ideal: {},
-    current: {},
-  };
-  for (const t of ALL_TOGGLES) {
-    setByPath(settings, t.settingsPath, t.checkedWhen ?? true);
-    setByPath(settings, t.currentPath, t.checkedWhen !== undefined ? UNCHECKED : false);
-  }
-  setByPath(settings, "current.tweaks.server.isServerSku", isServerSku);
-  return settings as unknown as AppSettings;
-}
-
-function toggleFindingIds(settings: AppSettings): Set<string> {
-  return new Set(buildRadarReport({ appSettings: settings, canUse: ALL_LICENSED }).findings
-    .map((finding) => finding.id.replace(/^drift:/, ""))
-    .filter((id) => getToggleById(id)));
-}
-
-const AUDIENCES = PERSONAS.flatMap((persona) => DENSITIES.flatMap((density) =>
-  PROFILE_SETS.flatMap((profiles) => [true, false].map((isServerSku) => ({ persona, density, profiles, isServerSku })))));
+import { ALL_LICENSED, AUDIENCES, DENSITIES, PERSONAS, PROFILE_SETS, settingsFor, toggle, toggleFindingIds } from "./toggleAudienceTestKit";
 
 describe("Needs Attention / Fix All never offer a toggle the panels hide", () => {
   for (const { persona, density, profiles, isServerSku } of AUDIENCES) {
@@ -277,13 +223,13 @@ describe("3.7.0 rollout: Fix All on a managed PC", () => {
     lockedByFleet: [],
   }, AVAILABLE);
 
-  test("Casual Fix All no longer offers Disable Clipboard Sync, and keeps the rest of the privacy set", () => {
+  test("Casual Fix All does not touch Disable Clipboard Sync, and keeps the rest of the privacy set", () => {
     const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
     const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN });
     expect(isToggleOfferedTo(audience, toggle("cloudClipboard"))).toBe(false);
     expect(isToggleOfferedTo(audience, toggle("telemetry"))).toBe(true);
-    // Still a visible panel row: only Fix All skips it.
-    expect(isToggleShownTo(audience, toggle("cloudClipboard"))).toBe(true);
+    // Clipboard features are Secure only (clipboardPersona.test.ts): Casual does not see the row either.
+    expect(isToggleShownTo(audience, toggle("cloudClipboard"))).toBe(false);
   });
 
   test("Secure Fix All still offers Disable Clipboard Sync", () => {

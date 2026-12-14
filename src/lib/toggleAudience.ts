@@ -132,7 +132,6 @@ export function isToggleUsableBy(audience: ToggleAudience, toggle: ToggleDef): b
  */
 export function isToggleOfferedTo(audience: ToggleAudience, toggle: ToggleDef): boolean {
   if (toggle.excludeFromFixAll) return false;
-  if (toggle.excludeFromFixAllPersonas?.includes(audience.persona)) return false;
   if (audience.skipAdminOnly && toggle.needsAdmin) return false;
   return isToggleUsableBy(audience, toggle);
 }

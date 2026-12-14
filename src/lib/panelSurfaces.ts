@@ -11,6 +11,8 @@ export const PANEL_SURFACES = {
   privacyControls: [{ capability: ["privacy"] }],
   /** Privacy > Monitor tab (also revealed while the guided tour runs). */
   privacyMonitor: [{ capability: ["monitoring"] }, { minDensity: "expert" }],
+  /** Privacy > Monitor > Paste Monitor / clipboard guard card: Secure persona only, on top of the Monitor tab. */
+  clipboardGuard: [{ minPersona: "secure" }],
   /** Privacy > Monitor > Browser Hardening (also revealed during the tour). */
   browserHardening: [{ minDensity: "expert" }],
   /** Network > blocklists and DNS protection. */

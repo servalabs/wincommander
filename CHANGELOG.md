@@ -32,6 +32,11 @@ lists only a selection of those changes.
   a domain (it used to hold the workgroup name), and local accounts in the
   Administrators group are now marked as administrators (the check compared
   names that never matched).
+- Clipboard features are now offered to the Secure profile only. The Casual
+  profile no longer shows Disable Clipboard History, Disable Cloud Clipboard
+  Sync or the Paste Monitor card (the other Monitor cards stay), and Fix All
+  and Needs Attention no longer list them for Casual. A Paste Monitor that
+  was already switched on keeps running; only its card is hidden.
 - Faster throughout. Actions that run through Windows PowerShell start in
   about a third of the time, the dashboard no longer starts PowerShell every
   ten seconds for its Defender and Windows Update readings, and saving a
