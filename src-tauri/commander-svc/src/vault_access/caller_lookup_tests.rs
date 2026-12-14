@@ -8,12 +8,13 @@ use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_IMPERSONATE, TOKEN_QUERY,
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 const AUTHENTICATED_USERS: &str = "S-1-5-11";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 struct Token(HANDLE);
 
@@ -30,18 +31,25 @@ fn process_token() -> Token {
     Token(token)
 }
 
-/// This process's token with Authenticated Users deny-only: like SYSTEM, it matches no ACE on the folder.
-fn service_stand_in(from: &Token) -> Token {
-    let sid_text: Vec<u16> = AUTHENTICATED_USERS.encode_utf16().chain([0]).collect();
-    let mut sid = std::ptr::null_mut();
-    assert_ne!(unsafe { ConvertStringSidToSidW(sid_text.as_ptr(), &mut sid) }, 0);
-    let disabled = [SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 }];
+/// A copy of `from` with the listed groups deny-only and every privilege except bypass-traverse removed.
+fn restricted_without(from: &Token, groups: &[&str]) -> Result<Token, std::io::Error> {
+    let sids: Vec<_> = groups
+        .iter()
+        .map(|group| {
+            let text: Vec<u16> = group.encode_utf16().chain([0]).collect();
+            let mut sid = std::ptr::null_mut();
+            assert_ne!(unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) }, 0);
+            sid
+        })
+        .collect();
+    let disabled: Vec<SID_AND_ATTRIBUTES> =
+        sids.iter().map(|&sid| SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 }).collect();
     let mut restricted = std::ptr::null_mut();
     let created = unsafe {
         CreateRestrictedToken(
             from.0,
-            0,
-            1,
+            DISABLE_MAX_PRIVILEGE,
+            disabled.len() as u32,
             disabled.as_ptr(),
             0,
             std::ptr::null(),
@@ -50,9 +58,24 @@ fn service_stand_in(from: &Token) -> Token {
             &mut restricted,
         )
     };
-    unsafe { LocalFree(sid as _) };
-    assert_ne!(created, 0, "{}", std::io::Error::last_os_error());
-    Token(restricted)
+    let error = std::io::Error::last_os_error();
+    for sid in sids {
+        unsafe { LocalFree(sid as _) };
+    }
+    if created == 0 {
+        return Err(error);
+    }
+    Ok(Token(restricted))
+}
+
+/// This process's token as a service that matches no ACE on the folder: Authenticated Users is deny-only, and so is
+/// Administrators plus every privilege removed, because an elevated token (a CI runner's) would otherwise bypass the
+/// folder's DACL through its group or its backup/restore privileges and the "refused" cases would never be refused.
+fn service_stand_in(from: &Token) -> Token {
+    // A standard-user token has no Administrators group to disable, which CreateRestrictedToken may reject.
+    restricted_without(from, &[AUTHENTICATED_USERS, ADMINISTRATORS])
+        .or_else(|_| restricted_without(from, &[AUTHENTICATED_USERS]))
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn current_user_sid() -> String {

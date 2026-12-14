@@ -39,15 +39,14 @@ fn store_with_saved_registry(
     files: &Arc<Mutex<HashMap<PathBuf, Vec<u8>>>>,
     fail: &Arc<AtomicBool>,
 ) -> VaultAccessStore {
-    if !files.lock().unwrap().contains_key(&registry_path()) {
-        let registry = serde_json::to_vec(&PersonalVaultRegistry {
+    files.lock().unwrap().entry(registry_path()).or_insert_with(|| {
+        serde_json::to_vec(&PersonalVaultRegistry {
             records: vec![named_personal_record(NAMES_OWNER)],
             pending: vec![],
             legacy_recoveries: vec![],
         })
-        .unwrap();
-        files.lock().unwrap().insert(registry_path(), registry);
-    }
+        .unwrap()
+    });
     let store = rename_store(Arc::clone(files), Arc::clone(fail), RecordingAcl::default());
     store.load_at_startup();
     store

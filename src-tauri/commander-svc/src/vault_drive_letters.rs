@@ -144,8 +144,8 @@ fn bounded_string(value: &UNICODE_STRING, buffer: &[usize], returned: usize) -> 
     let start = buffer.as_ptr() as usize;
     let pointer = value.Buffer as usize;
     let length = value.Length as usize;
-    if length % 2 != 0
-        || pointer % 2 != 0
+    if !length.is_multiple_of(2)
+        || !pointer.is_multiple_of(2)
         || pointer < start
         || pointer.checked_add(length).ok_or(())? > start.checked_add(returned).ok_or(())?
     {

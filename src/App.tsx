@@ -705,6 +705,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     pasteMonitorAutoClearEnabled,
     pasteMonitorAutoClearSeconds,
     pasteMonitorAutoClearOnLock,
+    entitlementLoading ? null : hasPaid,
   );
 
   // F-2 Decoy file monitor — filesystem honeypots driven off
@@ -759,6 +760,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     remoteAccessEnabled,
     remoteAccessTools,
     hasPaid && remoteAccessEnabled ? reportStartupProtectionRearm : undefined,
+    entitlementLoading ? null : hasPaid,
   );
 
   // Free smart-glasses BLE monitor — Rust owns the watcher and alerts.
@@ -839,7 +841,7 @@ function AppContent({ splashDone, onSplashComplete }: {
         const message = String(err);
         if (usbRearmFailureRef.current !== message) {
           usbRearmFailureRef.current = message;
-          showWarning("USB security monitors could not fully re-arm. WinCommander will retry automatically.", 12_000);
+          showWarning(`USB security monitors could not fully re-arm. WinCommander will retry automatically. Reason: ${message.slice(0, 160)}`, 12_000);
         }
         attempt += 1;
         if (attempt < 3) {
