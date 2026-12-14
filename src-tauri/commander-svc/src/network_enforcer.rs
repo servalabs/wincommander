@@ -23,6 +23,7 @@ const TICK: Duration = Duration::from_secs(60);
 const STATUS_REFRESH: Duration = Duration::from_secs(15 * 60);
 const FIREWALL_RECHECK: Duration = Duration::from_secs(15 * 60);
 const MAX_VALUE_BYTES: u32 = 64 * 1024;
+const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
@@ -79,11 +80,16 @@ fn fleet_urls() -> Vec<String> {
         urls.push(url);
     }
     let config = crate::system_paths::program_data_dir().ok().map(|dir| dir.join("WinCommander").join("fleet-machine").join("config.json"));
-    let parsed = config.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_VALUE_BYTES as u64)).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    if let Some(serde_json::Value::Object(map)) = parsed {
-        urls.extend(map.values().filter_map(|v| v.as_str()).filter(|s| s.starts_with("http")).map(str::to_string));
-    }
+    let bytes = config.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_CONFIG_BYTES)).and_then(|p| std::fs::read(p).ok());
+    urls.extend(bytes.and_then(|b| server_url_in(&b)));
     urls
+}
+
+/// Only the machine agent's `serverUrl`: no other string in the file may add a protected host or port,
+/// so a stray or planted value cannot exempt a name from enforcement.
+fn server_url_in(config: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(config).ok()?;
+    value.get("serverUrl")?.as_str().filter(|s| s.starts_with("http")).map(str::to_string)
 }
 
 /// Names the policy must never black-hole on this PC: the AD domain and DNS search suffixes, and the Fleet server.
@@ -163,8 +169,12 @@ fn write_status(hosts: Option<&HostsStatus>, firewall: Option<&FirewallStatus>) 
     let dir = base.join("WinCommander");
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let document = serde_json::json!({ "schema": 1, "checkedAtUnix": unix, "hosts": hosts, "firewall": firewall, "note": "Written by the WinCommander service for wincommander-free.exe --policy-report; informational only." });
-    let (file, temp) = (dir.join(STATUS_FILE), dir.join(format!("{STATUS_FILE}.tmp")));
-    if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&temp, document.to_string()).is_ok() && std::fs::rename(&temp, &file).is_err() {
+    // A fresh name opened with create_new: a file or link planted at a guessable name is never written through.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let (file, temp) = (dir.join(STATUS_FILE), dir.join(format!("{STATUS_FILE}.{}-{nanos}.tmp", std::process::id())));
+    let written = std::fs::create_dir_all(&dir).is_ok()
+        && std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).and_then(|mut f| std::io::Write::write_all(&mut f, document.to_string().as_bytes())).is_ok();
+    if written && std::fs::rename(&temp, &file).is_err() || !written {
         let _ = std::fs::remove_file(&temp);
     }
 }
@@ -254,6 +264,15 @@ mod tests {
         let protected = protected_here(&["https://fleet.corp.example:8787".to_string()]);
         assert!(protected.is_protected("localhost") && protected.is_protected("download.windowsupdate.com") && protected.is_protected("fleet.corp.example"));
         assert!(!protected.is_protected("www.facebook.com"));
+    }
+
+    #[test]
+    fn only_the_server_url_key_of_the_agent_config_counts() {
+        let config = br#"{"version":1,"serverUrl":"https://fleet.corp.example:8787","deviceId":"https://facebook.com","meshEndpoints":["http://h:23"]}"#;
+        assert_eq!(server_url_in(config).as_deref(), Some("https://fleet.corp.example:8787"));
+        assert_eq!(server_url_in(br#"{"x":"https://facebook.com"}"#), None);
+        assert_eq!(server_url_in(b"not json"), None);
+        assert_eq!(server_url_in(br#"{"serverUrl":"ftp://x"}"#), None);
     }
 
     #[test]
