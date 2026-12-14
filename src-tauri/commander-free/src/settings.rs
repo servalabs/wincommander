@@ -25,12 +25,19 @@ pub const SETTINGS_VERSION: u32 = 2;
 // src/lib/visibilityDefaults.ts (a bun test compares the two). Clearing this
 // list in 3.6.0 is what exposed these panels.
 pub(crate) const DEFAULT_PERMANENTLY_HIDDEN_PANELS: &[&str] = &["productivity", "server-apps", "flows", "dev"];
-// What revision 1 re-hid once. `dev` is deliberately not here: it joined the
-// default later and no saved list, not even an empty one, is changed for it.
-const REVISION_1_HIDDEN_PANELS: &[&str] = &["productivity", "server-apps", "flows"];
-// Bump only to re-hide panels in profiles saved under an older default; an
-// explicit reveal made after that is kept.
-const HIDDEN_PANEL_DEFAULTS_REVISION: u32 = 1;
+// What each revision re-hid once, in profiles saved under an older revision.
+// Revision 1 re-hid the three panels 3.6.0 exposed; revision 2 adds Dev Tools,
+// which joined the default after revision 1. A profile below a revision gets
+// that revision's panels added to its saved list; a list saved at or above it
+// is left as the user has it.
+const HIDDEN_PANEL_REVISIONS: &[(u32, &[&str])] = &[
+    (1, &["productivity", "server-apps", "flows"]),
+    (2, &["dev"]),
+];
+// Bump (and add a row to HIDDEN_PANEL_REVISIONS) only to re-hide panels in
+// profiles saved under an older default; an explicit reveal made after that is
+// kept.
+const HIDDEN_PANEL_DEFAULTS_REVISION: u32 = 2;
 const DEFAULT_HIDDEN_SIDEBAR_ACTIONS: &[&str] = &["ai-advisor"];
 const USER_SETTINGS_FILENAME: &str = "user-settings.dat";
 const USER_SETTINGS_MAX_PLAINTEXT_BYTES: usize = 1_048_576;
@@ -2898,9 +2905,14 @@ fn reconcile_hidden_panel_defaults(overlay: &mut serde_json::Value) {
         .get_mut("permanentlyHiddenPanels")
         .and_then(serde_json::Value::as_array_mut)
     {
-        for panel in REVISION_1_HIDDEN_PANELS {
-            if !hidden.iter().any(|id| id.as_str() == Some(panel)) {
-                hidden.push(serde_json::json!(panel));
+        for (_, panels) in HIDDEN_PANEL_REVISIONS
+            .iter()
+            .filter(|(introduced, _)| u64::from(*introduced) > revision)
+        {
+            for panel in *panels {
+                if !hidden.iter().any(|id| id.as_str() == Some(panel)) {
+                    hidden.push(serde_json::json!(panel));
+                }
             }
         }
     }
@@ -5255,31 +5267,65 @@ mod tests {
         }
     }
 
+    fn saved_revision(restored: &AppSettings) -> serde_json::Value {
+        let (_, personal) = split_settings_value(serde_json::to_value(restored).unwrap()).unwrap();
+        personal["app"]["hiddenPanelDefaultsRevision"].clone()
+    }
+
     #[test]
-    fn profile_saved_with_the_cleared_default_hides_the_panels_again() {
-        // 3.6.0-3.6.9 saved `[]`; one explicit hide must survive the upgrade.
+    fn profile_saved_by_3_6_9_with_an_empty_list_hides_all_four_once() {
+        // 3.6.0-3.6.9 saved `[]` and no revision; the upgrade hides all four panels.
         for (saved, expected) in [
-            (serde_json::json!([]), REVISION_1_HIDDEN_PANELS.to_vec()),
+            (serde_json::json!([]), DEFAULT_HIDDEN.to_vec()),
             (
                 serde_json::json!(["fleet", "flows"]),
-                vec!["fleet", "flows", "productivity", "server-apps"],
+                vec!["fleet", "flows", "productivity", "server-apps", "dev"],
             ),
+            (serde_json::json!(["dev"]), vec!["dev", "productivity", "server-apps", "flows"]),
         ] {
             let restored =
                 restore_profile(serde_json::json!({ "app": { "permanentlyHiddenPanels": saved } }));
             assert_eq!(hidden_panels(&restored), expected);
-            let (_, personal) =
-                split_settings_value(serde_json::to_value(&restored).unwrap()).unwrap();
-            assert_eq!(
-                personal["app"]["hiddenPanelDefaultsRevision"],
-                HIDDEN_PANEL_DEFAULTS_REVISION
-            );
+            assert_eq!(saved_revision(&restored), HIDDEN_PANEL_DEFAULTS_REVISION);
         }
     }
 
     #[test]
-    fn a_saved_list_is_never_given_dev_tools_when_the_default_grew() {
-        // Current revision: an explicit empty list, the old three, and a custom list all stay as saved.
+    fn dev_tools_revealed_after_the_upgrade_stays_visible_on_restart() {
+        let upgraded = restore_profile(serde_json::json!({ "app": { "permanentlyHiddenPanels": [] } }));
+        assert_eq!(hidden_panels(&upgraded), DEFAULT_HIDDEN);
+
+        let mut revealed = upgraded;
+        revealed
+            .app
+            .permanently_hidden_panels
+            .as_mut()
+            .unwrap()
+            .retain(|panel| panel != "dev");
+        let (_, personal) = split_settings_value(serde_json::to_value(&revealed).unwrap()).unwrap();
+        for _restart in 0..2 {
+            let restarted = restore_profile(personal.clone());
+            assert_eq!(hidden_panels(&restarted), ["productivity", "server-apps", "flows"]);
+            assert_eq!(saved_revision(&restarted), HIDDEN_PANEL_DEFAULTS_REVISION);
+        }
+    }
+
+    #[test]
+    fn profile_from_a_revision_1_build_gets_only_dev_tools_added() {
+        let restored = restore_profile(serde_json::json!({
+            "app": { "permanentlyHiddenPanels": ["fleet"], "hiddenPanelDefaultsRevision": 1 }
+        }));
+        assert_eq!(hidden_panels(&restored), ["fleet", "dev"]);
+
+        // A revision-1 profile whose user already revealed Saved Sites keeps that choice.
+        let restored = restore_profile(serde_json::json!({
+            "app": { "permanentlyHiddenPanels": ["productivity", "flows"], "hiddenPanelDefaultsRevision": 1 }
+        }));
+        assert_eq!(hidden_panels(&restored), ["productivity", "flows", "dev"]);
+    }
+
+    #[test]
+    fn a_list_saved_at_the_current_revision_is_never_changed() {
         for saved in [vec![], vec!["productivity", "server-apps", "flows"], vec!["fleet"]] {
             let restored = restore_profile(serde_json::json!({
                 "app": { "permanentlyHiddenPanels": saved, "hiddenPanelDefaultsRevision": HIDDEN_PANEL_DEFAULTS_REVISION }

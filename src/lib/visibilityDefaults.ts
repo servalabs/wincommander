@@ -41,6 +41,9 @@ export const DEFAULT_BORROWED_PANELS = [
 // An explicit persisted array, including an empty one, is always respected.
 // Must equal DEFAULT_PERMANENTLY_HIDDEN_PANELS in commander-free settings.rs,
 // which seeds every new profile: emptying both in 3.6.0 exposed these panels.
+// A profile saved by 3.6.0-3.6.9 holds an explicit `[]`; the backend adds all
+// four to it once on upgrade (hiddenPanelDefaultsRevision), after which an
+// explicit reveal is kept.
 export const DEFAULT_ALWAYS_PANELS = ["productivity", "server-apps", "flows", "dev"] satisfies PanelId[];
 
 // Extra surfaces hidden when borrowed. This covers the dashboard's alternate

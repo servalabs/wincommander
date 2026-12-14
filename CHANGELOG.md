@@ -136,14 +136,14 @@ lists only a selection of those changes.
   `?.` operator, so Windows PowerShell 5.1, which runs the backend, rejected
   the whole file. A test now parses every backend script with Windows
   PowerShell 5.1.
-- Productivity, Saved Sites and Flows are hidden again on a new install, for
-  both personas (Casual and Secure) and both interfaces (Guided and Expert),
-  until you set them to "No" under Secret Settings > Borrowed Mode > Panel &
-  feature visibility. Since 3.6.0 the default list of always-hidden panels was
-  empty, so new installs showed them, and that empty list was saved as if it
-  were your own choice, so reinstalling did not hide them either. On upgrade
-  they are hidden once more. Any other panel you hid stays hidden, and a panel
-  you reveal after the upgrade stays visible.
+- Productivity, Saved Sites, Flows and Dev Tools are hidden again on a new
+  install, for both personas (Casual and Secure) and both interfaces (Guided
+  and Expert), until you set them to "No" under Secret Settings > Borrowed Mode
+  > Panel & feature visibility. Since 3.6.0 the default list of always-hidden
+  panels was empty, so new installs showed them, and that empty list was saved
+  as if it were your own choice, so reinstalling did not hide them either. On
+  upgrade from 3.6.x all four are hidden once more. Any other panel you hid
+  stays hidden, and a panel you reveal after the upgrade stays visible.
 - Disable Remote Assistance, Disable clipboard history and Block Low-Level
   Disk/Memory Access Tools are now shown only with the Secure persona and the
   Expert interface. Casual users no longer see them in Windows Settings, search,
