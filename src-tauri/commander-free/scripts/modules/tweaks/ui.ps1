@@ -361,8 +361,9 @@ function Disable-Notifications {
 
 function Enable-Notifications {
     Assert-IsAdmin
-    Invoke-7Erase -Path 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer' -Type RegistryProperty -Name 'DisableNotificationCenter'
-    Set-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications' -Name 'ToastEnabled' -Value 1 -Type DWord -Force
+    # A policy value that cannot be removed is still reported, but only after toasts are switched back on.
+    try { Invoke-7Erase -Path 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer' -Type RegistryProperty -Name 'DisableNotificationCenter' }
+    finally { Set-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications' -Name 'ToastEnabled' -Value 1 -Type DWord -Force }
     @{ status = 'enabled' }
 }
 
@@ -484,20 +485,27 @@ function Enable-RemoveGalleryHome {
     # 1. Remove Home (Win11 specific CLSID)
     $homeCLSID = "{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"
     $homeNS = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\$homeCLSID"
-    if (Test-Path $homeNS) { Invoke-7Erase -Path $homeNS -Type Registry }
-    
+    # A key that cannot be removed must not skip the other steps; it is reported at the end.
+    $notRemoved = @()
+    if (Test-Path $homeNS) {
+        try { Invoke-7Erase -Path $homeNS -Type Registry } catch { $notRemoved += $_.Exception.Message }
+    }
+
     # Force Explorer to "This PC" (LaunchTo = 1)
     Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name LaunchTo -Value 1 -Force
     
     # 2. Remove Gallery (Win11 specific CLSID)
     $galleryCLSID = "{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"
     $galleryNS = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\$galleryCLSID"
-    if (Test-Path $galleryNS) { Invoke-7Erase -Path $galleryNS -Type Registry }
+    if (Test-Path $galleryNS) {
+        try { Invoke-7Erase -Path $galleryNS -Type Registry } catch { $notRemoved += $_.Exception.Message }
+    }
 
     # Legacy method for HubMode as fallback
     Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer" -Name "HubMode" -Value 1 -Type DWord -Force
-    
+
     Restart-Explorer | Out-Null
+    if ($notRemoved.Count) { throw "Home or Gallery could not be removed from the navigation pane: $($notRemoved -join '; ')" }
     @{ status = 'removed' }
 }
 

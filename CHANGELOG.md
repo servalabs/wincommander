@@ -16,6 +16,12 @@ lists only a selection of those changes.
   Desktop shortcut named for the edition ("WinCommander Pro"/"WinCommander
   Free") that points at the install folder or at nothing. Group Policy's key,
   the licence records and the undo snapshots for applied tweaks are kept.
+- File-name search in the WinCommander service no longer returns the name of a
+  file or folder whose parent folder you cannot list. Windows makes that check
+  as you, only for the folders a page of results needs, and any doubt hides the
+  name. Administrators are unaffected. Names of files you can list but not read
+  are still shown, and a shown path can still contain the name of a parent
+  folder you cannot list; [SECURITY.md](SECURITY.md) lists what remains.
 - On a PC joined to an Active Directory domain, WinCommander no longer writes
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also
@@ -24,6 +30,12 @@ lists only a selection of those changes.
   [WEAKNESSES.md](WEAKNESSES.md) lists what is not covered. PCs that are not on
   a domain behave as before. A PC outside a domain is no longer refused just
   because Windows Management Instrumentation cannot answer.
+- Secure erase of registry keys and values now works. It did nothing for any
+  registry target, so features that remove registry entries through it (Windows
+  Update re-enable, classic context menu, OneDrive removal, Explorer
+  Home/Gallery, IPv4 preference, notification and telemetry resets) left them
+  in place while reporting success. It now overwrites and deletes the entry,
+  reads it back, and reports an error if it is still there.
 - Changing Remote Desktop redirection, and the "Post-update cleanup" task, no
   longer remove the other values stored in the policy key they write to.
 - The tweak that turns off background Group Policy refresh is refused on a
