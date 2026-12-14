@@ -8,7 +8,7 @@ use super::*;
 
 #[test]
 fn managed_banner_view_recognises_new_names_in_canonical_case() {
-    use super::parse_policy;
+    use super::super::parse_policy;
     let p = parse_policy(&[
         ("forceguidedinterface".to_string(), json!(1u32)),
         ("HideFlowsPanel".to_string(), json!(0u32)),

@@ -17,8 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod guard;
 mod parse;
 pub use guard::{
-    change_refusal, effective_policy, locked_change_refusal, needs_checking, restore_forced_echoes,
-    write_refusal,
+    effective_policy, locked_change_refusal, needs_checking, restore_forced_echoes, write_refusal,
 };
 pub use parse::parse_source;
 

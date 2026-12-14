@@ -90,7 +90,7 @@ fn echoing_the_forced_value_keeps_the_users_stored_value() {
 
 #[test]
 fn enforce_wifi_guard_forces_the_switch_on_and_the_trust_flow_still_saves() {
-    use super::model::WIFI_GUARD_ENABLED_PATH;
+    use super::super::model::WIFI_GUARD_ENABLED_PATH;
     let r = rig();
     r.set(|h| h.gp = vec![dw("EnforceWifiGuard", 1)]);
     let snap = r.engine.snapshot();
@@ -120,7 +120,7 @@ fn enforce_wifi_guard_forces_the_switch_on_and_the_trust_flow_still_saves() {
 
 #[test]
 fn enforce_wifi_guard_set_to_zero_or_absent_forces_nothing() {
-    use super::model::WIFI_GUARD_ENABLED_PATH;
+    use super::super::model::WIFI_GUARD_ENABLED_PATH;
     let r = rig();
     assert!(!r.engine.lock_state(WIFI_GUARD_ENABLED_PATH).locked);
     r.set(|h| h.gp = vec![dw("EnforceWifiGuard", 0)]);
