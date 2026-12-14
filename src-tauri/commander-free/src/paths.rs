@@ -300,6 +300,14 @@ pub(crate) mod machine_security;
 /// `%ProgramData%` from the shell known-folder registry. The environment
 /// variable is caller-controlled and must not steer an elevated process.
 pub fn program_data_dir() -> Result<PathBuf, String> {
+    // Test builds only (compiled out of every shipped binary): a child test process points machine state at a
+    // scratch folder, so a test never writes into the real ProgramData of the PC that runs it.
+    #[cfg(test)]
+    {
+        if let Some(root) = std::env::var_os("WINCMD_TEST_PROGRAM_DATA") {
+            return Ok(PathBuf::from(root));
+        }
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Shell::FOLDERID_ProgramData;
