@@ -1087,7 +1087,7 @@ function NetworkSecurityControls() {
         }
     };
 
-    const group2Names = ['piracy-torrent', 'cloud-upload', 'ai-sites', 'remote-access'];
+    const group2Names = ['piracy-torrent', 'cloud-upload', 'ai-sites', 'remote-access', 'social-media'];
     const group1 = status?.available?.filter(item => !group2Names.includes(item.name)) || [];
     const group2 = status?.available?.filter(item => group2Names.includes(item.name)) || [];
 
