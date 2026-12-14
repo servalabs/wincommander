@@ -847,7 +847,10 @@ fn set_capture_protection(
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<CaptureProtectionStatus, String> {
-    crate::license::require_paid("capture protection")?;
+    // Turning it off never needs a licence.
+    if enabled {
+        crate::license::require_paid("capture protection")?;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::HWND;
