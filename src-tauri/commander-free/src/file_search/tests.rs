@@ -90,6 +90,9 @@ fn old_settings_gain_a_default_budget_and_the_cap_is_clamped() {
     assert_eq!((old.max_index_bytes, old.exclusion_defaults_version), (0, 0));
     let saved = serde_json::to_value(&old).unwrap();
     assert!(saved.get("maxIndexBytes").is_some() && saved.get("exclusionDefaultsVersion").is_some());
+    // Settings written while a ceiling existed still load; the key is simply ignored.
+    let legacy: FileSearchSettings = serde_json::from_str(r#"{"roots":[],"exclusions":[],"indexCeilingBytes":5368709120}"#).unwrap();
+    assert_eq!(legacy.max_index_bytes, 0);
     let mut fs = old;
     budget::apply_settings(&fs);
     assert_eq!(budget::cap(), wincmd_search::limits::DEFAULT_MAX_INDEX_BYTES);
