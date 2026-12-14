@@ -10,8 +10,10 @@ import { open as openFolderPicker } from "@tauri-apps/plugin-dialog";
 import { useAppState } from "../context/AppContext";
 import { buildContentQueryArgs, chunksToText, contentHitToDisplayRow, indexStatusErrorMessage } from "@/lib/contentSearch";
 import { mergeIndexedRoots, removeIndexedRoot } from "@/lib/searchFilesPanel";
+import { effectiveIndexBudget, effectiveIndexCeiling } from "@/lib/indexBudget";
 import type { ContentDisplayRow } from "@/lib/contentSearch";
 import type { Chunk, ContentHit, IndexStatus } from "@/types/wincmd-search";
+import type { FileSearchSettings } from "@/types/settings";
 import { refreshSearchPrivacy, useSearchPrivacy } from "./useSearchPrivacy";
 import { mayShowSearchPath, searchPrivacyLease } from "@/lib/searchPrivacy";
 import type { ContentPrivacyStatus } from "@/lib/searchPrivacy";
@@ -37,6 +39,11 @@ export interface ContentIndexState {
   removeFolder: (root: string) => Promise<void>;
   reindex: () => Promise<void>;
   rescan: () => Promise<void>;
+  maxIndexBytes: number;
+  setMaxIndexBytes: (bytes: number) => Promise<void>;
+  indexCeilingBytes: number | undefined;
+  keepIndexLimit: () => Promise<void>;
+  raiseIndexLimit: (bytes: number) => Promise<void>;
   expandedDocId: string | null;
   expandedText: string | null;
   expandedLoading: boolean;
@@ -51,7 +58,7 @@ export interface ContentIndexState {
  * owns memoizing it so this hook stays a plain consumer of both.
  */
 export function useContentIndex(query: string, filterTokens: string): ContentIndexState {
-  const { appSettings, refreshSettings } = useAppState();
+  const { appSettings, refreshSettings, patchAppSettings } = useAppState();
   const privacy = useSearchPrivacy();
   const privacyReady = privacy.status !== null;
   const [rowsRevision, setRowsRevision] = useState(-1);
@@ -181,6 +188,44 @@ export function useContentIndex(query: string, filterTokens: string): ContentInd
       setRescanning(false);
     }
   }, []);
+
+  // Saves limit settings; the backend clamps again and applies them on its next status poll.
+  // Raising the limit rescans so the files that were left out are picked up.
+  const saveIndexLimits = useCallback(async (patch: Partial<FileSearchSettings>, resume: boolean) => {
+    setManagementError(null);
+    try {
+      const current = appSettings?.app?.fileSearch ?? { roots: [], exclusions: [], initialized: false };
+      await patchAppSettings({ app: { fileSearch: { ...current, ...patch } } });
+      if (resume) await rescan();
+      else setIndexRefresh((value) => value + 1);
+    } catch {
+      setManagementError("Could not save the index size limit. Try again.");
+    }
+  }, [appSettings?.app?.fileSearch, patchAppSettings, rescan]);
+
+  const indexCeilingBytes = appSettings?.app?.fileSearch?.indexCeilingBytes;
+  const maxIndexBytes = effectiveIndexBudget(appSettings?.app?.fileSearch?.maxIndexBytes, indexCeilingBytes);
+
+  const setMaxIndexBytes = useCallback(
+    (bytes: number) => saveIndexLimits({ maxIndexBytes: effectiveIndexBudget(bytes, indexCeilingBytes) }, bytes > maxIndexBytes),
+    [saveIndexLimits, indexCeilingBytes, maxIndexBytes],
+  );
+
+  // "Keep": remember the limit the user saw, so the prompt stays quiet until the index fills again.
+  const keepIndexLimit = useCallback(
+    () => saveIndexLimits({ indexCapAckBytes: indexStatus?.max_index_bytes ?? maxIndexBytes }, false),
+    [saveIndexLimits, indexStatus?.max_index_bytes, maxIndexBytes],
+  );
+
+  // "Raise": the click is the approval that lifts the 3 GB ceiling to the chosen step.
+  const raiseIndexLimit = useCallback(
+    (bytes: number) => saveIndexLimits({
+      maxIndexBytes: bytes,
+      indexCeilingBytes: Math.max(effectiveIndexCeiling(indexCeilingBytes), bytes),
+      indexCapAckBytes: 0,
+    }, true),
+    [saveIndexLimits, indexCeilingBytes],
+  );
 
   // Toggle expand/collapse of full extracted text for a content hit.
   // docId is always a string (64-bit FNV hash serialised as decimal).
@@ -369,6 +414,11 @@ export function useContentIndex(query: string, filterTokens: string): ContentInd
     removeFolder,
     reindex,
     rescan,
+    maxIndexBytes,
+    indexCeilingBytes,
+    keepIndexLimit,
+    raiseIndexLimit,
+    setMaxIndexBytes,
     expandedDocId: rowsRevision === privacy.revision ? expandedDocId : null,
     expandedText: rowsRevision === privacy.revision ? expandedText : null,
     expandedLoading,
