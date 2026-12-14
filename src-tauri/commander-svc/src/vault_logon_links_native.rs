@@ -80,7 +80,7 @@ impl LinkApi {
         let mut required = 0;
         let status = unsafe { (self.query)(handle.0, &mut text, &mut required) };
         if status < 0
-            || text.Length % 2 != 0
+            || !text.Length.is_multiple_of(2)
             || text.Length as usize > buffer.len() * 2
             || text.Buffer != buffer.as_mut_ptr()
         {

@@ -141,9 +141,7 @@ fn is_vault_mount_mutation(feature_id: &str) -> bool {
         "Dismount-AllEncryptionVolumes",
         "Dismount-AllEncryptedVolumes",
         "Set-EncryptionVolumePassword",
-    ]
-    .iter()
-    .any(|name| *name == feature_id)
+    ].contains(&feature_id)
 }
 
 fn request_timeout_for(feature_id: &str, args: &serde_json::Value) -> Option<Duration> {

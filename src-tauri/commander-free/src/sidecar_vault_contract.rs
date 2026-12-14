@@ -14,9 +14,7 @@ pub(super) fn require_vault_runtime(feature_id: &str, version: Option<u32>) -> R
         "Clear-EncryptionKeys",
         "Set-EncryptionVolumePassword",
         "Test-EncryptionVolumePassword",
-    ]
-    .iter()
-    .any(|name| *name == feature_id);
+    ].contains(&feature_id);
     if lifecycle && version.unwrap_or(0) < wincmd_shared::vault_inventory::VAULT_RUNTIME_VERSION {
         return Err("vault_runtime_update_required".into());
     }
