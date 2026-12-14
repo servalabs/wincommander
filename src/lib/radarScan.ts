@@ -202,6 +202,7 @@ export function buildRadarReport({
   if (
     appSettings.app.firstRunComplete &&
     isModuleEnabled(appSettings.app.modules, "tweaks") &&
+    audience.persona === "secure" && audience.density === "expert" &&
     serviceProfile && serviceProfile.checkedCount > 0 && !serviceProfile.applied
   ) {
     findings.push({
