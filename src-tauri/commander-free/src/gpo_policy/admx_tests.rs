@@ -246,4 +246,3 @@ fn explain_text_says_that_disabled_still_blocks_fleet() {
     let header = ADMX.split("-->").next().unwrap();
     assert!(!header.contains("An absent or 0 value means"), "the template header repeats the old claim");
 }
-

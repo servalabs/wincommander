@@ -72,7 +72,7 @@ pub(crate) async fn activate_for_provision(key: &str, proxy: Option<&str>) -> Ac
     {
         let _ = proxy;
         let reply = crate::svc_client::call(wincmd_shared::svc::ACTIVATE_HYBRID_LICENSE_VERB, serde_json::json!({"licenseKey": key})).await;
-        return if matches!(reply, Ok(v) if v == serde_json::json!({"activated": true})) { ActivateReply::Activated } else { ActivateReply::LocalFailure };
+        if matches!(reply, Ok(v) if v == serde_json::json!({"activated": true})) { ActivateReply::Activated } else { ActivateReply::LocalFailure }
     }
     #[cfg(not(all(windows, feature = "experimental-pq-licence")))]
     {
