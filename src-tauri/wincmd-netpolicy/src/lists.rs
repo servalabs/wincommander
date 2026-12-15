@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The blocklist data, read from the file the Network panel's PowerShell uses (no second copy).
+//! The blocklist data, taken from the file the Network panel's PowerShell uses (no second copy). `build.rs`
+//! extracts only the host lists from that file, so none of its PowerShell ends up in the binary.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-const DATA: &str = include_str!("../../commander-free/scripts/modules/network/blocklists-data.ps1");
+const DATA: &str = include_str!(concat!(env!("OUT_DIR"), "/blocklists-data.txt"));
 
 #[derive(Debug, Default)]
 pub struct Lists {
