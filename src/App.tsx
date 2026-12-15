@@ -30,7 +30,6 @@ import { shouldSkipStartupSplash } from "./lib/startupMode";
 import AppShell from "./components/AppShell";
 import RolloutBridge from "./components/RolloutBridge";
 import AdminModeBanner from "./components/AdminModeBanner";
-import ManagedPolicyShellNotice from "./components/ManagedPolicyShellNotice";
 import { areUpdatesManagedByIt, isFeatureShown, isPanelHiddenByPolicy } from "./lib/rolloutPolicy";
 import { getRolloutAccess, useRolloutAccess } from "./lib/rolloutStore";
 import { SearchProvider } from "./context/SearchContext";
@@ -1385,7 +1384,6 @@ function AppContent({ splashDone, onSplashComplete }: {
         style={{ display: isLoading ? 'none' : 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden' }}
       >
         <AdminModeBanner />
-        <ManagedPolicyShellNotice />
         <AppShell
           activePanel={activePanel}
           onPanelChange={handlePanelChange}
