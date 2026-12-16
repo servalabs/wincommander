@@ -20,7 +20,7 @@ are described there in more detail.
   Pages can be hidden, staff can be held to Casual and Guided, and an
   administrator can unlock the app for one session through the Windows prompt.
 - New policies: enforced hosts blocklists and firewall port blocks, applied by
-  the service with nobody signed in; keeping Wi-Fi Guard on while the app runs.
+  the service with nobody signed in; keeping Wi-Fi Guard on while the app runs with Pro.
 - `--policy-report` prints every policy and what it locks as JSON.
 - New Social media blocklist. The EaseUS and Wondershare lists can now be
   switched on from the Network panel.
