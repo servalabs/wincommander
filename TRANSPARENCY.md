@@ -418,7 +418,8 @@ the user's own switch:
 - Your own detectors and rules, and the crypto address check, stay off.
 
 The card in the Privacy panel says when this is happening. Turning the
-organisation's content rules off in Fleet stops it at the next policy sync.
+organisation's content rules off in Fleet stops it at the next policy sync. A
+lapsed Fleet licence stops it at the next Fleet check, normally within a minute.
 
 **What it reads.** Plain text on the clipboard, up to 1 MiB. Not images, files
 or HTML. It reads when the clipboard changes, using a Windows listener. If

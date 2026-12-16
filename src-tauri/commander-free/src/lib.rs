@@ -1732,6 +1732,7 @@ pub(crate) fn ensure_fleet_apply_loop() {
                 if !still_on || license::require_service_feature("fleet").is_err() {
                     // Not enrolled or unlicensed — reset streak and keep
                     // checking at the normal cadence.
+                    paste_monitor::set_organisation_standing(false);
                     fleet_agent::clear_epoch_adoption_issue();
                     if fail_streak > 0 {
                         fleet_agent::clear_sidecar_error();
@@ -1739,6 +1740,8 @@ pub(crate) fn ensure_fleet_apply_loop() {
                     fail_streak = 0;
                     continue;
                 }
+
+                paste_monitor::set_organisation_standing(true);
 
                 // After a device-state notice, adopt the command state
                 // first so the UI sees it without waiting for the posture

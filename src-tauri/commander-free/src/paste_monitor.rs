@@ -1026,7 +1026,9 @@ mod content_metadata;
 mod protection;
 #[path = "paste_monitor_demand.rs"]
 mod demand;
-pub(crate) use demand::{allow_fleet_start, reconcile as reconcile_watch_demand};
+pub(crate) use demand::{
+    allow_fleet_start, reconcile as reconcile_watch_demand, set_organisation_standing,
+};
 #[path = "paste_monitor_policy_binding.rs"]
 mod policy_binding;
 
@@ -1224,7 +1226,7 @@ fn handle_combined_emit(
     });
 
     // Schedule auto-clear if enabled — same trigger/timing as before.
-    if AUTO_CLEAR_ENABLED.load(Ordering::SeqCst) && demand::user_is_in_charge() {
+    if AUTO_CLEAR_ENABLED.load(Ordering::SeqCst) && demand::may_change_clipboard() {
         let secs = AUTO_CLEAR_SECONDS.load(Ordering::SeqCst) as u64;
         *PENDING_CLEAR.lock().unwrap() = Some(schedule_clear(Instant::now(), secs, clipboard_hash));
     }
@@ -1289,8 +1291,7 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
             );
         }
     }
-    demand::reconcile();
-    run_watcher(app);
+    demand::reconcile_starting(Some(app));
     Ok(())
 }
 
@@ -1353,7 +1354,7 @@ fn run_watcher(app: AppHandle) {
                     if locked
                         && !was_locked
                         && AUTO_CLEAR_ON_LOCK.load(Ordering::SeqCst)
-                        && demand::user_is_in_charge()
+                        && demand::may_change_clipboard()
                     {
                         let cleared = clear_clipboard();
                         HEALTH.lock().unwrap().clear_failing = clear_health_after_attempt(cleared);
@@ -1379,7 +1380,9 @@ fn run_watcher(app: AppHandle) {
                             ReadOutcome::Text(t) => Some(hash_text(&t)),
                             ReadOutcome::NoText | ReadOutcome::Failed => None,
                         };
-                        if should_auto_clear(pending, Instant::now(), current_hash) {
+                        if demand::may_change_clipboard()
+                            && should_auto_clear(pending, Instant::now(), current_hash)
+                        {
                             let cleared = clear_clipboard();
                             HEALTH.lock().unwrap().clear_failing =
                                 clear_health_after_attempt(cleared);
@@ -1561,7 +1564,7 @@ fn run_watcher(app: AppHandle) {
                         let (outcome, replacement_hash) = protection::apply(
                             &observation.findings, &text, &observation.local_spans,
                             &mut Win32Writer::default(),
-                            crate::license::has_paid_entitlement() && demand::user_is_in_charge(),
+                            crate::license::has_paid_entitlement() && demand::may_change_clipboard(),
                         );
                         (observation, fleet_policy_version, outcome, replacement_hash, content_metadata::current_binding())
                     };
@@ -2068,6 +2071,31 @@ mod tests {
         *MANAGED_FLEET_RULES.lock().unwrap() = previous;
         demand::reconcile();
         assert!(still_watching);
+    }
+
+    /// Run as the Fleet loop does once the licence lapses or Fleet is switched
+    /// off: the rules stay cached, but nobody may watch on their behalf.
+    #[test]
+    fn a_lapsed_fleet_licence_ends_the_organisation_watch() {
+        let _state = crate::settings::GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::mem::replace(
+            &mut *MANAGED_FLEET_RULES.lock().unwrap(),
+            ClipboardPolicyResponse {
+                reporting_binding: Some("scope".into()),
+                content_rules: None,
+                policy_version: 1,
+                rules: wincmd_clip_rules::builtin_rules(),
+            },
+        );
+        RUNNING.store(true, Ordering::SeqCst);
+        demand::set_organisation_standing(false);
+        let still_watching = RUNNING.swap(false, Ordering::SeqCst);
+        demand::set_organisation_standing(true);
+        *MANAGED_FLEET_RULES.lock().unwrap() = previous;
+        demand::reconcile();
+        assert!(!still_watching);
     }
 
     #[test]
