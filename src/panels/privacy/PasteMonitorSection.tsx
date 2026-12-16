@@ -140,6 +140,19 @@ export default function PasteMonitorSection({
   const cats = resolveCategories(categories);
   const enabledCount = Object.values(cats).filter(Boolean).length;
   const isSnoozed = snoozeSecsLeft > 0;
+  // With the switch off the watcher can still run for the organisation's rules,
+  // and the card must say so. Asked of the backend rather than assumed.
+  const hasFleetRules = !!fleetRules?.some((rule) => rule.enabled);
+  const [isRunning, setIsRunning] = useState(false);
+  const refreshRunning = useCallback(async () => {
+    try {
+      setIsRunning(await invoke<boolean>("paste_monitor_status"));
+    } catch {
+      setIsRunning(false);
+    }
+  }, []);
+  useVisiblePolling(refreshRunning, 15_000, { enabled: !enabled && hasFleetRules, immediate: true });
+  const isOrganisationWatching = !enabled && hasFleetRules && isRunning;
 
   const refreshSnooze = useCallback(async () => {
     try {
@@ -241,10 +254,10 @@ export default function PasteMonitorSection({
   const headerRight = (
     <Tag
       minimal
-      intent={enabled && isSnoozed ? 'warning' : enabled ? 'success' : 'none'}
+      intent={enabled && isSnoozed ? 'warning' : enabled || isOrganisationWatching ? 'success' : 'none'}
       className="font-mono"
     >
-      {enabled && isSnoozed ? `SNOOZED · ${formatMinSec(snoozeSecsLeft)}` : enabled ? 'WATCHING' : 'OFF'}
+      {enabled && isSnoozed ? `SNOOZED · ${formatMinSec(snoozeSecsLeft)}` : enabled ? 'WATCHING' : isOrganisationWatching ? 'ORGANISATION' : 'OFF'}
     </Tag>
   );
 
@@ -282,6 +295,12 @@ export default function PasteMonitorSection({
                 ? "Watches clipboard for credential patterns. Toasts on match. Clipboard contents never leave this machine."
                 : "Warns you when you copy what looks like a password or secret."}
             </p>
+            {isOrganisationWatching && (
+              <p className="text-[11px] text-[var(--shield-text-muted)] mt-1 max-w-[320px]">
+                Your organisation&apos;s clipboard rules are on, so the clipboard is watched even with this
+                switch off. Matches can be reported to your organisation. The clipboard is not changed.
+              </p>
+            )}
             {enabled && enabledCount < CATEGORIES.length && (
               <p className="text-[11px] text-[var(--shield-text-muted)] mt-1">
                 Watching {enabledCount} of {CATEGORIES.length} categories
