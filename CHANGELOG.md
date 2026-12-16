@@ -10,6 +10,11 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- On an enrolled PC, content rules that your organisation publishes through
+  Fleet now start the clipboard watcher even when the PC's own switch is off.
+  In that state it notifies and reports, and never changes the clipboard;
+  [TRANSPARENCY.md](TRANSPARENCY.md) section 6.1 has the details.
+- A policy applied by Fleet in the background now reaches open windows at once.
 - On a PC joined to an Active Directory domain, WinCommander no longer writes
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also

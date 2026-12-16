@@ -402,7 +402,23 @@ cannot be guaranteed.
 Clipboard Guard is the Paste Monitor in Free (`paste_monitor.rs`) with the
 `wincmd-clip-rules` rule engine.
 
-**Off by default.** The switch is `privacy.clipboard.pasteMonitorEnabled`.
+**Off by default on a personal PC.** The user's switch is
+`privacy.clipboard.pasteMonitorEnabled`.
+
+**On an enrolled device, your organisation can turn it on.** If it publishes
+rules that cover the clipboard, WinCommander watches the clipboard while it is
+running, even if the switch is off. After a restart this begins at the first
+policy sync. Publishing content rules with the organisation's master switch on
+includes the built-in detectors, which cover the clipboard. None of this
+applies in a decoy session. Watching only for the organisation is narrower than
+the user's own switch:
+
+- Matches show a notification and are reported as the rule asks.
+- The clipboard is never cleared, replaced or masked, on lock or on a match.
+- Your own detectors and rules, and the crypto address check, stay off.
+
+The card in the Privacy panel says when this is happening. Turning the
+organisation's content rules off in Fleet stops it at the next policy sync.
 
 **What it reads.** Plain text on the clipboard, up to 1 MiB. Not images, files
 or HTML. It reads when the clipboard changes, using a Windows listener. If
@@ -438,10 +454,9 @@ send these to the Fleet server:
 - A bare alert (class "local_match", severity) if you or the organization turn
   on alert reporting. This can include matches from your own rules.
 
-Nothing is sent from a device that is not enrolled. The Fleet console has no
-control for turning Clipboard Guard on. As with any setting, a signed policy
-that contains `privacy.clipboard.pasteMonitorEnabled` would be applied, so an
-administrator could technically turn it on through the Fleet API.
+Nothing is sent from a device that is not enrolled. A signed policy can also
+contain `privacy.clipboard.pasteMonitorEnabled`. That sets the user's switch
+itself, so the full behaviour above applies, including paid clipboard actions.
 
 ### 6.2 Privacy Shield incident capture
 

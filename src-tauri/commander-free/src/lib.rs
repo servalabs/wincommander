@@ -1670,6 +1670,8 @@ pub mod search_migration_cli;
 /// Resets to 60s on the first successful round-trip.
 pub(crate) fn ensure_fleet_apply_loop() {
     fleet_state_wake::ensure_apply_loop_started(|| {
+        // Published clipboard rules may start the watcher in this process.
+        paste_monitor::allow_fleet_start();
         tauri::async_runtime::spawn(async move {
             // Base delay and cap in seconds.
             const BASE_SECS: u64 = 60;

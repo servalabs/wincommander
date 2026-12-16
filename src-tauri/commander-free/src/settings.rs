@@ -3690,6 +3690,8 @@ pub(crate) static GLOBAL_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[tauri::command]
 pub fn set_decoy_mode(on: bool) {
     DECOY_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+    // An organisation-only clipboard watch must not run in a decoy session.
+    crate::paste_monitor::reconcile_watch_demand();
 }
 
 /// Whether a decoy session is currently active. Surfaces that the diagnostic
