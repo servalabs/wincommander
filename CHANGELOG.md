@@ -8,6 +8,34 @@ GitHub Releases, not here. Everything under `Unreleased` is on `main` after
 `v3.6.7` (1145 commits between `v3.6.7` and `dc5722ba`, counted 2026-11-17) and
 lists only a selection of those changes.
 
+## 3.7.0
+
+Changes since 3.6.9 (`0739a9f9`). Fixes that also appear under Unreleased below
+are described there in more detail.
+
+- Active Directory rollout: `--provision` runs an unattended update, Pro
+  install, licence activation and enrolment from a shared folder.
+- Policy by Group Policy or Fleet, Group Policy first, with new ADMX/ADML
+  templates. Locked switches name their source and writes to them are refused.
+  Pages can be hidden, staff can be held to Casual and Guided, and an
+  administrator can unlock the app for one session through the Windows prompt.
+- New policies: enforced hosts blocklists and firewall port blocks, applied by
+  the service with nobody signed in; keeping Wi-Fi Guard on while the app runs.
+- `--policy-report` prints every policy and what it locks as JSON.
+- New Social media blocklist. The EaseUS and Wondershare lists can now be
+  switched on from the Network panel.
+- Dev Tools is hidden by default, with Productivity, Saved Sites and Flows.
+  Upgrades from 3.6.x hide all four once.
+- Clipboard features are offered to the Secure profile only. Service Profile is
+  offered by Fix All only to Secure + Expert.
+- Fleet's Remote Desktop block now shows in the app as a lock that can be lifted.
+- File-name search in the service hides names under folders you cannot list.
+- Secure erase of registry keys and values now removes them.
+- Uninstall also removes leftover Fleet policy values, mode flags and renamed
+  shortcuts.
+- No more paid-feature warnings at startup without a licence.
+- Updated locked dependencies for published security advisories.
+
 ## Unreleased
 
 - Uninstall now also removes the Fleet policy values it used to leave under
