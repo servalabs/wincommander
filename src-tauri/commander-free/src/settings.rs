@@ -3887,6 +3887,9 @@ pub(crate) fn apply_verified_admin_config(
 fn commit_verified_epoch(epoch: epoch_write::Epoch) -> Result<serde_json::Value, String> {
     let updated = epoch_write::apply(&epoch)?;
     crate::net_traffic_alert::reload_from_settings(&updated);
+    // Open windows keep their own copy of settings, and the policy was adopted
+    // behind their back: without this a pushed monitor switch waits for a restart.
+    crate::flow_bridge::announce_settings_reload();
     // Never announce/relay an epoch that failed its local authority transaction.
     if let (Some(signature), Some(pinned)) = (
         epoch.signature.as_deref(),
