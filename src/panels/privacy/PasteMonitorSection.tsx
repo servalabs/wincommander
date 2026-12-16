@@ -141,18 +141,22 @@ export default function PasteMonitorSection({
   const enabledCount = Object.values(cats).filter(Boolean).length;
   const isSnoozed = snoozeSecsLeft > 0;
   // With the switch off the watcher can still run for the organisation's rules,
-  // and the card must say so. Asked of the backend rather than assumed.
-  const hasFleetRules = !!fleetRules?.some((rule) => rule.enabled);
-  const [isRunning, setIsRunning] = useState(false);
-  const refreshRunning = useCallback(async () => {
+  // and the card must say so. Both facts are asked of the backend each time:
+  // `fleetRules` was read when the panel opened and can predate the first sync.
+  const [isWatchingForOrganisation, setIsWatchingForOrganisation] = useState(false);
+  const refreshOrganisationWatch = useCallback(async () => {
     try {
-      setIsRunning(await invoke<boolean>("paste_monitor_status"));
+      const [running, managed] = await Promise.all([
+        invoke<boolean>("paste_monitor_status"),
+        invoke<{ rules: Rule[] }>("get_managed_clipboard_guard_rules"),
+      ]);
+      setIsWatchingForOrganisation(running && managed.rules.some((rule) => rule.enabled));
     } catch {
-      setIsRunning(false);
+      setIsWatchingForOrganisation(false);
     }
   }, []);
-  useVisiblePolling(refreshRunning, 15_000, { enabled: !enabled && hasFleetRules, immediate: true });
-  const isOrganisationWatching = !enabled && hasFleetRules && isRunning;
+  useVisiblePolling(refreshOrganisationWatch, 15_000, { enabled: !enabled, immediate: true });
+  const isOrganisationWatching = !enabled && isWatchingForOrganisation;
 
   const refreshSnooze = useCallback(async () => {
     try {

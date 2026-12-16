@@ -9456,7 +9456,8 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/hooks/useClipboardGuardRules.ts"
+        "src/hooks/useClipboardGuardRules.ts",
+        "src/panels/privacy/PasteMonitorSection.tsx"
       ]
     },
     {
