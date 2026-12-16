@@ -21,6 +21,8 @@ import useBraveInstalled from "../../hooks/useBraveInstalled";
 import useBorrowedActive from "../../hooks/useBorrowedActive";
 import useVisibility from "../../hooks/useVisibility";
 import { DEFAULT_BORROWED_EXTRAS } from "../../lib/visibilityDefaults";
+import { isTourSkippedByPolicy } from "../../lib/rolloutPolicy";
+import { useRolloutAccess } from "../../lib/rolloutStore";
 
 // The full onboarding sequence — Dashboard's hero moments (Fix all, Scrub,
 // Lockdown, quick toggles) continuing straight through Privacy Settings,
@@ -51,8 +53,10 @@ export default function GuideHost() {
   const borrowedActive = useBorrowedActive();
   const borrowedHidden = appSettings?.app?.borrowedHidden ?? DEFAULT_BORROWED_EXTRAS;
   const visibility = useVisibility();
+  const rollout = useRolloutAccess();
   const tourHidden =
-    appSettings?.app?.hideTour === true
+    isTourSkippedByPolicy(rollout)
+    || appSettings?.app?.hideTour === true
     || (borrowedActive && borrowedHidden.includes("tour"));
   const scrubMetadataVisible =
     visibility.isVisible({ capability: ["privacy"] })

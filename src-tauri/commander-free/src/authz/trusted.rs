@@ -74,6 +74,11 @@ pub(crate) fn schedule_trusted_lockdown(app: tauri::AppHandle) {
 }
 
 pub(crate) fn toggle_trusted_lockdown(app: tauri::AppHandle) {
+    // The panic hotkey is a manual entry point: HideLockdown removes it for staff.
+    if crate::rollout_admin::require_feature_allowed(crate::rollout_admin::HiddenFeature::Lockdown).is_err() {
+        crate::log_message("info", "[Authz] Lockdown hotkey ignored: hidden by policy");
+        return;
+    }
     if TRUSTED_LOCKDOWN_GATE.cancel() {
         emit_lockdown_trigger(&app, 0, true);
     } else {

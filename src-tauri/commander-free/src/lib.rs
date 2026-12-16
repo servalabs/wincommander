@@ -113,6 +113,10 @@ mod flow_engine;
 mod flow_health;
 mod glasses_detector;
 mod gpo_policy;
+mod rollout_admin;
+mod rollout_policy;
+mod rollout_provision;
+mod rollout_update;
 #[cfg(all(
     windows,
     any(
@@ -276,6 +280,18 @@ pub fn run_license_seat_release_if_requested(args: &[String]) -> Option<i32> {
         eprintln!("Could not release this device's licence seat: {}", failure.message);
     }
     Some(code)
+}
+
+/// `--provision`: the unattended licence / update / Pro / enrolment pass for AD rollouts (Lane 2).
+/// Handled before any window or CLI starts; returns the exit code.
+pub fn run_provision_if_requested(args: &[String]) -> Option<i32> {
+    rollout_provision::run_provision_if_requested(args)
+}
+
+/// `--policy-report`: print what the policy engine sees on this PC as JSON. Read-only, no window, no
+/// administrator rights needed. Handled before any window or CLI starts; returns the exit code.
+pub fn run_policy_report(args: &[String]) -> i32 {
+    gpo_policy::report::run_cli(args)
 }
 
 struct TrayShieldState {
@@ -3145,6 +3161,13 @@ pub fn run() {
             backend::run_bleachbit_clean,
             // ── F9 Group Policy / ADMX managed-policy overlay (Free-side, read-only) ──
             gpo_policy::get_managed_policy,
+            gpo_policy::get_policy_lock,
+            // ── 3.7.0 AD rollout skeleton (Lane 3 / Lane 4; stubs until those lanes land) ──
+            rollout_policy::get_effective_policy,
+            rollout_policy::is_setting_locked_cmd,
+            rollout_admin::admin_mode_status,
+            rollout_admin::admin_mode_unlock,
+            rollout_admin::admin_mode_lock,
             // ── Unified Settings ──
             settings::get_settings,
             settings::set_settings,

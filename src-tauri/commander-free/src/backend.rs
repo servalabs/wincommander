@@ -5235,6 +5235,9 @@ pub async fn run_backend_script(
     command: String,
     mut params: HashMap<String, String>,
 ) -> Result<serde_json::Value, String> {
+    // 3.7.0 rollout: policy-hidden trace wipes are refused here, not only hidden on screen.
+    // Fleet-origin calls use `run_backend_script_unlocked_with_origin`, which this does not cover.
+    crate::rollout_admin::require_backend_call_allowed(&command, &params)?;
     authorize_backend_script(&app, &command, &mut params).await?;
     if matches!(
         command.as_str(),

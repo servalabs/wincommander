@@ -132,11 +132,66 @@ fn process_may_repair() -> bool {
 pub(crate) fn inspect(path: &Path) -> Result<FolderTrust, String> {
     #[cfg(windows)]
     {
-        windows_acl::inspect(path)
+        windows_acl::inspect(path, WRITE_MASK)
     }
     #[cfg(not(windows))]
     {
         Ok(if path.exists() { FolderTrust::AdminOnly } else { FolderTrust::Missing })
+    }
+}
+
+/// Every access right: any other account holding any of them breaks a private folder or file.
+#[cfg(windows)]
+const ANY_RIGHT_MASK: u32 = u32::MAX;
+
+/// Like `inspect`, for a folder with its own consumers: `users_read` false = SYSTEM and
+/// Administrators only, with no right at all for anyone else (secrets live there).
+pub(crate) fn inspect_dir(path: &Path, users_read: bool) -> Result<FolderTrust, String> {
+    #[cfg(windows)]
+    {
+        windows_acl::inspect(path, if users_read { WRITE_MASK } else { ANY_RIGHT_MASK })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = users_read;
+        inspect(path)
+    }
+}
+
+/// Elevated or SYSTEM: may take a folder over.
+pub(crate) fn can_repair() -> bool {
+    process_may_repair()
+}
+
+/// Reset one folder's owner and rights to SYSTEM and Administrators (plus Users read when
+/// `users_read`), delete links and every child that was not already administrator-only.
+pub(crate) fn repair_dir(path: &Path, users_read: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows_repair::repair(path, false, users_read)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, users_read);
+        Ok(())
+    }
+}
+
+/// A file opened without following links is trusted when it is a plain, single-link file whose
+/// owner is SYSTEM or an administrator and that no other account can write (`private`: or read).
+pub(crate) fn file_is_trusted(file: &std::fs::File, private: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
+        let Ok((attributes, links)) = windows_acl::file_attributes_and_links(file) else { return false };
+        attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+            && links == 1
+            && handle_is_admin_only(file, if private { ANY_RIGHT_MASK } else { WRITE_MASK }).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (file, private);
+        false
     }
 }
 

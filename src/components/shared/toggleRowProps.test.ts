@@ -78,3 +78,17 @@ describe("deriveToggleRowProps", () => {
     expect(deriveToggleRowProps(inputs(cap)).description).toBe("c");
   });
 });
+
+describe("managed tooltip (3.7.0 rollout)", () => {
+  test("a Group Policy lock names Group Policy; a Fleet lock names Fleet", () => {
+    const def = toggle("telemetry");
+    expect(deriveToggleRowProps(inputs(def, { orgLocked: true, lockSource: "group" })).managedTooltip).toContain("Group Policy");
+    expect(deriveToggleRowProps(inputs(def, { orgLocked: true, lockSource: "fleet" })).managedTooltip).toContain("Fleet");
+  });
+
+  test("the older admin-config lock keeps the plain label, and an unlocked row has no tooltip", () => {
+    const def = toggle("telemetry");
+    expect(deriveToggleRowProps(inputs(def, { orgLocked: true })).managedTooltip).toBe("Managed by your organisation");
+    expect(deriveToggleRowProps(inputs(def)).managedTooltip).toBeUndefined();
+  });
+});

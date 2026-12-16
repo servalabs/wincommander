@@ -40,7 +40,6 @@ import VisibilityTable from "./VisibilityTable";
 import { DEFAULT_COVER_NAME, resolveCoverName, runStealthSteps, STEALTH_LABELS, stealthPending, stealthSetupError, stealthStatus, stealthSummary, type StealthPartId, type StealthState } from "./stealthMode";
 import AppLicensingSection from "./AppLicensingSection";
 import BrandingLicensingSection from "./BrandingLicensingSection";
-import ManagedPolicyBanner from "../../components/shared/ManagedPolicyBanner";
 import { useSecretSessionState } from "./secretSessionState";
 import RuntimeStatusSection from "./RuntimeStatusSection";
 import SupportConsole from "./SupportConsole";
@@ -1119,8 +1118,6 @@ export default function SecretPanel() {
                 title="Secret Settings"
                 description="Calculator PINs, concealment triggers, cover identity, borrowed mode, and self-destruct — all in one place."
             />
-            {/* F9: show when AD admin has pushed policy via commander.admx */}
-            <ManagedPolicyBanner />
             <ProcessElevationStatus />
             <Tabs value={activeTab} onValueChange={setActiveTab} className="secret-tabs">
                 <TabsList className="w-full flex-wrap justify-start">

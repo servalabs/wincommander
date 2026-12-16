@@ -47,6 +47,10 @@ mod update_replace;
 #[cfg(windows)]
 #[path = "pro_install/record.rs"]
 mod record;
+// Silent Pro install from the AD rollout share (`--provision --install-pro`).
+#[cfg(windows)]
+#[path = "pro_install/share_install.rs"]
+pub(crate) mod share_install;
 #[cfg(windows)]
 pub use record::run_verify_pro_install_if_requested;
 #[cfg(windows)]

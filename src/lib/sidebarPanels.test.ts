@@ -6,11 +6,12 @@ import type { CapabilityBundle, Density } from "../types/persona";
 import { getPersona, type AppSettings, type ThreatPersona } from "../types/settings";
 import { getCapabilitiesForSettings, getDensityForSettings } from "./personaMigration";
 import { isSidebarPanelShown } from "./sidebarPanels";
+import { deriveAccess } from "./rolloutPolicy";
 import { normalizeStartupSettings } from "./startupHydration";
 import { DEFAULT_ALWAYS_PANELS } from "./visibilityDefaults";
 
-// Owner rule: these never appear on a new install until revealed in Secret Settings.
-const ALWAYS_HIDDEN: PanelId[] = ["productivity", "server-apps", "flows"];
+// Owner rule: these are hidden on every install with no saved choice, until revealed in Secret Settings.
+const ALWAYS_HIDDEN: PanelId[] = ["productivity", "server-apps", "flows", "dev"];
 const WIDEST_CAPABILITIES: CapabilityBundle[] = ["privacy", "network", "monitoring", "safeguards"];
 
 function rustDefaultHiddenPanels(): string[] {
@@ -72,7 +73,7 @@ describe("always-hidden panels on a new install", () => {
   for (const [name, app] of firstRunProfiles) {
     for (const persona of PERSONAS) {
       for (const density of DENSITIES) {
-        test(`${name}: ${persona} / ${density} rail omits Productivity, Saved Sites and Flows`, () => {
+        test(`${name}: ${persona} / ${density} rail omits Productivity, Saved Sites, Flows and Dev Tools`, () => {
           const rail = railPanels(choose(hydrate(app), persona, density));
 
           expect(rail).toContain("dashboard");
@@ -98,6 +99,87 @@ describe("always-hidden panels on a new install", () => {
     const revealed = choose(hydrate({ permanentlyHiddenPanels: [] }), "secure", "expert");
 
     const rail = railPanels(revealed);
-    for (const id of ALWAYS_HIDDEN) expect(rail).toContain(id);
+    // Dev Tools has no rail item (navTier hidden); its own shortcut is checked below.
+    for (const id of ALWAYS_HIDDEN.filter((p) => p !== "dev")) expect(rail).toContain(id);
+  });
+
+  const shown = (id: string, permanentlyHiddenPanels: readonly string[] | null | undefined) => isSidebarPanelShown(id as PanelId, {
+    permanentlyHiddenPanels, lockedPanelIds: [], borrowedActive: false, showUnlockedPanels: false, isAdmin: true, secretSettingsRevealed: true,
+  });
+
+  test("Dev Tools: unset is hidden, an explicit empty list shows it, an explicit list is respected", () => {
+    expect(shown("dev", undefined)).toBe(false);
+    expect(shown("dev", null)).toBe(false);
+    expect(shown("dev", [])).toBe(true);
+    expect(shown("dev", ["productivity", "server-apps", "flows"])).toBe(true);
+    expect(shown("dev", ["dev"])).toBe(false);
+    expect(shown("flows", ["dev"])).toBe(true);
+  });
+
+  test("the command palette uses the same default list as the sidebar and the Secret Settings table", () => {
+    const source = (path: string) => readFileSync(path, "utf8");
+    expect(source("src/components/GlobalCommandPalette.tsx")).toContain("permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS");
+    expect(source("src/panels/secret/VisibilityTable.tsx")).toContain("permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS");
+    expect(source("src/lib/sidebarPanels.ts")).toContain("permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS");
+    expect(source("src/components/Sidebar.tsx")).toContain('isSidebarPanelShown("dev"');
+  });
+
+  test("the unhideable pages stay out of the default list", () => {
+    expect(DEFAULT_ALWAYS_PANELS).not.toContain("dashboard");
+    expect(DEFAULT_ALWAYS_PANELS).not.toContain("system-identity");
+  });
+});
+
+describe("3.7.0 rollout: panels hidden by policy", () => {
+  const state = {
+    permanentlyHiddenPanels: [] as string[],
+    lockedPanelIds: [] as string[],
+    borrowedActive: false,
+    showUnlockedPanels: false,
+    isAdmin: true,
+    secretSettingsRevealed: true,
+  };
+  const staff = deriveAccess(
+    { values: { HideLockdown: { value: true, source: "group" } }, lockedByGroup: ["HideLockdown"], lockedByFleet: [] },
+    { active: false, available: true },
+  );
+  const admin = deriveAccess(staff.policy, { active: true, available: true });
+
+  test("staff lose Saved Sites, Flows, Productivity and Secret Settings even when the person revealed them", () => {
+    for (const id of ["server-apps", "flows", "productivity", "secret"] as const) {
+      expect(isSidebarPanelShown(id, { ...state, rollout: staff })).toBe(false);
+    }
+    expect(isSidebarPanelShown("dashboard", { ...state, rollout: staff })).toBe(true);
+    expect(isSidebarPanelShown("privacy", { ...state, rollout: staff })).toBe(true);
+  });
+
+  test("an administrator session reveals them; no rollout state changes nothing", () => {
+    for (const id of ["server-apps", "flows", "productivity", "secret"] as const) {
+      expect(isSidebarPanelShown(id, { ...state, rollout: admin })).toBe(true);
+      expect(isSidebarPanelShown(id, state)).toBe(true);
+    }
+  });
+});
+
+describe("3.7.0 rollout: a narrow panel flag alone (no staff profile)", () => {
+  const state = {
+    permanentlyHiddenPanels: [] as string[],
+    lockedPanelIds: [] as string[],
+    borrowedActive: false,
+    showUnlockedPanels: false,
+    isAdmin: true,
+    secretSettingsRevealed: true,
+  };
+  const flagsOnly = deriveAccess(
+    { values: { HideFlowsPanel: { value: true, source: "fleet" } }, lockedByGroup: [], lockedByFleet: ["HideFlowsPanel"] },
+    { active: false, available: false },
+  );
+
+  test("Flows disappears from the rail although the person revealed it; the other three stay", () => {
+    expect(flagsOnly.managed).toBe(false);
+    expect(isSidebarPanelShown("flows", { ...state, rollout: flagsOnly })).toBe(false);
+    for (const id of ["server-apps", "productivity", "secret", "privacy"] as const) {
+      expect(isSidebarPanelShown(id, { ...state, rollout: flagsOnly })).toBe(true);
+    }
   });
 });

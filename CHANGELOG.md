@@ -10,6 +10,12 @@ lists only a selection of those changes.
 
 ## Unreleased
 
+- Uninstall now also removes the Fleet policy values it used to leave under
+  `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy`, the `HiddenMode` and
+  `CalculatorMode` flags under `HKLM\SOFTWARE\WinCommander`, and a Start Menu or
+  Desktop shortcut named for the edition ("WinCommander Pro"/"WinCommander
+  Free") that points at the install folder or at nothing. Group Policy's key,
+  the licence records and the undo snapshots for applied tweaks are kept.
 - File-name search in the WinCommander service no longer returns the name of a
   file or folder whose parent folder you cannot list. Windows makes that check
   as you, only for the folders a page of results needs, and any doubt hides the
@@ -38,6 +44,11 @@ lists only a selection of those changes.
   a domain (it used to hold the workgroup name), and local accounts in the
   Administrators group are now marked as administrators (the check compared
   names that never matched).
+- Clipboard features are now offered to the Secure profile only. The Casual
+  profile no longer shows Disable Clipboard History, Disable Cloud Clipboard
+  Sync or the Paste Monitor card (the other Monitor cards stay), and Fix All
+  and Needs Attention no longer list them for Casual. A Paste Monitor that
+  was already switched on keeps running; only its card is hidden.
 - Faster throughout. Actions that run through Windows PowerShell start in
   about a third of the time, the dashboard no longer starts PowerShell every
   ten seconds for its Defender and Windows Update readings, and saving a
@@ -125,14 +136,14 @@ lists only a selection of those changes.
   `?.` operator, so Windows PowerShell 5.1, which runs the backend, rejected
   the whole file. A test now parses every backend script with Windows
   PowerShell 5.1.
-- Productivity, Saved Sites and Flows are hidden again on a new install, for
-  both personas (Casual and Secure) and both interfaces (Guided and Expert),
-  until you set them to "No" under Secret Settings > Borrowed Mode > Panel &
-  feature visibility. Since 3.6.0 the default list of always-hidden panels was
-  empty, so new installs showed them, and that empty list was saved as if it
-  were your own choice, so reinstalling did not hide them either. On upgrade
-  they are hidden once more. Any other panel you hid stays hidden, and a panel
-  you reveal after the upgrade stays visible.
+- Productivity, Saved Sites, Flows and Dev Tools are hidden again on a new
+  install, for both personas (Casual and Secure) and both interfaces (Guided
+  and Expert), until you set them to "No" under Secret Settings > Borrowed Mode
+  > Panel & feature visibility. Since 3.6.0 the default list of always-hidden
+  panels was empty, so new installs showed them, and that empty list was saved
+  as if it were your own choice, so reinstalling did not hide them either. On
+  upgrade from 3.6.x all four are hidden once more. Any other panel you hid
+  stays hidden, and a panel you reveal after the upgrade stays visible.
 - Disable Remote Assistance, Disable clipboard history and Block Low-Level
   Disk/Memory Access Tools are now shown only with the Secure persona and the
   Expert interface. Casual users no longer see them in Windows Settings, search,

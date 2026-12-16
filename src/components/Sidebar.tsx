@@ -19,6 +19,8 @@ import useVisibility from "../hooks/useVisibility";
 import useBorrowedActive from "../hooks/useBorrowedActive";
 import { DEFAULT_BORROWED_EXTRAS } from "../lib/visibilityDefaults";
 import { isSidebarPanelShown } from "../lib/sidebarPanels";
+import { useRolloutAccess } from "../lib/rolloutStore";
+import AdminUnlockButton from "./AdminUnlockButton";
 import { Icon, type IconName } from "./ui/icon";
 import { Spinner } from "./ui/spinner";
 import { invoke } from "@tauri-apps/api/core";
@@ -101,7 +103,11 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
   const licenseHidden =
     appSettings?.app?.hideLicensePanel === true ||
     (borrowedActive && (appSettings?.app?.borrowedHidden ?? DEFAULT_BORROWED_EXTRAS).includes("license-panel"));
+  const rollout = useRolloutAccess();
+  // Where policy forces Casual or Guided (the staff profile, or ForceCasualPersona /
+  // ForceGuidedInterface alone) the matching switch is not offered: it could only fail to save.
   const preferencesHidden =
+    (rollout.forcesCasual && rollout.forcesGuided) ||
     appSettings?.app?.hideSidebarPreferences === true ||
     (borrowedActive && (appSettings?.app?.borrowedHidden ?? DEFAULT_BORROWED_EXTRAS).includes("sidebar-preferences"));
   useEffect(() => {
@@ -180,8 +186,10 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
       showUnlockedPanels: showUnlockedPanels === true,
       isAdmin: systemInfo?.isAdmin,
       secretSettingsRevealed,
+      rollout,
     }));
   }, [
+    rollout,
     borrowedActive,
     appSettings?.app?.lockedPanelIds,
     appSettings?.app?.permanentlyHiddenPanels,
@@ -191,6 +199,17 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
     secretSettingsRevealed,
     showUnlockedPanels,
   ]);
+
+  // Dev Tools has no rail item; this debug-build shortcut follows the same hidden rules as the rest.
+  const devShortcutShown = isSidebarPanelShown("dev", {
+    permanentlyHiddenPanels: appSettings?.app?.permanentlyHiddenPanels,
+    lockedPanelIds: appSettings?.app?.lockedPanelIds,
+    borrowedActive,
+    showUnlockedPanels: showUnlockedPanels === true,
+    isAdmin: systemInfo?.isAdmin,
+    secretSettingsRevealed,
+    rollout,
+  });
 
   const orderedNavItems = useMemo(() => {
     return [...visibleNavItems].sort((a, b) => {
@@ -370,12 +389,12 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
         {!preferencesHidden && (
           <>
             <div className="preferences-row" data-tour="persona-density-switches">
-              <ExperienceLevelSwitch compact />
-              <PersonaSwitch compact />
+              {!rollout.forcesGuided && <ExperienceLevelSwitch compact />}
+              {!rollout.forcesCasual && <PersonaSwitch compact />}
             </div>
           </>
         )}
-        {isDevBuild && (
+        {isDevBuild && devShortcutShown && (
           <button
             className={`sidebar-item sidebar-item--dev ${activePanel === "dev" ? "active" : ""}`}
             onClick={() => {
@@ -395,6 +414,7 @@ function Sidebar({ activePanel, onPanelChange, onPanelHover, showUnlockedPanels 
             <span className="sidebar-label">Dev Tools</span>
           </button>
         )}
+        <AdminUnlockButton collapsed={collapsed} />
         {!licenseHidden && <LicenseQuickPanel />}
       </div>
     </nav>

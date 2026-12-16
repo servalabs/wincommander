@@ -1,0 +1,12 @@
+[package]
+name = "wincmd-rollout"
+version = "0.1.0"
+description = "The one written contract for the 3.7.0 AD rollout: policy value registry and merge rule, --provision flags, result file, licence error codes, enrolment token, heartbeat fields and admin-mode status. Pure data and pure functions (serde only) so Free, Pro and the Fleet server share it. Contract text: wincommander-pro docs/rollout/INTERFACES.md."
+authors = ["ServaLabs"]
+license = "AGPL-3.0-or-later"
+edition = "2021"
+rust-version = "1.100.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
