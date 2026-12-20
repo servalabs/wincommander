@@ -1759,7 +1759,8 @@ function Stop-PrivacyShield {
                 # The PID can exit between the status read and opening its
                 # handle. A fresh stopped read is success; an unreadable or
                 # still-running process remains an error.
-                $null = $detector.Handle
+                # A failed property read yields $null rather than throwing.
+                if (-not $detector.Handle) { throw 'Detector handle unavailable' }
             } catch {
                 $afterExit = Get-PrivacyShieldStatus -SkipCameraProbe
                 if ($afterExit -is [System.Collections.IDictionary] -and $afterExit['error'] -ne $true -and
