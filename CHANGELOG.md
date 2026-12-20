@@ -3,15 +3,17 @@
 Public release notes are published with each versioned
 [GitHub Release](https://github.com/servalabs/wincommander/releases).
 
-Git tags run up to `v3.6.7` (2026-11-03). Notes for tagged versions are in the
-GitHub Releases, not here. Everything under `Unreleased` is on `main` after
-`v3.6.7` (1145 commits between `v3.6.7` and `dc5722ba`, counted 2026-11-17) and
-lists only a selection of those changes.
+The latest published release is `v3.6.9` (2026-11-25). Notes for tagged
+versions are in the GitHub Releases, not here. 3.7.0 is not released yet. The
+`Unreleased` section below lists a selection of changes on `main` after
+`v3.6.7`: entries that were already in this file at the `v3.6.9` tag shipped
+in 3.6.8 or 3.6.9, and the entries added above them since then first ship in
+3.7.0.
 
-## 3.7.0
+## 3.7.0 (not yet released)
 
-Changes since 3.6.9 (`0739a9f9`). Fixes that also appear under Unreleased below
-are described there in more detail.
+The main changes after `0739a9f9` (2026-12-08). Fixes that also appear under
+Unreleased below are described there in more detail.
 
 - Active Directory rollout: `--provision` runs an unattended update, Pro
   install, licence activation and enrolment from a shared folder.

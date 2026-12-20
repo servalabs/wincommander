@@ -4,6 +4,10 @@ This is the public, user-visible capability and entitlement summary. The public
 code is authoritative for Free behavior. Private implementation details,
 internal plans, and acceptance evidence are intentionally omitted.
 
+This page describes the current source, which is version 3.7.0 and **not yet
+released**. The latest published release is v3.6.9, so some of this page is not
+in it. The larger additions are marked "3.7.0".
+
 > **Reconciliation caveat:** this document was merged textually with the
 > 2026-11-16 `dev` merge (859 commits) and was not reconciled feature by feature
 > against them; see [STATUS.md](STATUS.md#the-2026-11-16-merge-of-dev). Treat rows for
@@ -64,7 +68,7 @@ the backend and private component before execution.
   is reported explicitly; managed or uncertain policy is not overridden. Allow
   releases only a confirmed WinCommander restriction; it does not turn the radio
   on. The compact control checks status automatically and uses in-app notifications.
-- On a PC joined to an Active Directory domain, a policy value that a domain
+- 3.7.0: on a PC joined to an Active Directory domain, a policy value that a domain
   Group Policy Object controls is not written or removed by WinCommander's
   tweak and privacy controls; the change is refused and names the Group Policy
   Object. When the PC's Group Policy results cannot be read, the change is
@@ -73,6 +77,30 @@ the backend and private component before execution.
   [WEAKNESSES.md](WEAKNESSES.md) lists what this does not cover.
 - Export/import of non-secret application settings through validated backend
   paths.
+- 3.7.0: clipboard history, cloud clipboard sync and Paste Monitor controls are
+  offered to the Secure profile only.
+- 3.7.0: the Dev Tools, Productivity, Saved Sites and Flows pages are hidden by
+  default. They can be revealed from Secret Settings.
+- 3.7.0: a Social media blocklist, and the EaseUS and Wondershare lists can be
+  switched on from the Network panel.
+
+### Managed deployment (3.7.0, not yet released)
+
+- The Group Policy templates (ADMX and en-US ADML) in `resources/gpo/` gain
+  many settings. Fleet can set most of the same values on a machine-mode PC.
+  Group Policy wins.
+- Policy can lock settings, hide pages, hold staff to the Casual persona and
+  Guided interface, and hide Lockdown, Secure Shredder and trace wipes. Where
+  allowed, an administrator can unlock hidden features for one session through
+  the Windows prompt. That never changes a locked value.
+- `EnforcedBlocklists` and `EnforcedPortBlocks` are applied by the service with
+  nobody signed in. `EnforceWifiGuard` needs Pro and a running app.
+- `wincommander-free.exe --policy-report` prints what policy sets and locks, as
+  JSON.
+- `wincommander-free.exe --provision` is an unattended run for Active Directory
+  rollouts: update from a share, install Pro, activate a licence and enrol in
+  Fleet. It needs an administrator or SYSTEM. Enrolment runs only after the
+  licence step succeeds and Pro is present.
 
 ### Local alerts and visibility
 
@@ -204,7 +232,9 @@ the backend and private component before execution.
   receipt or a measurement of physical space recovered.
 - Service Profile recommendations use current Windows service settings, not an
   expiring run timestamp. Already-applied settings stay resolved across restarts;
-  changes and per-service failures remain actionable.
+  changes and per-service failures remain actionable. From 3.7.0, Needs
+  Attention and Fix All offer it only to the Secure persona with the Expert
+  interface.
 - Guided Routine Hygiene previews an exact, test-locked cache allowlist and
   refuses bulk clear when any category is missing, busy, failed, or unscanned.
   Clears run sequentially and publish an authoritative post-action rescan.
@@ -223,8 +253,8 @@ the backend and private component before execution.
 
 ### Search and automation surface
 
-- Local filename search from a built-in index of fixed NTFS volumes, held in
-  memory by the WinCommander service: words in any order, words supplied by a
+- 3.7.0: local filename search from a built-in index of fixed NTFS volumes, held
+  in memory by the WinCommander service: words in any order, words supplied by a
   parent folder, `*`/`?` patterns, kind, type, size and date limits, ranked
   results. The index follows the NTFS change journal, writes nothing to disk and
   is released after 30 idle minutes. A caller who is not an elevated

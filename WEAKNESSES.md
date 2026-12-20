@@ -75,7 +75,7 @@ not been validated in the named environment. Acceptance work is tracked in
   rests on the SLSA attestation and SBOM published with each release. That the
   salt alone prevents identical rebuilds is inferred, not tested.
 - The root `latest.*.json` update manifests all record version `3.2.8` (dated
-  2026-08-06) while the app is `3.6.7`. (`latest.investigator.json` holds a
+  2026-08-06) while the app is `3.7.0` (latest release `3.6.9`). (`latest.investigator.json` holds a
   signed payload that also records `3.2.8`.) No script in this repository reads them; who owns them is an open
   question ([USER-TASKS.md](USER-TASKS.md)).
 - The Markdown link check runs only when code paths change, because the CI
@@ -85,6 +85,9 @@ not been validated in the named environment. Acceptance work is tracked in
   development flow targets Windows PowerShell.
 
 ## Domain-joined PCs
+
+These limits apply to the Group Policy guard, which is new in 3.7.0 (not yet
+released).
 
 - The Group Policy guard covers the policy writes and removals made by Free's
   PowerShell modules, the shared app-access module and the Remote Desktop
@@ -119,15 +122,15 @@ not been validated in the named environment. Acceptance work is tracked in
   `commander-free/src/disk_tree_delete.rs` (about 1,700). The guard only
   inspects additions since its base, so it passes for new changes; splitting
   these files by responsibility is open work.
-- More than 100 items across about 65 files are marked `#[allow(dead_code)]`
+- More than 150 items across about 75 files are marked `#[allow(dead_code)]`
   (most in `license.rs`, then `licence_release_guard.rs`, `settings.rs` and
   `explorer_context.rs`) because they are unused in
   some feature or build combinations; they should be gated with `cfg` or removed
   when those paths settle.
 - Several legacy files are far above the 300-line guideline in
   [AGENTS.md](AGENTS.md), for example `commander-free/src/backend.rs`
-  (about 11,000 lines), `commander-svc/src/vault_access.rs` (about 9,700) and
-  `commander-svc/src/pipe.rs` (about 7,400). The quality guard only blocks new
+  (about 11,000 lines), `commander-svc/src/vault_access.rs` (about 10,000) and
+  `commander-svc/src/pipe.rs` (about 7,500). The quality guard only blocks new
   large files and growth of small ones, so existing giants stay.
 - Some source comments cite internal audit finding IDs (for example F-1, F-3)
   whose reports are not in this repository.
@@ -142,9 +145,8 @@ Components fetched on demand are not all pinned or verified by WinCommander
 
 - ImDisk installer: downloaded over HTTPS from a third-party host and
   Authenticode-checked before it runs (`core/utils.ps1`,
-  `Test-ImDiskInstallerSignature`). The expected signer subject is unconfirmed,
-  so the check currently rejects the real installer (fails closed); no
-  certificate-thumbprint or hash pin exists.
+  `Test-ImDiskInstallerSignature`). The signature must be valid and name the
+  expected publisher subject; there is no certificate-thumbprint or hash pin.
 - The ransomware monitor counts write events only; the pure entropy helpers
   in `wincmd-shared/src/entropy.rs` are not yet used by it.
 - Privacy Shield Python packages (`pip` itself, mediapipe, numpy, protobuf and
@@ -161,5 +163,6 @@ Components fetched on demand are not all pinned or verified by WinCommander
 - The network-use list in [README.md](README.md) and
   [INTEGRATIONS.md](INTEGRATIONS.md) comes from a source review, not a traffic
   audit.
-- [PERFORMANCE.md](PERFORMANCE.md) describes responsiveness design only; no
-  measured baseline exists.
+- [PERFORMANCE.md](PERFORMANCE.md) describes responsiveness design and some
+  figures from single development machines. No reproducible baseline or
+  installed-application timing exists.
