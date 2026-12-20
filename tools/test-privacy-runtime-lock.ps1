@@ -150,6 +150,7 @@ try {
         if (-not (Read-Lock $runText).Contains('mediapipe')) { throw 'The runtime install did not use the runtime lock.' }
 
         $direct = @($script:direct | ForEach-Object { $_ -join ' ' })
+        if (@($direct | Where-Object { $_ -match '(^| )-m ' -and $_ -notmatch '^-I ' }).Count) { throw 'A direct interpreter call ran without isolated mode (-I).' }
         if (@($direct | Where-Object { $_ -match 'pip install' }).Count) { throw 'A pip install bypassed the pinned helper.' }
     }
 }

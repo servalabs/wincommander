@@ -1293,7 +1293,7 @@ function Install-PrivacyShieldAI {
         # Remove ABI-sensitive packages first. Leaving a stale NumPy/OpenCV
         # wheel in place is the common reason `pip install mediapipe` succeeds but
         # `import mediapipe` still fails.
-        & $pythonExe -m pip uninstall -y mediapipe opencv-contrib-python opencv-python numpy *>$null
+        & $pythonExe -I -m pip uninstall -y mediapipe opencv-contrib-python opencv-python numpy *>$null
 
         # Reinstall the whole pinned set (hash-verified wheels, cache allowed so a retry
         # does not download everything again).
@@ -1332,7 +1332,7 @@ function Install-PrivacyShieldAI {
 
     # Step 2: Install pip packages
     Write-Host "Ensuring pip..."
-    & $pythonExe -m ensurepip --default-pip *>$null
+    & $pythonExe -I -m ensurepip --default-pip *>$null
     if ($LASTEXITCODE -ne 0) { throw "Failed to enable pip for Privacy Shield AI (exit code $LASTEXITCODE)." }
 
     Invoke-AIPipLockedInstall -PythonExe $pythonExe -Requirements (Get-AIPipBootstrapLock)
