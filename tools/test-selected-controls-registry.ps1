@@ -25,7 +25,7 @@ function Import-TestFunctions {
     }
 }
 Import-TestFunctions (Join-Path $moduleRoot 'privacy/telemetry.ps1') @('Get-AdditionalPermissionRegistryValue','Set-AdditionalPermissionRegistryValue','Remove-AdditionalPermissionRegistryValue') -Rename
-Import-TestFunctions (Join-Path $moduleRoot 'privacy/telemetry.ps1') @('Get-AdditionalPermissionState','Set-AdditionalAppPermission')
+Import-TestFunctions (Join-Path $moduleRoot 'privacy/telemetry.ps1') @('Get-AdditionalPermissionUnsupportedReason','Get-AdditionalPermissionState','Set-AdditionalAppPermission')
 Import-TestFunctions (Join-Path $moduleRoot 'tweaks/system.ps1') @('Get-UpdateRestartRegistryValue','Set-UpdateRestartRegistryValue','Remove-UpdateRestartRegistryValue') -Rename -RedirectMachine
 Import-TestFunctions (Join-Path $moduleRoot 'tweaks/system.ps1') @('Get-UpdateRestartPolicyState','Set-UpdateRestartPolicy')
 Import-TestFunctions (Join-Path $moduleRoot 'tweaks/ui.ps1') @('Get-ShellVisibilityValue','Set-ShellVisibilityValue','Remove-ShellVisibilityValue') -Rename -RedirectMachine
