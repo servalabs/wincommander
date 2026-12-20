@@ -57,6 +57,15 @@ foreach ($text in @((Get-AIRuntimeLock), (Get-AIPipBootstrapLock))) {
     if ($text -match '[^\x09\x0A\x0D\x20-\x7E]') { throw 'The lock text must be plain ASCII.' }
 }
 
+# Golden digests: changing any pin or hash needs a deliberate second edit here. Regenerate the lock
+# with tools/privacy-runtime-lock.py, re-check it against PyPI, then update these values.
+function Get-TextDigest([string]$Text) {
+    $bytes = [Text.Encoding]::ASCII.GetBytes(($Text -replace "`r`n", "`n"))
+    return ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+}
+if ((Get-TextDigest (Get-AIPipBootstrapLock)) -ne '9eadcb801111d46418e1b7883dfc3e1476d6f17333365d086ca6ac5ddc6ffb55') { throw 'The pip bootstrap lock changed; update the golden digest after re-verifying it.' }
+if ((Get-TextDigest (Get-AIRuntimeLock)) -ne 'b31c6bd748342bae037a71f92c5f240444b14e8a26fb18a90b7a87421acc48d0') { throw 'The runtime lock changed; update the golden digest after re-verifying it.' }
+
 # 2. No pip install anywhere except the hash-checked helper.
 $installers = @($functions | Where-Object {
     $sequences = @($_.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -or $n -is [Management.Automation.Language.ArrayLiteralAst] }, $true) | ForEach-Object {
@@ -70,6 +79,11 @@ $helperStrings = @((Get-Definition 'Invoke-AIPipLockedInstall').FindAll({ param(
 foreach ($flag in @('--require-hashes', '--only-binary=:all:')) { if ($helperStrings -notcontains $flag) { throw "The helper does not pass $flag." } }
 if ($helperStrings -contains '--no-deps' -or $helperStrings -contains '--upgrade' -or $helperStrings -contains '--index-url' -or $helperStrings -contains '--extra-index-url') { throw 'The helper passes an option that weakens the pin.' }
 
+# The real process wrapper keeps the exit code and the plain stderr text, also on Windows PowerShell 5.1 under 'Stop'.
+$native = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+$real = Invoke-AIPythonProcess $native @('/c', 'echo plain pip failure line 1>&2 & exit 3')
+if ($real.exitCode -ne 3) { throw "The wrapper lost the exit code: $($real.exitCode)" }
+if ($real.output -ne 'plain pip failure line') { throw "The wrapper output was not the plain stderr text: $($real.output)" }
 # 3. The helper against a recording stand-in.
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('wc-lock-test-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
@@ -94,8 +108,8 @@ try {
         Invoke-AIPipLockedInstall -PythonExe 'python-standin' -Requirements (Get-AIRuntimeLock) -Force
         if ($script:calls.Count -ne 1) { throw 'Expected a single pip call.' }
         $pipArgs = $script:calls[0]
-        foreach ($flag in @('-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--force-reinstall')) { if ($pipArgs -notcontains $flag) { throw "Missing $flag." } }
-        if ($pipArgs -contains '--upgrade') { throw 'Unexpected --upgrade.' }
+        $expectedArgs = @('-I', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $script:written[0].path, '--force-reinstall')
+        if (($pipArgs -join "`n") -ne ($expectedArgs -join "`n")) { throw "Unexpected pip arguments: $($pipArgs -join ' ')" }
         $bytes = $script:written[0].bytes
         if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF) { throw 'The requirements file has a byte order mark.' }
         if ($bytes -contains 13) { throw 'The requirements file must use LF line endings.' }
@@ -125,16 +139,16 @@ try {
         $result = Install-PrivacyShieldAI -Target $case.target
         if (-not $result.success) { throw 'Install flow did not report success.' }
         if ($script:calls.Count -ne 2) { throw "Expected the pip bootstrap and one runtime install, saw $($script:calls.Count) pip calls." }
-        foreach ($call in $script:calls) {
-            foreach ($flag in @('--require-hashes', '--only-binary=:all:', '-r')) { if ($call -notcontains $flag) { throw "A pip install ran without $flag." } }
-            if (@($call | Where-Object { $_ -match '^(numpy|mediapipe|opencv|pyqt|pillow|protobuf)' -or $_ -eq '--upgrade' }).Count) { throw 'A pip install named an unpinned package.' }
+        for ($i = 0; $i -lt $script:calls.Count; $i++) {
+            $expectedArgs = @('-I', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $script:written[$i].path)
+            if ($i -eq 1 -and $case.expectForce) { $expectedArgs += '--force-reinstall' }
+            if (($script:calls[$i] -join "`n") -ne ($expectedArgs -join "`n")) { throw "Unexpected pip arguments: $($script:calls[$i] -join ' ')" }
         }
         $bootText = [Text.Encoding]::ASCII.GetString($script:written[0].bytes)
         if ((Read-Lock $bootText).Count -ne 1 -or -not (Read-Lock $bootText).Contains('pip')) { throw 'pip was not bootstrapped from its own pinned hash.' }
         $runText = [Text.Encoding]::ASCII.GetString($script:written[1].bytes)
         if (-not (Read-Lock $runText).Contains('mediapipe')) { throw 'The runtime install did not use the runtime lock.' }
-        $forced = $script:calls[1] -contains '--force-reinstall'
-        if ($forced -ne $case.expectForce) { throw "Unexpected --force-reinstall state for target $($case.target)." }
+
         $direct = @($script:direct | ForEach-Object { $_ -join ' ' })
         if (@($direct | Where-Object { $_ -match 'pip install' }).Count) { throw 'A pip install bypassed the pinned helper.' }
     }

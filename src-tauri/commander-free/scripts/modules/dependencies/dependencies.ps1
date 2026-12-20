@@ -1233,7 +1233,7 @@ function Invoke-AIPythonProcess {
     param($PythonExe, [string[]]$Arguments)
     # Windows PowerShell 5.1 turns native stderr into a terminating error under 'Stop'.
     $ErrorActionPreference = 'Continue'
-    $output = & $PythonExe @Arguments 2>&1 | Out-String
+    $output = & $PythonExe @Arguments 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } | Out-String
     return @{ exitCode = $LASTEXITCODE; output = $output.Trim() }
 }
 
@@ -1255,7 +1255,7 @@ function Invoke-AIPipLockedInstall {
         }
         $file = Join-Path $stagingDir 'requirements.txt'
         [IO.File]::WriteAllText($file, ($Requirements -replace "`r`n", "`n"), (New-Object System.Text.ASCIIEncoding))
-        $pipArgs = @('-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $file)
+        $pipArgs = @('-I', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $file)
         if ($Force) { $pipArgs += '--force-reinstall' }
         $result = Invoke-AIPythonProcess $PythonExe $pipArgs
         if ($result.exitCode -ne 0) {

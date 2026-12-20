@@ -3,7 +3,8 @@
 The result is pasted into Get-AIRuntimeLock (and, for pip itself, Get-AIPipBootstrapLock)
 in src-tauri/commander-free/scripts/modules/dependencies/dependencies.ps1.
 
-1. Resolve (metadata only, nothing is downloaded or installed):
+1. Resolve (a dry run: nothing is installed; pip reads package metadata and may fetch a wheel only when
+   an index file has no separate metadata):
      python -m pip install --dry-run --ignore-installed --no-cache-dir --only-binary=:all: \
        --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 \
        --target <empty-dir> --report report.json mediapipe opencv-python PyQt6 Pillow "numpy<2"
@@ -48,7 +49,8 @@ def wheel_ok(filename, requires_python, yanked):
 
 
 def main(report_path, out_path):
-    report = json.load(open(report_path, encoding="utf-8"))
+    with open(report_path, encoding="utf-8") as handle:
+        report = json.load(handle)
     chosen = {}
     for item in report["install"]:
         meta = item["metadata"]
