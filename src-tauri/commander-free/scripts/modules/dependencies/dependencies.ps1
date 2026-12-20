@@ -1042,12 +1042,12 @@ function Install-SystemCleaner {
     Invoke-WingetSourceUpdate -WingetCmd $wingetCmd
     & $wingetCmd install --id BleachBit.BleachBit --exact --scope machine --silent --source winget --accept-source-agreements --accept-package-agreements --force --disable-interactivity
     $code = $LASTEXITCODE
-    if ($code -eq -1978335231) {
-        & $wingetCmd install --id BleachBit.BleachBit --exact --scope machine --silent --source winget --accept-source-agreements --accept-package-agreements --force --disable-interactivity --ignore-security-hash
-        $code = $LASTEXITCODE
+    # Never retry with the hash check disabled: this installs machine-wide.
+    if ($code -eq -1978335215) {
+        throw "System Cleaner was not installed: the download did not match its published security hash. Refresh the package source and try again later."
     }
     if ($code -ne 0 -and $code -ne -1978335212) {
-        throw "Failed to install System Cleaner (exit code $code)"
+        throw "Failed to install System Cleaner (exit code $code). Refresh the package source and retry."
     }
 
     $status = Test-SystemCleanerInstalled
