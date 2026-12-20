@@ -1237,6 +1237,8 @@ function Invoke-AIPythonProcess {
     return @{ exitCode = $LASTEXITCODE; output = $output.Trim() }
 }
 
+# Python runs with -E -P (no PYTHON* variables, no working directory on sys.path). -I is not used:
+# it also drops the user site, so a non-elevated run could no longer fall back to a user install.
 # The requirements file is the trust root for the hashes, so it is written to a
 # private directory (SYSTEM and Administrators only) when elevated, and removed
 # afterwards. A non-elevated run uses a new random folder owned by that user.
@@ -1255,7 +1257,7 @@ function Invoke-AIPipLockedInstall {
         }
         $file = Join-Path $stagingDir 'requirements.txt'
         [IO.File]::WriteAllText($file, ($Requirements -replace "`r`n", "`n"), (New-Object System.Text.ASCIIEncoding))
-        $pipArgs = @('-I', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $file)
+        $pipArgs = @('-E', '-P', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $file)
         if ($Force) { $pipArgs += '--force-reinstall' }
         $result = Invoke-AIPythonProcess $PythonExe $pipArgs
         if ($result.exitCode -ne 0) {
@@ -1293,7 +1295,7 @@ function Install-PrivacyShieldAI {
         # Remove ABI-sensitive packages first. Leaving a stale NumPy/OpenCV
         # wheel in place is the common reason `pip install mediapipe` succeeds but
         # `import mediapipe` still fails.
-        & $pythonExe -I -m pip uninstall -y mediapipe opencv-contrib-python opencv-python numpy *>$null
+        & $pythonExe -E -P -m pip uninstall -y mediapipe opencv-contrib-python opencv-python numpy *>$null
 
         # Reinstall the whole pinned set (hash-verified wheels, cache allowed so a retry
         # does not download everything again).
@@ -1332,7 +1334,7 @@ function Install-PrivacyShieldAI {
 
     # Step 2: Install pip packages
     Write-Host "Ensuring pip..."
-    & $pythonExe -I -m ensurepip --default-pip *>$null
+    & $pythonExe -E -P -m ensurepip --default-pip *>$null
     if ($LASTEXITCODE -ne 0) { throw "Failed to enable pip for Privacy Shield AI (exit code $LASTEXITCODE)." }
 
     Invoke-AIPipLockedInstall -PythonExe $pythonExe -Requirements (Get-AIPipBootstrapLock)

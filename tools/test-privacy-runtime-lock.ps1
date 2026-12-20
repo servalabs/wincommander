@@ -108,7 +108,7 @@ try {
         Invoke-AIPipLockedInstall -PythonExe 'python-standin' -Requirements (Get-AIRuntimeLock) -Force
         if ($script:calls.Count -ne 1) { throw 'Expected a single pip call.' }
         $pipArgs = $script:calls[0]
-        $expectedArgs = @('-I', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $script:written[0].path, '--force-reinstall')
+        $expectedArgs = @('-E', '-P', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $script:written[0].path, '--force-reinstall')
         if (($pipArgs -join "`n") -ne ($expectedArgs -join "`n")) { throw "Unexpected pip arguments: $($pipArgs -join ' ')" }
         $bytes = $script:written[0].bytes
         if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF) { throw 'The requirements file has a byte order mark.' }
@@ -140,7 +140,7 @@ try {
         if (-not $result.success) { throw 'Install flow did not report success.' }
         if ($script:calls.Count -ne 2) { throw "Expected the pip bootstrap and one runtime install, saw $($script:calls.Count) pip calls." }
         for ($i = 0; $i -lt $script:calls.Count; $i++) {
-            $expectedArgs = @('-I', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $script:written[$i].path)
+            $expectedArgs = @('-E', '-P', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $script:written[$i].path)
             if ($i -eq 1 -and $case.expectForce) { $expectedArgs += '--force-reinstall' }
             if (($script:calls[$i] -join "`n") -ne ($expectedArgs -join "`n")) { throw "Unexpected pip arguments: $($script:calls[$i] -join ' ')" }
         }
@@ -150,7 +150,7 @@ try {
         if (-not (Read-Lock $runText).Contains('mediapipe')) { throw 'The runtime install did not use the runtime lock.' }
 
         $direct = @($script:direct | ForEach-Object { $_ -join ' ' })
-        if (@($direct | Where-Object { $_ -match '(^| )-m ' -and $_ -notmatch '^-I ' }).Count) { throw 'A direct interpreter call ran without isolated mode (-I).' }
+        if (@($direct | Where-Object { $_ -match '(^| )-m ' -and $_ -notmatch '^-E -P ' }).Count) { throw 'A direct interpreter call ran without -E -P.' }
         if (@($direct | Where-Object { $_ -match 'pip install' }).Count) { throw 'A pip install bypassed the pinned helper.' }
     }
 }
