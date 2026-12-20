@@ -518,7 +518,7 @@ fn acquire_machine_state_lock_with_timeout(resource: &str, timeout_ms: u32) -> R
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        use windows_sys::Win32::System::Threading::{CreateMutexExW, WaitForSingleObject};
 
         const WAIT_OBJECT_0: u32 = 0;
         const WAIT_ABANDONED: u32 = 0x80;
@@ -526,7 +526,10 @@ fn acquire_machine_state_lock_with_timeout(resource: &str, timeout_ms: u32) -> R
         let name: Vec<u16> = format!("Global\\WinCommander_{resource}_lock\0")
             .encode_utf16()
             .collect();
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        // Ask only to wait and release: a mutex made with a restricted DACL
+        // refuses the full access CreateMutexW requests.
+        const ACCESS: u32 = 0x0010_0001; // SYNCHRONIZE | MUTEX_MODIFY_STATE
+        let handle = unsafe { CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, ACCESS) };
         if handle.is_null() {
             return Err("machine-state lock is unavailable".to_string());
         }
