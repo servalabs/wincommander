@@ -44,6 +44,8 @@ mod process;
 #[path = "backend_icon_cache.rs"]
 mod icon_cache;
 
+#[path = "backend/app_removal.rs"]
+mod app_removal;
 #[path = "backend_fix_scope.rs"]
 mod fix_scope;
 
@@ -9846,8 +9848,8 @@ async fn full_lockdown_with_plan(
     // Phase 2 — only runs if user opted in to `include_app`. Hands off
     // to the existing lockdown() which spawns a detached
     // PowerShell that waits for the app to exit, then multi-pass-clears
-    // %APPDATA%, runs the NSIS uninstaller, and clears registry
-    // footprints. lockdown doesn't return (the app exits).
+    // WinCommander's data folders, and clears registry footprints.
+    // lockdown doesn't return (the app exits).
     let include_app = match DESTRUCT_STEPS.iter().find(|s| s.id == "include_app") {
         Some(def) => is_step_enabled(def),
         None => true,
@@ -9996,7 +9998,7 @@ async fn run_configured_destruct_steps(
     emit_destruct_summary(app, &outcomes, license_warning.as_deref());
 }
 
-/// Lockdown: deactivate license (optional), erase app data/registry, run uninstaller, exit.
+/// Lockdown: deactivate license (optional), erase app data/registry, exit.
 ///
 /// Top-level callers (CalculatorGate destroy PIN, distress phrase, dead-man's switch) hit this
 /// command directly, so it runs the FULL configured destruct cascade before the app-removal
@@ -10071,6 +10073,11 @@ async fn lockdown_impl_with_config(
     // KT: run the destruct cascade ONLY for top-level triggers. full_lockdown
     // already ran it before delegating here for app removal — re-running would
     // double-execute every cleaner (slow + duplicate progress events).
+    // The saved hosts are the only RDP credentials the removal script may delete.
+    let rdp_hosts = settings::read_settings()
+        .map(|s| app_removal::credential_hosts(&s.app.rdp_nodes))
+        .unwrap_or_default();
+
     if run_destruct_steps {
         crate::log_message(
             "warn",
@@ -10088,184 +10095,12 @@ async fn lockdown_impl_with_config(
         let _ = crate::license::deactivate_license_internal().await;
     }
 
-    let exe_path = std::env::current_exe().map_err(|e| format!("Could not get exe path: {}", e))?;
-    let exe_dir = exe_path
-        .parent()
-        .ok_or("Could not get exe directory")?
-        .to_string_lossy()
-        .to_string();
-    let current_pid = std::process::id();
-
-    // Escape single-quotes for PowerShell string literals
-    let exe_dir_ps = exe_dir.replace('\'', "''");
-
-    let shutdown_cmd = if shutdown_system {
-        "shutdown /s /t 5"
-    } else {
-        ""
-    };
-
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$pid = {pid}
-
-# WAITING FOR APP EXIT BEFORE DESTRUCTION
-$timeout = 10
-while ((Get-Process -Id $pid -ErrorAction SilentlyContinue) -and ($timeout -gt 0)) {{
-    Start-Sleep -Seconds 1
-    $timeout--
-}}
-Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
-
-# STANDALONE SECURE ERASE (Injected because app modules are about to be deleted)
-function Invoke-WcDirectErase {{
-    param([string]$Path)
-    if (!(Test-Path $Path)) {{ return }}
-    try {{
-        $file = Get-Item -LiteralPath $Path -Force
-        if ($file.PSIsContainer) {{
-            Get-ChildItem -LiteralPath $Path -Recurse -Force | Where-Object {{ -not $_.PSIsContainer }} | ForEach-Object {{ Invoke-WcDirectErase -Path $_.FullName }}
-            $guid = [Guid]::NewGuid().ToString()
-            Rename-Item -LiteralPath $Path -NewName $guid -Force
-            Remove-Item -LiteralPath (Join-Path (Split-Path $Path) $guid) -Recurse -Force
-        }} else {{
-            $size = $file.Length
-            $stream = [System.IO.File]::Open($Path, 'Open', 'Write', 'None')
-            $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-            for ($i = 0; $i -lt 7; $i++) {{
-                $buffer = New-Object byte[] 65536
-                $written = 0
-                while ($written -lt $size) {{
-                    $toWrite = [Math]::Min($buffer.Length, $size - $written)
-                    $rng.GetBytes($buffer)
-                    $stream.Write($buffer, 0, $toWrite)
-                    $written += $toWrite
-                }}
-                $stream.Position = 0
-            }}
-            $stream.Close()
-            $guid = [Guid]::NewGuid().ToString()
-            Rename-Item -LiteralPath $Path -NewName $guid -Force
-            Remove-Item -LiteralPath (Join-Path (Split-Path $Path) $guid) -Force
-        }}
-    }} catch {{ Remove-Item -LiteralPath $Path -Recurse -Force }}
-}}
-
-# Run NSIS silent uninstaller if present
-# NSIS re-spawns itself from %TEMP% then exits; -Wait only waits for the stub.
-# Poll until the re-spawned child (Au_.tmp) also finishes, then continue.
-$uninstallers = @(
-    "$env:LOCALAPPDATA\Programs\WinCommander\Uninstall WinCommander.exe",
-    "$env:ProgramFiles\WinCommander\Uninstall WinCommander.exe",
-    "$env:ProgramFiles(x86)\WinCommander\Uninstall WinCommander.exe",
-    "{exe_dir}\Uninstall WinCommander.exe"
-)
-foreach ($u in $uninstallers) {{
-    if (Test-Path $u) {{
-        Start-Process -FilePath $u -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue
-        # Wait for NSIS child (Au_.tmp) to finish — up to 60 s
-        $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline) {{
-            $running = Get-Process -ErrorAction SilentlyContinue | Where-Object {{
-                try {{ $_.MainModule.FileName -like '*\Au_.tmp' }} catch {{ $false }}
-            }}
-            if (-not $running) {{ break }}
-            Start-Sleep -Milliseconds 500
-        }}
-        break
-    }}
-}}
-
-# Erase app data directories securely. %ProgramData% now holds the per-machine
-# license cache, PIN hashes, encrypted settings + the extracted Pro sidecar, so
-# it MUST be wiped first or the crown jewels survive a "destroy".
-Invoke-WcDirectErase -Path "$env:ProgramData\WinCommander"
-Invoke-WcDirectErase -Path "$env:APPDATA\WinCommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\WinCommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\com.servalabs.wincommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\Programs\WinCommander"
-
-# Erase registry footprint (HKCU)
-# Context menu entries — use reg.exe because PowerShell's Remove-Item treats the
-# literal '*' in the key path as a wildcard and silently fails to find the key.
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\Background\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderSafePaste" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\Background\shell\WinCommanderSafePaste" /f 2>$null
-Remove-Item -Path 'HKCU:\Software\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\com.servalabs.wincommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-# Protocol handlers
-Get-ChildItem 'HKCU:\Software\Classes' -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '*WinCommander*' }} | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-# Erase registry footprint (HKLM — requires admin, fails silently otherwise)
-Remove-Item -Path 'HKLM:\Software\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-
-# Remove scheduled tasks created by the app
-Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like '*WinCommander*' -or $_.TaskName -like '*WC-*' -or $_.TaskName -eq 'System Update Service' -or $_.TaskName -like 'System_AutoErase_*' -or $_.TaskName -like 'System_SSDSanitize_*' -or $_.TaskName -like 'System_BtGet_*' }} | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
-
-# Remove firewall rules created by the app
-Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayName -like '*WC-*' -or $_.DisplayName -like '*WinCommander*' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-
-# Clear ONLY the credentials the app created: RDP auto-login entries saved by
-# set_rdp_credentials as `TERMSRV/<host>`. Scoped to TERMSRV/* so a panic wipe
-# never deletes the user's unrelated stored credentials (mapped drives, work
-# accounts, other apps) — those are not ours to destroy.
-$creds = cmdkey /list 2>&1
-$creds | Select-String 'Target:' | ForEach-Object {{
-    if ($_ -like '*TERMSRV/*') {{
-        $t = ($_ -replace '.*Target:\s*','').Trim()
-        if ($t) {{ cmdkey /delete:$t 2>&1 | Out-Null }}
-    }}
-}}
-
-# Schedule forced removal of install directory and potential shutdown
-$exeDir = '{exe_dir}'
-$batchPath = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'destruct_' + [System.IO.Path]::GetRandomFileName() + '.bat')
-$batchContent = "@echo off`r`n" +
-                "timeout /t 8 /nobreak >nul`r`n" +
-                "mkdir `"%TEMP%\empty_wc`" 2>nul`r`n" +
-                "if exist `"$exeDir`" robocopy `"%TEMP%\empty_wc`" `"$exeDir`" /MIR /NFL /NDL /NJH /NJS >nul 2>&1`r`n" +
-                "if exist `"$exeDir`" rd /S /Q `"$exeDir`" >nul 2>&1`r`n" +
-                "rd /S /Q `"%TEMP%\empty_wc`" >nul 2>&1`r`n" +
-                "{shutdown_cmd}`r`n" +
-                "del `"%~f0`""
-
-[System.IO.File]::WriteAllText($batchPath, $batchContent)
-Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"$batchPath`"" -WindowStyle Hidden
-"#,
-        pid = current_pid,
-        exe_dir = exe_dir_ps,
-        shutdown_cmd = shutdown_cmd
-    );
-
-    let (mut cmd, ps_exe) = build_powershell_command();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(script.as_bytes())
-            .map_err(|e| format!("Failed to write lockdown script: {}", e))?;
-        // stdin dropped here → EOF sent to PowerShell
-    }
-
-    // Detach stdout/stderr so the child doesn't block on full pipe buffers
-    child.stdout.take();
-    child.stderr.take();
-
-    // Fire-and-forget the cleanup — exit immediately so the batch can delete files
-    drop(child);
+    app_removal::launch(&app_removal::Removal {
+        app_pid: std::process::id(),
+        exe: std::env::current_exe().map_err(|e| format!("Could not get exe path: {}", e))?,
+        rdp_hosts,
+        shutdown: shutdown_system,
+    })?;
     app.exit(0);
     Ok(())
 }
