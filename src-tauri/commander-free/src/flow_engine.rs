@@ -15,6 +15,8 @@
 
 #[path = "flow_http.rs"]
 mod flow_http;
+#[path = "flow_watchers.rs"]
+mod flow_watchers;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1865,11 +1867,25 @@ async fn listen_key_sequence(
     );
 }
 
+/// A listener that cannot listen must show as such, not look armed.
+fn record_listener_error(app: &AppHandle, flow_id: &str, message: String) {
+    flow_engine_log("error", Some(flow_id), "listener", &message);
+    if let Some(state) = app.try_state::<FlowEngineState>() {
+        if let Ok(mut errors) = state.listener_errors.lock() {
+            errors.insert(flow_id.to_string(), message.clone());
+        }
+    }
+    let _ = app.emit(
+        "flow-listener-error",
+        serde_json::json!({ "flowId": flow_id, "message": message }),
+    );
+}
+
 /// USB trigger — spawns a PowerShell WMI event watcher for USB device changes.
 /// Watches Win32_PnPEntity (not just DiskDrive) so it can match ANY USB device
 /// including mice, dongles, keyboards, etc.
 async fn listen_usb(
-    _app: AppHandle,
+    app: AppHandle,
     flow_id: String,
     mode: String,
     device_instance_id: Option<String>,
@@ -1889,109 +1905,15 @@ async fn listen_usb(
         ),
     );
 
-    // Build the WMI query based on insert vs remove
-    let wmi_event = if mode == "insert" {
-        "__InstanceCreationEvent"
-    } else {
-        "__InstanceDeletionEvent"
-    };
-
-    // Build a filter for the specific device if provided
-    let device_filter = if let Some(ref id) = device_instance_id {
-        format!(
-            " AND TargetInstance.DeviceID LIKE '%{}%'",
-            id.replace('\'', "''")
-        )
-    } else {
-        String::new()
-    };
-
-    let name_check = if let Some(ref name) = device_name {
-        format!(
-            "if ($devName -notlike '*{}*') {{ $match = $false }}",
-            name.replace('\'', "''")
-        )
-    } else {
-        String::new()
-    };
-
-    // With a delay configured we need to know about the *opposite* event too
-    // (e.g. reinsert while a "remove" delay is pending) so it can cancel the
-    // pending fire. Watch both instance classes and tag each line with which
-    // one it was; without a delay there's nothing to cancel, so keep the
-    // original single-class watcher (cheaper, unchanged behavior).
-    let ps_script = if delay_seconds > 0 {
-        format!(
-            r#"
-$query = "SELECT * FROM __InstanceOperationEvent WITHIN 2 WHERE TargetInstance ISA 'Win32_PnPEntity'{device_filter}"
-$watcher = New-Object System.Management.ManagementEventWatcher($query)
-$watcher.Options.Timeout = [timespan]::MaxValue
-while ($true) {{
-    try {{
-        $evt = $watcher.WaitForNextEvent()
-        $cls = $evt.__CLASS
-        if ($cls -ne '__InstanceCreationEvent' -and $cls -ne '__InstanceDeletionEvent') {{ continue }}
-        $dev = $evt.TargetInstance
-        $devId = $dev.DeviceID
-        $devName = $dev.Name
-        $match = $true
-        {name_check}
-        if ($match) {{
-            $kind = if ($cls -eq '__InstanceCreationEvent') {{ 'insert' }} else {{ 'remove' }}
-            Write-Output ("FLOW_TRIGGER|" + $kind + "|" + $devId + "|" + $devName)
-            [Console]::Out.Flush()
-        }}
-    }} catch {{ Start-Sleep -Seconds 1 }}
-}}
-"#,
-            device_filter = device_filter,
-            name_check = name_check,
-        )
-    } else {
-        format!(
-            r#"
-$query = "SELECT * FROM {wmi_event} WITHIN 2 WHERE TargetInstance ISA 'Win32_PnPEntity'{device_filter}"
-$watcher = New-Object System.Management.ManagementEventWatcher($query)
-$watcher.Options.Timeout = [timespan]::MaxValue
-while ($true) {{
-    try {{
-        $evt = $watcher.WaitForNextEvent()
-        $dev = $evt.TargetInstance
-        $devId = $dev.DeviceID
-        $devName = $dev.Name
-        $match = $true
-        {name_check}
-        if ($match) {{
-            Write-Output ("FLOW_TRIGGER|" + $devId + "|" + $devName)
-            [Console]::Out.Flush()
-        }}
-    }} catch {{ Start-Sleep -Seconds 1 }}
-}}
-"#,
-            wmi_event = wmi_event,
-            device_filter = device_filter,
-            name_check = name_check,
-        )
-    };
-
-    // Spawn PowerShell subprocess
-    let mut cmd = tokio::process::Command::new("powershell.exe");
-    cmd.kill_on_drop(true);
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(0x08000000); // CREATE_NO_WINDOW
-
-    match cmd.spawn() {
+    let watcher = flow_watchers::usb_watcher(
+        &mode,
+        delay_seconds,
+        device_instance_id.as_deref(),
+        device_name.as_deref(),
+    );
+    let mut reported = false;
+    match watcher.spawn().await {
         Ok(mut child) => {
-            // Write script to stdin
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(ps_script.as_bytes()).await;
-                drop(stdin);
-            }
-
             // Read stdout line by line for trigger events.
             //
             // Delay-with-cancellation: a pending fire for a device is tracked in
@@ -2031,6 +1953,11 @@ while ($true) {{
                                     continue;
                                 }
                             };
+                            if let Some(message) = line.strip_prefix("FLOW_ERROR|") {
+                                reported = true;
+                                record_listener_error(&app, &flow_id, format!("USB watcher: {message}"));
+                                continue;
+                            }
                             let Some((kind, triggered_device_id, triggered_device_name)) =
                                 parse_usb_trigger_line(&line, delay_seconds, &mode)
                             else {
@@ -2104,12 +2031,13 @@ while ($true) {{
 
             match child.wait().await {
                 Ok(status) => {
-                    flow_engine_log(
-                        "warn",
-                        Some(&flow_id),
-                        "listener",
-                        format!("USB watcher exited with status {:?}", status.code()),
-                    );
+                    let stopped = format!("USB watcher stopped with status {:?}", status.code());
+                    // A reason the script already gave must not be overwritten.
+                    if reported {
+                        flow_engine_log("warn", Some(&flow_id), "listener", stopped);
+                    } else {
+                        record_listener_error(&app, &flow_id, stopped);
+                    }
                 }
                 Err(err) => {
                     flow_engine_log(
@@ -2122,130 +2050,39 @@ while ($true) {{
             }
         }
         Err(e) => {
-            flow_engine_log(
-                "error",
-                Some(&flow_id),
-                "listener",
-                format!("Failed to spawn USB watcher: {}", e),
+            record_listener_error(
+                &app,
+                &flow_id,
+                format!("Failed to start the USB watcher: {e}"),
             );
         }
     }
 }
 
-/// Lid close trigger — watches Win32_PowerManagementEvent type 4 (entering suspend).
+/// Lid close trigger: the lid switch itself. The power plan is left as the user set it.
 async fn listen_lid_close(
-    _app: AppHandle,
+    app: AppHandle,
     flow_id: String,
     tx: mpsc::UnboundedSender<TriggerEvent>,
 ) {
+    let (lid_tx, mut lid_rx) = mpsc::unbounded_channel();
+    let _watch = match flow_watchers::LidWatch::register(lid_tx) {
+        Ok(watch) => watch,
+        Err(e) => {
+            record_listener_error(&app, &flow_id, e);
+            return;
+        }
+    };
     flow_engine_log(
         "info",
         Some(&flow_id),
         "listener",
-        "Applying lid-close power policy override and starting watcher",
+        "Watching the lid switch. If Windows sleeps on lid close, actions may not finish first",
     );
-
-    // KT: Set lid action to "Do Nothing" so signal can be sent before OS sleeps.
-    // powercfg changes are non-destructive and reversible.
-    let _ = tokio::process::Command::new("powercfg.exe")
-        .args([
-            "/SETACVALUEINDEX",
-            "SCHEME_CURRENT",
-            "SUB_BUTTONS",
-            "LIDACTION",
-            "0",
-        ])
-        .creation_flags(0x08000000)
-        .output()
-        .await;
-    let _ = tokio::process::Command::new("powercfg.exe")
-        .args([
-            "/SETDCVALUEINDEX",
-            "SCHEME_CURRENT",
-            "SUB_BUTTONS",
-            "LIDACTION",
-            "0",
-        ])
-        .creation_flags(0x08000000)
-        .output()
-        .await;
-    let _ = tokio::process::Command::new("powercfg.exe")
-        .args(["/SETACTIVE", "SCHEME_CURRENT"])
-        .creation_flags(0x08000000)
-        .output()
-        .await;
-
-    let ps_script = r#"
-Register-CimIndicationEvent -Query "SELECT * FROM Win32_PowerManagementEvent WHERE EventType = 4" -SourceIdentifier "LidClose"
-while ($true) {
-    $event = Wait-Event -SourceIdentifier "LidClose" -Timeout 86400
-    if ($event) {
-        Remove-Event -EventIdentifier $event.EventIdentifier
-        Write-Output "FLOW_TRIGGER|LidClose"
-        [Console]::Out.Flush()
-    }
-}
-"#;
-
-    let mut cmd = tokio::process::Command::new("powershell.exe");
-    cmd.kill_on_drop(true);
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(0x08000000);
-
-    match cmd.spawn() {
-        Ok(mut child) => {
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(ps_script.as_bytes()).await;
-                drop(stdin);
-            }
-
-            if let Some(stdout) = child.stdout.take() {
-                use tokio::io::{AsyncBufReadExt, BufReader};
-                let reader = BufReader::new(stdout);
-                let mut lines = reader.lines();
-
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if line.starts_with("FLOW_TRIGGER|") {
-                        queue_trigger_event(
-                            &tx,
-                            &flow_id,
-                            "LidCloseTrigger",
-                            "Detected lid-close power management event",
-                        );
-                    }
-                }
-            }
-
-            match child.wait().await {
-                Ok(status) => {
-                    flow_engine_log(
-                        "warn",
-                        Some(&flow_id),
-                        "listener",
-                        format!("Lid-close watcher exited with status {:?}", status.code()),
-                    );
-                }
-                Err(err) => {
-                    flow_engine_log(
-                        "error",
-                        Some(&flow_id),
-                        "listener",
-                        format!("Lid-close watcher wait failed: {}", err),
-                    );
-                }
-            }
-        }
-        Err(e) => {
-            flow_engine_log(
-                "error",
-                Some(&flow_id),
-                "listener",
-                format!("Failed to spawn lid-close watcher: {}", e),
-            );
+    let mut previous = None;
+    while let Some(open) = lid_rx.recv().await {
+        if flow_watchers::lid_just_closed(&mut previous, open) {
+            queue_trigger_event(&tx, &flow_id, "LidCloseTrigger", "Lid closed");
         }
     }
 }
@@ -2666,7 +2503,7 @@ async fn listen_camera_event(
 
 /// Process trigger — watches for process start/stop via WMI.
 async fn listen_process_event(
-    _app: AppHandle,
+    app: AppHandle,
     flow_id: String,
     process_name: String,
     event_type: String,
@@ -2682,51 +2519,26 @@ async fn listen_process_event(
         ),
     );
 
-    let wmi_class = if event_type == "started" {
-        "Win32_ProcessStartTrace"
-    } else {
-        "Win32_ProcessStopTrace"
-    };
-
-    let ps_script = format!(
-        r#"
-$query = "SELECT * FROM {wmi_class} WHERE ProcessName = '{name}'"
-Register-CimIndicationEvent -Query $query -SourceIdentifier "ProcWatch"
-while ($true) {{
-    $event = Wait-Event -SourceIdentifier "ProcWatch" -Timeout 86400
-    if ($event) {{
-        Remove-Event -EventIdentifier $event.EventIdentifier
-        Write-Output "FLOW_TRIGGER|Process"
-        [Console]::Out.Flush()
-    }}
-}}
-"#,
-        wmi_class = wmi_class,
-        name = process_name.replace('\'', "''"),
-    );
-
-    let mut cmd = tokio::process::Command::new("powershell.exe");
-    cmd.kill_on_drop(true);
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(0x08000000);
-
-    match cmd.spawn() {
+    let mut reported = false;
+    match flow_watchers::process_watcher(&process_name, &event_type)
+        .spawn()
+        .await
+    {
         Ok(mut child) => {
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(ps_script.as_bytes()).await;
-                drop(stdin);
-            }
-
             if let Some(stdout) = child.stdout.take() {
                 use tokio::io::{AsyncBufReadExt, BufReader};
                 let reader = BufReader::new(stdout);
                 let mut lines = reader.lines();
 
                 while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(message) = line.strip_prefix("FLOW_ERROR|") {
+                        reported = true;
+                        record_listener_error(
+                            &app,
+                            &flow_id,
+                            format!("Process watcher: {message}"),
+                        );
+                    }
                     if line.starts_with("FLOW_TRIGGER|") {
                         queue_trigger_event(
                             &tx,
@@ -2740,12 +2552,14 @@ while ($true) {{
 
             match child.wait().await {
                 Ok(status) => {
-                    flow_engine_log(
-                        "warn",
-                        Some(&flow_id),
-                        "listener",
-                        format!("Process watcher exited with status {:?}", status.code()),
-                    );
+                    let stopped =
+                        format!("Process watcher stopped with status {:?}", status.code());
+                    // A reason the script already gave must not be overwritten.
+                    if reported {
+                        flow_engine_log("warn", Some(&flow_id), "listener", stopped);
+                    } else {
+                        record_listener_error(&app, &flow_id, stopped);
+                    }
                 }
                 Err(err) => {
                     flow_engine_log(
@@ -2758,11 +2572,10 @@ while ($true) {{
             }
         }
         Err(e) => {
-            flow_engine_log(
-                "error",
-                Some(&flow_id),
-                "listener",
-                format!("Failed to spawn process watcher: {}", e),
+            record_listener_error(
+                &app,
+                &flow_id,
+                format!("Failed to start the process watcher: {e}"),
             );
         }
     }
@@ -3834,32 +3647,7 @@ async fn execute_action(
             // run arbitrary shell without a license. Mirrors flow_bridge's
             // require_paid("flows") on the Flows-v2 engine of record.
             crate::license::require_paid("flows")?;
-            let mut command = tokio::process::Command::new("powershell.exe");
-            command
-                .kill_on_drop(true)
-                .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .creation_flags(0x08000000);
-            let output = command.spawn();
-
-            match output {
-                Ok(mut child) => {
-                    if let Some(mut stdin) = child.stdin.take() {
-                        use tokio::io::AsyncWriteExt;
-                        let _ = stdin.write_all(script.as_bytes()).await;
-                        drop(stdin);
-                    }
-                    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
-                    if out.status.success() {
-                        Ok(())
-                    } else {
-                        Err(String::from_utf8_lossy(&out.stderr).to_string())
-                    }
-                }
-                Err(e) => Err(e.to_string()),
-            }
+            flow_watchers::run_shell_script(script).await
         }
 
         ActionBlock::ParallelGroup { actions } => {
