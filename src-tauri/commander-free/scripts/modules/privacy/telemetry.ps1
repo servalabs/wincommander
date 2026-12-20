@@ -516,6 +516,8 @@ function Set-AdditionalAppPermission {
         if ($state.conflict) { throw 'The setting or its backup changed outside WinCommander. No setting was changed.' }
         if ($state.managed -and -not ($Mode -eq 'restore' -and $state.pending)) { throw 'An administrator policy controls this permission. No setting was changed.' }
         if ($Mode -eq 'deny') {
+            $unsupported = Get-AdditionalPermissionUnsupportedReason $Capability $Scope
+            if ($unsupported) { throw ($unsupported + ' No setting was changed. An interrupted earlier change can still be cancelled.') }
             if (-not $state.available) { throw ($(if ($state.unavailableReason) { $state.unavailableReason } else { 'Windows has not exposed this permission on this PC.' }) + ' No setting was changed.') }
             if ($state.value -eq 'Unknown') { throw 'Windows returned an unsupported permission value.' }
             if ($state.value -eq 'Deny' -and -not $state.owned) { throw 'This default was already blocked outside WinCommander.' }

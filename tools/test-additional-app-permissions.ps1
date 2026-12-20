@@ -123,7 +123,7 @@ if (-not (Get-AdditionalPermissionState bluetooth User).owned) { throw 'Failed r
 Reset-Fixture
 Expect-Failure { Set-AdditionalAppPermission '../other' User deny }
 # Category availability: presence sensing is device-wide, needs build 25000+ and Pro/Enterprise/Education/IoT.
-function Assert-NoPresenceWrite { if ($script:values.Keys | Where-Object { ($_ -like '*humanPresence|Phase') -or (($_ -like '*humanPresence|Value') -and $script:values[$_].value -eq 'Deny') }) { throw 'Unsupported presence sensing was changed.' } }
+function Assert-NoPresenceWrite { if (@($script:values.Keys | Where-Object { $_ -like '*humanPresence|*' -and $_ -notlike 'Machine|SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\humanPresence|Value' }).Count -or $script:values['Machine|' + $script:root + '\humanPresence|Value'].value -ne 'Allow') { throw 'Unsupported presence sensing was changed.' } }
 foreach ($case in @(
     @{ platform = @{ build = 24999; edition = 'Professional' }; name = 'old build' },
     @{ platform = @{ build = 26100; edition = 'Core' }; name = 'Home edition' },
@@ -165,4 +165,33 @@ $script:failDeny = $false
 $script:platform = @{ build = 26100; edition = 'Core' }
 if (-not (Get-AdditionalPermissionState humanPresence Machine).available) { throw 'A pending change became unavailable.' }
 if (-not (Set-AdditionalAppPermission humanPresence Machine restore).verified) { throw 'Pending change was not cancellable after the platform check failed.' }
+# An interrupted change stays cancellable but cannot be retried once the platform check fails (account scope and machine scope).
+Reset-Fixture
+$script:failDeny = $true
+Expect-Failure { Set-AdditionalAppPermission humanPresence Machine deny }
+$script:failDeny = $false
+$script:platform = @{ build = 26100; edition = 'Core' }
+Expect-Failure { Set-AdditionalAppPermission humanPresence Machine deny }
+if ($script:values["Machine|$script:root\humanPresence|Value"].value -ne 'Allow') { throw 'Retry wrote a value on an unsupported platform.' }
+if (-not (Set-AdditionalAppPermission humanPresence Machine restore).verified) { throw 'Pending change could not be cancelled.' }
+# The real platform reader fails closed on unreadable or mistyped values.
+$platformNode = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AdditionalPermissionPlatform' }, $true)
+. ([scriptblock]::Create($platformNode.Extent.Text.Replace('function Get-AdditionalPermissionPlatform', 'function Get-RealAdditionalPermissionPlatform')))
+$versionKey = 'Machine|SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+foreach ($bad in @(
+    @{ build = @{ value = 26100; kind = 'DWord' }; edition = @{ value = 'Professional'; kind = 'String' } },
+    @{ build = @{ value = 'abc'; kind = 'String' }; edition = @{ value = 'Professional'; kind = 'String' } },
+    @{ build = $null; edition = @{ value = 'Professional'; kind = 'String' } },
+    @{ build = @{ value = '26100'; kind = 'String' }; edition = $null }
+)) {
+    Reset-Fixture
+    if ($bad.build) { $script:values["$versionKey|CurrentBuildNumber"] = $bad.build }
+    if ($bad.edition) { $script:values["$versionKey|EditionID"] = $bad.edition }
+    if ($null -ne (Get-RealAdditionalPermissionPlatform)) { throw 'Unreadable platform values were accepted.' }
+}
+Reset-Fixture
+$script:values["$versionKey|CurrentBuildNumber"] = @{ value = '26100'; kind = 'String' }
+$script:values["$versionKey|EditionID"] = @{ value = 'Professional'; kind = 'String' }
+$ok = Get-RealAdditionalPermissionPlatform
+if ($ok.build -ne 26100 -or $ok.edition -ne 'Professional') { throw 'Readable platform values were not parsed.' }
 Write-Output 'Additional app permission fixture tests passed.'
