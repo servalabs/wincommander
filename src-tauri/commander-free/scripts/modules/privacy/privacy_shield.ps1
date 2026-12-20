@@ -628,6 +628,7 @@ import ctypes
 import uuid
 import urllib.request
 import uuid
+import re
 from collections import deque
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -692,6 +693,61 @@ def clear_pid_marker():
         pass
     except OSError:
         log("Could not remove detector stop request")
+
+# Every file the detector and its uploader write starts with one of these.
+CAPTURE_NAME = re.compile(r"(?:clip_|[0-9]{8}_[0-9]{6}_)")
+CAPTURE_RETENTION_SECONDS = 7 * 86400
+
+def hold_plain_directory(path):
+    """Open a real directory (never a link) so it cannot be renamed or replaced
+    until closed. Returns None for a link, a non-directory or any failure."""
+    class AttributeTagInfo(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int,
+        wintypes.LPVOID, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # LIST access (not attributes only) makes Windows enforce the missing
+    # delete share; BACKUP_SEMANTICS | OPEN_REPARSE_POINT opens the link itself.
+    handle = kernel32.CreateFileW(path, 0x0001 | 0x0080, 0x1 | 0x2, None, 3, 0x02200000, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return None
+    info = AttributeTagInfo()
+    if (not kernel32.GetFileInformationByHandleEx(handle, 9, ctypes.byref(info), ctypes.sizeof(info))
+            or not info.FileAttributes & 0x10 or info.FileAttributes & 0x400):
+        kernel32.CloseHandle(handle)
+        return None
+    return handle
+
+def purge_expired_captures(directory, now=None):
+    """Delete expired captures. Refuses a capture root, or its parent, that was
+    replaced by a junction or symlink, so deletion cannot be redirected."""
+    now = time.time() if now is None else now
+    held = []
+    try:
+        for path in (os.path.dirname(directory), directory):
+            handle = hold_plain_directory(path)
+            if handle is None:
+                if os.path.lexists(directory):
+                    log("Capture retention skipped: the capture folder is linked or unavailable")
+                return
+            held.append(handle)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    if (CAPTURE_NAME.match(entry.name) and entry.is_file(follow_symlinks=False)
+                            and now - entry.stat(follow_symlinks=False).st_mtime > CAPTURE_RETENTION_SECONDS):
+                        os.remove(entry.path)
+                except OSError:
+                    log("An expired capture could not be removed")
+    except OSError:
+        log("Capture retention could not list the capture folder")
+    finally:
+        for handle in held:
+            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
 
 def owner_process_is_alive(pid):
     """Check the trusted WinCommander Free owner, never the PS launcher."""
@@ -1498,17 +1554,9 @@ class ShieldApp(QObject):
 
         # L9: retention purge — captures older than 7d are deleted at session start
         try:
-            if os.path.isdir(CAPTURES_DIR):
-                _now = time.time()
-                for _fname in os.listdir(CAPTURES_DIR):
-                    _fpath = os.path.join(CAPTURES_DIR, _fname)
-                    try:
-                        if os.path.isfile(_fpath) and (_now - os.stat(_fpath).st_mtime) > 7 * 86400:
-                            os.remove(_fpath)
-                    except Exception:
-                        pass
+            purge_expired_captures(CAPTURES_DIR)
         except Exception:
-            pass
+            log("Capture retention did not run")
 
         # Defaults if no flags set (default to basic eye tracker behavior)
         if not self.args.detector_options_explicit and not (self.args.check_gaze or self.args.check_faces or self.args.check_phone):
