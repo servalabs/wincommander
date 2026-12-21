@@ -531,16 +531,18 @@ pub struct AppPreferences {
     pub first_run: FirstRunSettings,
     #[serde(default)]
     pub shortcuts: std::collections::HashMap<String, String>,
+    /// Rules saved by the retired built-in flow engine. Nothing reads or runs
+    /// them any more; the field stays as opaque JSON so existing settings
+    /// files round-trip unchanged. Only the one-line startup notice, the
+    /// reset path and the secret split touch it.
     #[serde(default)]
-    pub flows: Vec<crate::flow_engine::Flow>,
-    /// v2 Pro-engine rule store (raw JSON — the flow_core::Rule wire shape).
-    /// Separate from the legacy `flows` field so the Pro flows engine and the
-    /// legacy Free engine never fight over one store or double-execute a rule.
+    pub flows: Vec<serde_json::Value>,
+    /// Pro-engine rule store (raw JSON — the flow_core::Rule wire shape).
     /// The Free side treats these as opaque JSON and forwards them to Pro.
     #[serde(default, rename = "proFlows")]
     pub pro_flows: Vec<serde_json::Value>,
     #[serde(default)]
-    pub contingency: crate::flow_engine::ContingencySettings,
+    pub contingency: crate::contingency_settings::ContingencySettings,
     /// Module enable/disable map — controls which features run at all.
     /// Missing keys default to false (disabled). Keys: privacy, privacyShield,
     /// cleanup, network, tweaks, apps, vault, mesh, productivity, serverApps,
@@ -1071,7 +1073,7 @@ impl Default for AppPreferences {
             shortcuts: std::collections::HashMap::new(),
             flows: Vec::new(),
             pro_flows: Vec::new(),
-            contingency: crate::flow_engine::ContingencySettings::default(),
+            contingency: crate::contingency_settings::ContingencySettings::default(),
             modules: std::collections::HashMap::new(),
             flow_signing_seed_b64: None,
             dead_mans_switch: None,
@@ -4272,7 +4274,7 @@ struct InstallEpochArgs {
 ///
 /// Fire-and-forget: spawns the actual parse+relay work on Tauri's
 /// background runtime (matching every other detached task in this crate —
-/// see e.g. `file_monitor.rs`, `flow_engine.rs`) so a slow or absent
+/// see e.g. `file_monitor.rs`) so a slow or absent
 /// commander-svc can never block this Tauri command or the rest of the
 /// config apply that follows it. Outcomes are only ever observable via
 /// [`clipboard_guard_epoch_health`] afterward.
