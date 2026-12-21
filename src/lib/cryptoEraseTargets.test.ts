@@ -159,10 +159,12 @@ describe("eraseConsequences", () => {
     expect(eraseConsequences(t).some((c) => c.includes("escrowed"))).toBe(true);
   });
 
-  it("always states that the data becomes unreadable and a backup does not help", () => {
+  it("states the data is unreadable only while no other copy of the key exists, and names the copies that still work", () => {
     const [t] = buildTargets([], [bl({})], "C:");
-    expect(eraseConsequences(t).some((c) => c.includes("permanently unreadable"))).toBe(true);
-    expect(eraseConsequences(t).some((c) => c.includes("does not help"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("unreadable only as long as"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("still unlocks the drive"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("permanently unreadable"))).toBe(false);
+    expect(eraseConsequences(t).some((c) => c.includes("does not help"))).toBe(false);
   });
 });
 

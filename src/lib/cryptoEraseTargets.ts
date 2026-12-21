@@ -148,7 +148,7 @@ export function eraseLimitation(target: EncryptedTarget): string {
     return "The overwrite is issued and flushed to disk, but WinCommander does not re-mount the container afterwards to prove the password stops working. On a large volume the backup header near the end of the file is not independently re-read either.";
   }
   if (target.isOsVolume) {
-    return "The volume Windows is running from cannot be locked, so its key stays in memory until this machine powers off. The data becomes unrecoverable once this session ends — not the instant you confirm.";
+    return "The volume Windows is running from cannot be locked, so its key stays in memory until this machine powers off. Once this session ends the data can no longer be unlocked from this machine, unless a recovery key was saved or escrowed elsewhere — not the instant you confirm.";
   }
   return "If Windows cannot lock the volume afterwards, its key stays in memory and the volume stays readable until you reboot or dismount it. The receipt states which of the two happened.";
 }
@@ -158,10 +158,12 @@ export function eraseConsequences(target: EncryptedTarget): string[] {
   const subject = targetSubject(target);
   const shared = [
     target.kind === "veracrypt"
-      ? `The header of ${subject} is overwritten, so the password can never open it again`
+      ? `The header of ${subject} is overwritten, so the password can no longer open this copy (copies made earlier are not affected)`
       : `Every BitLocker key protector on ${subject} is removed`,
-    "The data stays physically on the disk but becomes permanently unreadable",
-    "A backup of the container or a copy of the password does not help — the keys are gone",
+    "The data stays on the disk. It is unreadable only as long as no other copy of the key or header exists (escrowed recovery key, earlier backup, shadow copy, or an old header block kept by SSD wear levelling)",
+    target.kind === "veracrypt"
+      ? "An earlier backup or copy of the container still has its original header and opens with the password, so delete those too"
+      : "A recovery key saved or escrowed elsewhere (Entra, Active Directory, Microsoft account, printout, USB key) still unlocks the drive",
   ];
   if (target.isOsVolume) {
     shared.push("This is the volume Windows boots from — the machine will not start after a restart");

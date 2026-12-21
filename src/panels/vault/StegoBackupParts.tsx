@@ -13,7 +13,7 @@ export const INFO = {
   what: "WinCommander appends your existing encrypted container to a video that still plays. The backup is not invisible to forensic inspection. Do not re-encode it or send it through services that rewrite video files.",
   size: "The usable space inside the hidden volume. It is fixed at creation — to store more later you have to build a new one.",
   carrier: "The payload rides along inside the file, so a large hidden volume in a tiny clip produces a video whose file size makes no sense for its length. Roughly three times the payload keeps the file size believable.",
-  password: "This password is the only key. There is no reset, no recovery file and no support route back in — lose it and the backup is unreadable forever.",
+  password: "This password is the only key. There is no reset, no recovery file and no support route back in — lose it and WinCommander cannot open the backup for you.",
   restore: "Pulling the container out is a plain byte copy, so it needs no password. The saved metadata restores its original filename; you enter the existing password later when mounting it from the Volumes list above.",
 };
 
