@@ -134,9 +134,6 @@ released).
   large files and growth of small ones, so existing giants stay.
 - Some source comments cite internal audit finding IDs (for example F-1, F-3)
   whose reports are not in this repository.
-- One runtime message (`flow_capabilities.rs`) still says CameraTrigger is
-  "tracked as `flows.fix-camera` in the roadmap"; no such tracker exists here
-  (tracked in the private open-work ledger).
 
 ## Optional third-party components
 
