@@ -248,6 +248,12 @@ while ($true) {
     $processEvent = Wait-Event -SourceIdentifier "ProcWatch" -Timeout 86400
     if ($processEvent) {
         Remove-Event -EventIdentifier $processEvent.EventIdentifier
+        # A subscription that failed on the server (no rights, WMI restarted) arrives
+        # as an event of its own, not as an error from the cmdlet.
+        if ($processEvent.SourceEventArgs.GetType().Name -eq 'CimIndicationEventExceptionEventArgs') {
+            Write-Output ("FLOW_ERROR|" + $processEvent.SourceEventArgs.Exception.Message)
+            exit 1
+        }
         Write-Output "FLOW_TRIGGER|Process"
         [Console]::Out.Flush()
     }

@@ -72,6 +72,11 @@ async fn process_watcher_stays_running_or_says_why_it_cannot() {
     let (seen, running) = observe(process_watcher("no-such'name.exe", "started")).await;
     let refused = seen.iter().any(|line| line.starts_with("FLOW_ERROR|"));
     assert!(running != refused, "running={running} {seen:?}");
+    // The process never existed: a trigger line would be a failed subscription mistaken for an event.
+    assert!(
+        !seen.iter().any(|line| line.starts_with("FLOW_TRIGGER|")),
+        "{seen:?}"
+    );
 }
 
 #[test]
