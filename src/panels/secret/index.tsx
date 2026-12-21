@@ -1023,7 +1023,7 @@ function SelfDestructSection() {
             {needsElevation && <p role="alert" className="text-xs text-[var(--warn)]">{MACHINE_SCOPE_ELEVATION_MESSAGE}</p>}
             <p className="sec-hint">
                 Armed by: the Destroy PIN on the calculator, any trigger below, or the Lockdown button in the sidebar.
-                Before shutting down, WinCommander restores the genuine Windows calculator so no trace of the disguise remains.
+                Before shutting down, WinCommander restores the genuine Windows calculator so the disguise is not left running.
                 Clearing encryption keys wipes cached passwords from memory — it does <strong>not</strong> delete your volumes.
             </p>
 
