@@ -14,7 +14,7 @@ use windows_sys::Win32::{
             NO_MULTIPLE_TRUSTEE, SE_KERNEL_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
         },
         GetAce, GetLengthSid, GetTokenInformation, IsValidSid, TokenUser, ACE_HEADER, ACL,
-        DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+        DACL_SECURITY_INFORMATION, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER,
     },
     System::{
         Pipes::GetNamedPipeClientProcessId,
@@ -77,7 +77,20 @@ fn token_user(token: HANDLE) -> io::Result<Vec<usize>> {
     Ok(buffer)
 }
 
-pub(super) fn allow_connected_account(pipe: HANDLE) -> io::Result<()> {
+/// A separate open, so a token that cannot be duplicated only loses the larger
+/// allowance and is never refused for it.
+fn is_privileged_process(process: HANDLE) -> bool {
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } == 0 {
+        return false;
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    super::service_peer_privileges::token_is_privileged(token.as_raw_handle()).unwrap_or(false)
+}
+
+/// Returns the client account SID (binary) and whether its token is elevated
+/// or SYSTEM, for pre-Hello connection accounting.
+pub(super) fn allow_connected_account(pipe: HANDLE) -> io::Result<(Vec<u8>, bool)> {
     let pid = pipe_pid(pipe)?;
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
@@ -96,17 +109,18 @@ pub(super) fn allow_connected_account(pipe: HANDLE) -> io::Result<()> {
     }
     let length = unsafe { GetLengthSid(sid) } as usize;
     let identity = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec();
+    let privileged = is_privileged_process(process.as_raw_handle());
     let mut cache = GRANTED.lock().map_err(|_| denied())?;
     let granted = cache.get_or_insert_with(HashSet::new);
     if granted.contains(&identity) {
-        return Ok(());
+        return Ok((identity, privileged));
     }
     if granted.len() >= MAX_CALLER_GRANTS {
         return Err(denied());
     }
     grant_query_only(unsafe { GetCurrentProcess() }, sid)?;
-    granted.insert(identity);
-    Ok(())
+    granted.insert(identity.clone());
+    Ok((identity, privileged))
 }
 
 fn grant_query_only(process: HANDLE, sid: *mut core::ffi::c_void) -> io::Result<()> {

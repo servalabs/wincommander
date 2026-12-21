@@ -2593,6 +2593,27 @@ pub(crate) fn cached_settings() -> Option<AppSettings> {
     SETTINGS_CACHE.lock().ok().and_then(|cache| cache.clone())
 }
 
+/// Test-only committed snapshot (defaults plus `edit`); restores on drop. Hold
+/// `GLOBAL_STATE_TEST_LOCK` while one is alive.
+#[cfg(test)]
+pub(crate) struct TestSnapshot(Option<AppSettings>);
+
+#[cfg(test)]
+impl TestSnapshot {
+    pub(crate) fn install(edit: impl FnOnce(&mut AppSettings)) -> Self {
+        let mut next = create_default_settings();
+        edit(&mut next);
+        let mut cache = SETTINGS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        Self(cache.replace(next))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestSnapshot {
+    fn drop(&mut self) {
+        *SETTINGS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = self.0.take();
+    }
+}
 /// Inspect the committed toggle without hydrating or cloning the settings store.
 #[allow(dead_code)] // not reached in every feature combination or build path
 pub(crate) fn cached_advanced_tools_enabled() -> Option<bool> {

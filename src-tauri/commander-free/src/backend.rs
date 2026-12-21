@@ -8675,14 +8675,32 @@ const FORCE_STOP_PRIVACY_SHIELD_SCRIPT: &str = r#"
                 $_.SessionId -eq $currentSessionId -and $_.CommandLine -match '(?:^|\s)--wc-privacy-shield(?=\s|$)'
             })
             foreach ($target in $targets) {
-                $verified = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $target.ProcessId) -ErrorAction Stop
-                if (-not $verified -or $verified.SessionId -ne $currentSessionId -or
-                    $verified.Name -notin @('python.exe', 'pythonw.exe') -or
-                    $verified.CommandLine -notmatch '(?:^|\s)--wc-privacy-shield(?=\s|$)') {
-                    throw 'Detector identity changed before stop'
+                # Open the handle first: while it is held Windows cannot reuse
+                # this PID, so the identity read below describes what Kill() ends.
+                $held = $null
+                $handle = $null
+                try {
+                    $held = Get-Process -Id $target.ProcessId -ErrorAction Stop
+                    $handle = $held.Handle
+                } catch {}
+                try {
+                    $verified = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $target.ProcessId) -ErrorAction Stop
+                    if (-not $handle) {
+                        # Gone is fine; still listed but not openable is unknown.
+                        if ($verified) { throw 'Detector identity unavailable' }
+                        continue
+                    }
+                    if ($held.HasExited) { continue }
+                    if (-not $verified -or $verified.SessionId -ne $currentSessionId -or
+                        $verified.Name -notin @('python.exe', 'pythonw.exe') -or
+                        $verified.CommandLine -notmatch '(?:^|\s)--wc-privacy-shield(?=\s|$)') {
+                        throw 'Detector identity changed before stop'
+                    }
+                    try { $held.Kill() } catch { if (-not $held.HasExited) { throw } }
+                    if (-not $held.WaitForExit(5000)) { throw 'Detector stop unconfirmed' }
+                } finally {
+                    if ($held -is [System.IDisposable]) { $held.Dispose() }
                 }
-                Stop-Process -Id $verified.ProcessId -Force -ErrorAction Stop
-                Wait-Process -Id $verified.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
             }
             $remaining = @(Get-CimInstance -ClassName Win32_Process `
                 -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction Stop | Where-Object {
@@ -8709,6 +8727,16 @@ mod shield_force_stop_safety_tests {
     use std::os::windows::process::CommandExt;
 
     fn run_fixture(include_local: bool, deny_stop: bool, cim_error: bool) -> std::process::Output {
+        run_fixture_with(include_local, deny_stop, cim_error, "")
+    }
+
+    /// `overrides` runs after the default mocks, to model a stale or reused PID.
+    fn run_fixture_with(
+        include_local: bool,
+        deny_stop: bool,
+        cim_error: bool,
+        overrides: &str,
+    ) -> std::process::Output {
         let fixture = format!(
             r#"
             $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -8725,18 +8753,29 @@ mod shield_force_stop_safety_tests {
               if ($Filter -match '^ProcessId=(\d+)$') {{ return @($global:items | Where-Object {{ $_.ProcessId -eq [int]$Matches[1] }}) }}
               return $global:items
             }}
-            function Stop-Process {{ [CmdletBinding()] param($Id,[switch]$Force)
-              if ({}) {{ throw 'access denied' }}
-              $global:stopped += $Id
-              $global:items = @($global:items | Where-Object {{ $_.ProcessId -ne $Id }})
+            $global:denied = {}
+            function Stop-Process {{ [CmdletBinding()] param($Id,[switch]$Force) throw 'stop must use the held handle' }}
+            function New-HeldProcess($Id) {{
+              $process = [pscustomobject]@{{ Id=$Id; Handle=1; HasExited=$false }}
+              $process | Add-Member ScriptMethod Kill {{
+                if ($global:denied) {{ throw 'access denied' }}
+                $victim = $this.Id
+                $global:stopped += $victim
+                $global:items = @($global:items | Where-Object {{ $_.ProcessId -ne $victim }})
+                $this.HasExited = $true
+              }}
+              $process | Add-Member ScriptMethod WaitForExit {{ param($Milliseconds) return $this.HasExited }}
+              return $process
             }}
-            function Wait-Process {{ [CmdletBinding()] param($Id,$Timeout) }}
+            function Get-Process {{ [CmdletBinding()] param($Id) return New-HeldProcess $Id }}
+            {}
             {}
             Write-Output ('selected:' + ($global:stopped -join ','))
         "#,
             if include_local { "$true" } else { "$false" },
             if cim_error { "$true" } else { "$false" },
             if deny_stop { "$true" } else { "$false" },
+            overrides,
             super::FORCE_STOP_PRIVACY_SHIELD_SCRIPT,
         );
         std::process::Command::new("powershell.exe")
@@ -8759,6 +8798,57 @@ mod shield_force_stop_safety_tests {
         let absent = run_fixture(false, false, false);
         assert!(absent.status.success());
         assert!(String::from_utf8_lossy(&absent.stdout).contains("selected:"));
+    }
+
+    fn stdout_of(result: &std::process::Output) -> String {
+        String::from_utf8_lossy(&result.stdout).into_owned()
+    }
+
+    #[test]
+    fn force_stop_never_ends_a_process_that_reused_the_listed_pid() {
+        // The listing saw a detector; by the time the handle is open the PID
+        // names something else.
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id)
+              $global:items = @([pscustomobject]@{ Name='python.exe'; SessionId=$sid; CommandLine='unrelated.py'; ProcessId=$Id })
+              return New-HeldProcess $Id
+            }
+        "#);
+        assert!(!result.status.success());
+        assert!(stdout_of(&result).contains("stop_unconfirmed"));
+        assert!(!stdout_of(&result).contains("selected:9002"));
+    }
+
+    #[test]
+    fn force_stop_accepts_a_detector_that_exited_before_its_handle_opened() {
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id)
+              $global:items = @($global:items | Where-Object { $_.ProcessId -ne $Id })
+              throw 'no such process'
+            }
+        "#);
+        assert!(result.status.success(), "{}", stdout_of(&result));
+        assert!(stdout_of(&result).contains("confirmed_stopped"));
+    }
+
+    #[test]
+    fn force_stop_refuses_a_listed_detector_without_a_handle() {
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id) return [pscustomobject]@{ Handle=$null } }
+        "#);
+        assert!(!result.status.success());
+        assert!(stdout_of(&result).contains("stop_unconfirmed"));
+    }
+
+    #[test]
+    fn force_stop_ignores_a_stale_marker_pointing_at_another_process() {
+        let result = run_fixture_with(false, false, false, r#"
+            function Test-Path { [CmdletBinding()] param($LiteralPath) return $true }
+            function Get-Content { [CmdletBinding()] param($LiteralPath,[switch]$Raw) return '9001' }
+            function Remove-Item { [CmdletBinding()] param($LiteralPath,[switch]$Force) throw 'stale marker is not ours to remove here' }
+        "#);
+        assert!(result.status.success(), "{}", stdout_of(&result));
+        assert_eq!(stdout_of(&result).lines().last().map(str::trim), Some("selected:"));
     }
 
     #[test]

@@ -4,6 +4,10 @@ This is the public disclosure policy, high-level threat model, and honest
 product-limit statement. Detailed internal designs, runbooks, vulnerability
 ledgers, and acceptance evidence are maintained privately.
 
+This page describes the current source (3.7.0, not yet released). The latest
+published release, v3.6.9, differs: for example it has no service file-name
+index and does not report directory or device-health details to Fleet.
+
 > **Reconciliation caveat:** the threat-model and limits sections were not
 > reconciled feature by feature against the 859 commits merged on 2026-11-16;
 > see [STATUS.md](STATUS.md#the-2026-11-16-merge-of-dev).
@@ -352,7 +356,7 @@ not controlled by a per-cycle in-app consent switch. Deploying organizations
 are responsible for a lawful basis, clear notice, appropriate roles, retention,
 export controls, and employee/user rights in their jurisdiction.
 
-A Fleet-enrolled device also reports how it is joined (Active Directory
+From 3.7.0, a Fleet-enrolled device also reports how it is joined (Active Directory
 domain, Entra ID, both or neither), its domain, its distinguished name and
 site, and the signed-in account name with its type and whether it is a local
 administrator. Console administrators of the organization can see these.

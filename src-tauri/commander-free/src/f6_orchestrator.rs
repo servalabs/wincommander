@@ -47,9 +47,11 @@
 //
 // ════════════════════════════════════════════════════════════════════════
 
+use crate::path_identity::ExpectedFileIdentity;
 use ed25519_dalek::SigningKey;
 use std::path::PathBuf;
 use wincmd_shared::{
+    DestructiveRequestV2,
     reboot_usb_predicate::{reboot_to_usb_armed, SelfDestructRef},
     wipe_auth::issue_wipe_token,
     wipe_token_write::write_wipe_token_to_usb,
@@ -304,207 +306,239 @@ pub(crate) fn execute_reboot_to_usb_wipe(
 
 // ── Production dependency wiring ──────────────────────────────────────────────
 
-/// Build the real `F6Deps` for production use.
+/// What one USB-reboot trigger acts on, all taken from a single settings read
+/// made when the phrase fires. Later settings changes cannot redirect, add or
+/// drop a target. Identities are captured before the first erase; one that
+/// cannot be captured still aborts at its own step, after the earlier erases.
+pub(crate) struct F6Plan {
+    pub(crate) enabled: Option<bool>,
+    pub(crate) reboot_to_usb_enabled: Option<bool>,
+    device_id: String,
+    bitlocker: Vec<(String, Result<DestructiveRequestV2, String>)>,
+    veracrypt_files: Vec<(String, Result<ExpectedFileIdentity, String>)>,
+    veracrypt_devices: Vec<crate::settings::VeraCryptDeviceEraseTarget>,
+}
+
+impl F6Plan {
+    /// Unreadable settings give an unarmed plan, which the gate refuses.
+    pub(crate) fn at_fire_time() -> Self {
+        let settings = crate::settings::read_settings().ok();
+        let device_id = settings
+            .as_ref()
+            .map(|s| s.device_id.clone())
+            .unwrap_or_else(|| "unknown-device".to_string());
+        let sd = settings
+            .map(|s| s.ideal.privacy.self_destruct)
+            .unwrap_or_default();
+        Self {
+            enabled: sd.enabled,
+            reboot_to_usb_enabled: sd.reboot_to_usb_enabled,
+            device_id,
+            bitlocker: sd
+                .crypto_erase_bitlocker_drives
+                .unwrap_or_default()
+                .into_iter()
+                .map(|drive| {
+                    let identity = crate::path_identity::bitlocker_identity(&drive);
+                    (drive, identity)
+                })
+                .collect(),
+            veracrypt_files: sd
+                .crypto_erase_veracrypt_paths
+                .unwrap_or_default()
+                .into_iter()
+                .map(|path| {
+                    let identity = ExpectedFileIdentity::capture(std::path::Path::new(&path));
+                    (path, identity)
+                })
+                .collect(),
+            veracrypt_devices: sd.crypto_erase_veracrypt_devices.unwrap_or_default(),
+        }
+    }
+}
+
+/// Sends one command to Pro. Injected so tests can see which targets are named.
+type StageDispatch = std::sync::Arc<
+    dyn Fn(&str, serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync,
+>;
+
+/// Bridge from the sync stage closures to the async sidecar. `block_on` panics
+/// on a runtime worker, so this only works under [`spawn_reboot_to_usb`].
+fn block_on_sidecar<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Handle::current().block_on(future)
+}
+
+/// Run one trigger on a blocking thread, where [`block_on_sidecar`] is allowed.
+/// `prepare` supplies the gate flags and dependencies from one plan.
+pub(crate) fn spawn_reboot_to_usb(
+    prepare: impl FnOnce() -> Result<(Option<bool>, Option<bool>, F6Deps), String> + Send + 'static,
+) -> tauri::async_runtime::JoinHandle<Result<F6Outcome, String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = prepare().and_then(|(enabled, rtu_enabled, deps)| {
+            execute_reboot_to_usb_wipe(enabled, rtu_enabled, deps)
+        });
+        match &result {
+            Ok(_) => crate::log_message("info", "[Distress] F6 reboot-to-USB wipe completed"),
+            Err(e) => crate::log_message(
+                "error",
+                &format!("[Distress] F6 reboot-to-USB wipe failed: {e}"),
+            ),
+        }
+        result
+    })
+}
+
+/// The stage-1 erasers over an already captured plan. They never read settings.
+fn stage1_erasers(plan: F6Plan, dispatch: StageDispatch) -> Stage1Eraser {
+    let F6Plan {
+        bitlocker,
+        veracrypt_files,
+        veracrypt_devices,
+        ..
+    } = plan;
+    let dispatch_bitlocker = dispatch.clone();
+    let dispatch_veracrypt = dispatch.clone();
+    Stage1Eraser {
+        bitlocker_erase: Box::new(move || {
+            // Previously this dispatched with no `DriveLetter` at all, which the
+            // Pro handler silently defaulted to "C:" -- every armed user's stage-1
+            // blindly targeted the OS drive with no way to choose otherwise. This
+            // now targets exactly the drives the user selected
+            // (CryptoEraseTargetsSection, crypto_erase_bitlocker_drives), mirroring
+            // veracrypt_destroy below: nothing configured -> Ok(None), proceed to
+            // the next stage-1 step rather than defaulting to a drive nobody chose.
+            if bitlocker.is_empty() {
+                return Ok(None);
+            }
+            let mut warnings = Vec::new();
+            for (drive, identity) in &bitlocker {
+                let identity = identity.as_ref().map_err(Clone::clone)?;
+                let mut payload = serde_json::json!({
+                    "stepId": "bitlocker_erase",
+                    "DriveLetter": drive,
+                })
+                .as_object()
+                .cloned()
+                .expect("destructive payload is an object");
+                crate::path_identity::insert_request(&mut payload, identity)?;
+                let result = dispatch_bitlocker("run_destruct_step", serde_json::Value::Object(payload));
+                // Pro returns { status: "ok"|"error", escrow_warning?, error? } --
+                // status-checked (not just "any Ok(v) is success") because a real
+                // PS-level failure (BitLocker not enabled on the target, an
+                // exception mid-removal) previously fell through as a false
+                // success with no escrow_warning either -- a silent no-op reported
+                // as clean. See crypto_erase_status_result's doc comment in
+                // backend.rs for the full shape mismatch this guards against. Any
+                // hard failure here aborts stage-1 (keys-before-reboot) -- a
+                // configured target that genuinely fails to destroy must not
+                // proceed to reboot believing crypto-erase succeeded.
+                let v = result?;
+                crate::path_identity::verify_receipt(&v, identity)?;
+                crate::backend::crypto_erase_status_result(&v, "ok")
+                    .map_err(|e| format!("bitlocker_erase: {drive}: {e}"))?;
+                if let Some(w) = v
+                    .get("escrow_warning")
+                    .and_then(|w| w.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    warnings.push(format!("{drive}: {w}"));
+                }
+            }
+            Ok(if warnings.is_empty() {
+                None
+            } else {
+                Some(warnings.join(" | "))
+            })
+        }),
+        veracrypt_destroy: Box::new(move || {
+            // The automated stage-1 pipeline can only target VeraCrypt containers
+            // the user has explicitly pre-configured (crypto_erase_veracrypt_paths)
+            // — an unmounted container has no OS-visible trace to auto-discover.
+            // Previously this dispatched with NO Path at all, which the Pro handler
+            // unconditionally rejects, so stage-1 aborted here on every single
+            // reboot_usb trigger regardless of whether the user had any VeraCrypt
+            // containers — silently defeating the whole F6 pipeline (README's
+            // "P1 Piece 3, pending" self-test exists specifically to catch this
+            // class of failure). "Nothing configured" now cleanly proceeds to
+            // stage-2 (the USB firmware-sanitize) instead of hard-aborting; a
+            // configured target that genuinely fails to destroy still aborts,
+            // per the keys-before-reboot safety contract above.
+            if veracrypt_files.is_empty() && veracrypt_devices.is_empty() {
+                return Ok(());
+            }
+            for (path, expected) in &veracrypt_files {
+                let expected = expected.as_ref().map_err(Clone::clone)?;
+                let identity = expected.request();
+                let mut payload = serde_json::json!({
+                    "stepId": "veracrypt_header_destroy",
+                    "Path": expected.canonical_path().to_string_lossy(),
+                })
+                .as_object()
+                .cloned()
+                .expect("destructive payload is an object");
+                crate::path_identity::insert_request(&mut payload, &identity)?;
+                let result = dispatch_veracrypt("run_destruct_step", serde_json::Value::Object(payload));
+                let outcome = result.and_then(|v| {
+                    crate::path_identity::verify_receipt(&v, &identity)?;
+                    crate::backend::crypto_erase_status_result(&v, "destroyed")
+                });
+                if let Err(e) = outcome {
+                    return Err(format!("veracrypt_destroy: {path}: {e}"));
+                }
+            }
+            for device in &veracrypt_devices {
+                let identity = crate::path_identity::raw_partition_identity(
+                    device.disk_number,
+                    device.partition_number,
+                    &device.partition_guid,
+                    device.offset_bytes,
+                    device.size_bytes,
+                    &device.disk_unique_id,
+                );
+                let mut payload = serde_json::json!({
+                    "stepId": "veracrypt_header_destroy",
+                    "Path": device.device_path,
+                    "DeviceDiskNumber": device.disk_number,
+                    "DevicePartitionNumber": device.partition_number,
+                    "DevicePartitionGuid": device.partition_guid,
+                    "DeviceOffsetBytes": device.offset_bytes,
+                    "DeviceSizeBytes": device.size_bytes,
+                    "DeviceDiskUniqueId": device.disk_unique_id,
+                })
+                .as_object()
+                .cloned()
+                .expect("destructive payload is an object");
+                crate::path_identity::insert_request(&mut payload, &identity)?;
+                let result = dispatch_veracrypt("run_destruct_step", serde_json::Value::Object(payload));
+                let outcome = result.and_then(|v| {
+                    crate::path_identity::verify_receipt(&v, &identity)?;
+                    crate::backend::crypto_erase_status_result(&v, "destroyed")
+                });
+                if let Err(e) = outcome {
+                    return Err(format!("veracrypt_destroy: {}: {e}", device.device_path));
+                }
+            }
+            Ok(())
+        }),
+        vault_tpm_delete: Box::new(move || {
+            dispatch("delete_vault_tpm_key", serde_json::Value::Null).map(|_| ())
+        }),
+    }
+}
+
+/// Build the real `F6Deps` for one captured plan.
 ///
 /// The stage-1 erasers dispatch via the Pro sidecar (same mechanism as
-/// `backend::run_destruct_step`). The reboot issues `Restart-Computer -Force`
-/// via PowerShell.
-///
-/// # Note on async
-///
-/// The Pro sidecar dispatch is async, but the orchestrator runs synchronously
-/// (the caller is already in a spawned task context in `lockdown_phrases.rs`).
-/// We use `tokio::runtime::Handle::current().block_on(...)` to bridge async
-/// dispatch into the sync `Fn()` API.  This is acceptable here because the
-/// orchestrator is called from a `tauri::async_runtime::spawn` task where a
-/// Tokio runtime is always present.
-///
-/// # Why sync closures despite async dispatch?
-///
-/// The injected `Fn()` interface is sync so the orchestrator can be unit-tested
-/// without an async runtime.  Async traits in closures would require `async-trait`
-/// and make the test stubs significantly more complex for no benefit.
-pub fn build_production_deps() -> Result<F6Deps, String> {
+/// `backend::run_destruct_step`). The reboot issues `Restart-Computer -Force`.
+pub(crate) fn build_production_deps(plan: F6Plan) -> Result<F6Deps, String> {
     let signing_key = crate::f6_keystore::get_or_create_device_signing_key()?;
-    let device_id = crate::settings::read_settings()
-        .map(|s| s.device_id)
-        .unwrap_or_else(|_| "unknown-device".to_string());
+    let device_id = plan.device_id.clone();
+    let dispatch: StageDispatch = std::sync::Arc::new(|command, payload| {
+        block_on_sidecar(crate::sidecar::dispatch_paid_command(command, payload))
+    });
 
     Ok(F6Deps {
-        stage1: Stage1Eraser {
-            bitlocker_erase: Box::new(|| {
-                // Previously this dispatched with no `DriveLetter` at all, which the
-                // Pro handler silently defaulted to "C:" -- every armed user's stage-1
-                // blindly targeted the OS drive with no way to choose otherwise. This
-                // now targets exactly the drives the user selected
-                // (CryptoEraseTargetsSection, crypto_erase_bitlocker_drives), mirroring
-                // veracrypt_destroy below: nothing configured -> Ok(None), proceed to
-                // the next stage-1 step rather than defaulting to a drive nobody chose.
-                let drives = crate::settings::read_settings()
-                    .ok()
-                    .and_then(|s| {
-                        s.ideal
-                            .privacy
-                            .self_destruct
-                            .crypto_erase_bitlocker_drives
-                            .clone()
-                    })
-                    .unwrap_or_default();
-                if drives.is_empty() {
-                    return Ok(None);
-                }
-                let mut warnings = Vec::new();
-                for drive in &drives {
-                    let identity = crate::path_identity::bitlocker_identity(drive)?;
-                    let mut payload = serde_json::json!({
-                        "stepId": "bitlocker_erase",
-                        "DriveLetter": drive,
-                    })
-                    .as_object()
-                    .cloned()
-                    .expect("destructive payload is an object");
-                    crate::path_identity::insert_request(&mut payload, &identity)?;
-                    let result = tokio::runtime::Handle::current().block_on(async {
-                        crate::sidecar::dispatch_paid_command(
-                            "run_destruct_step",
-                            serde_json::Value::Object(payload),
-                        )
-                        .await
-                    });
-                    // Pro returns { status: "ok"|"error", escrow_warning?, error? } --
-                    // status-checked (not just "any Ok(v) is success") because a real
-                    // PS-level failure (BitLocker not enabled on the target, an
-                    // exception mid-removal) previously fell through as a false
-                    // success with no escrow_warning either -- a silent no-op reported
-                    // as clean. See crypto_erase_status_result's doc comment in
-                    // backend.rs for the full shape mismatch this guards against. Any
-                    // hard failure here aborts stage-1 (keys-before-reboot) -- a
-                    // configured target that genuinely fails to destroy must not
-                    // proceed to reboot believing crypto-erase succeeded.
-                    let v = result?;
-                    crate::path_identity::verify_receipt(&v, &identity)?;
-                    crate::backend::crypto_erase_status_result(&v, "ok")
-                        .map_err(|e| format!("bitlocker_erase: {drive}: {e}"))?;
-                    if let Some(w) = v
-                        .get("escrow_warning")
-                        .and_then(|w| w.as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        warnings.push(format!("{drive}: {w}"));
-                    }
-                }
-                Ok(if warnings.is_empty() {
-                    None
-                } else {
-                    Some(warnings.join(" | "))
-                })
-            }),
-            veracrypt_destroy: Box::new(|| {
-                // The automated stage-1 pipeline can only target VeraCrypt containers
-                // the user has explicitly pre-configured (crypto_erase_veracrypt_paths)
-                // — an unmounted container has no OS-visible trace to auto-discover.
-                // Previously this dispatched with NO Path at all, which the Pro handler
-                // unconditionally rejects, so stage-1 aborted here on every single
-                // reboot_usb trigger regardless of whether the user had any VeraCrypt
-                // containers — silently defeating the whole F6 pipeline (README's
-                // "P1 Piece 3, pending" self-test exists specifically to catch this
-                // class of failure). "Nothing configured" now cleanly proceeds to
-                // stage-2 (the USB firmware-sanitize) instead of hard-aborting; a
-                // configured target that genuinely fails to destroy still aborts,
-                // per the keys-before-reboot safety contract above.
-                let (paths, devices) = crate::settings::read_settings()
-                    .ok()
-                    .map(|s| {
-                        let settings = s.ideal.privacy.self_destruct;
-                        (
-                            settings.crypto_erase_veracrypt_paths.unwrap_or_default(),
-                            settings.crypto_erase_veracrypt_devices.unwrap_or_default(),
-                        )
-                    })
-                    .unwrap_or_default();
-                if paths.is_empty() && devices.is_empty() {
-                    return Ok(());
-                }
-                for path in &paths {
-                    let expected = crate::path_identity::ExpectedFileIdentity::capture(
-                        std::path::Path::new(path),
-                    )?;
-                    let identity = expected.request();
-                    let mut payload = serde_json::json!({
-                        "stepId": "veracrypt_header_destroy",
-                        "Path": expected.canonical_path().to_string_lossy(),
-                    })
-                    .as_object()
-                    .cloned()
-                    .expect("destructive payload is an object");
-                    crate::path_identity::insert_request(&mut payload, &identity)?;
-                    let result = tokio::runtime::Handle::current().block_on(async {
-                        crate::sidecar::dispatch_paid_command(
-                            "run_destruct_step",
-                            serde_json::Value::Object(payload),
-                        )
-                        .await
-                    });
-                    let outcome = result.and_then(|v| {
-                        crate::path_identity::verify_receipt(&v, &identity)?;
-                        crate::backend::crypto_erase_status_result(&v, "destroyed")
-                    });
-                    if let Err(e) = outcome {
-                        return Err(format!("veracrypt_destroy: {path}: {e}"));
-                    }
-                }
-                for device in &devices {
-                    let identity = crate::path_identity::raw_partition_identity(
-                        device.disk_number,
-                        device.partition_number,
-                        &device.partition_guid,
-                        device.offset_bytes,
-                        device.size_bytes,
-                        &device.disk_unique_id,
-                    );
-                    let mut payload = serde_json::json!({
-                        "stepId": "veracrypt_header_destroy",
-                        "Path": device.device_path,
-                        "DeviceDiskNumber": device.disk_number,
-                        "DevicePartitionNumber": device.partition_number,
-                        "DevicePartitionGuid": device.partition_guid,
-                        "DeviceOffsetBytes": device.offset_bytes,
-                        "DeviceSizeBytes": device.size_bytes,
-                        "DeviceDiskUniqueId": device.disk_unique_id,
-                    })
-                    .as_object()
-                    .cloned()
-                    .expect("destructive payload is an object");
-                    crate::path_identity::insert_request(&mut payload, &identity)?;
-                    let result = tokio::runtime::Handle::current().block_on(async {
-                        crate::sidecar::dispatch_paid_command(
-                            "run_destruct_step",
-                            serde_json::Value::Object(payload),
-                        )
-                        .await
-                    });
-                    let outcome = result.and_then(|v| {
-                        crate::path_identity::verify_receipt(&v, &identity)?;
-                        crate::backend::crypto_erase_status_result(&v, "destroyed")
-                    });
-                    if let Err(e) = outcome {
-                        return Err(format!("veracrypt_destroy: {}: {e}", device.device_path));
-                    }
-                }
-                Ok(())
-            }),
-            vault_tpm_delete: Box::new(|| {
-                tokio::runtime::Handle::current()
-                    .block_on(async {
-                        crate::sidecar::dispatch_paid_command(
-                            "delete_vault_tpm_key",
-                            serde_json::Value::Null,
-                        )
-                        .await
-                    })
-                    .map(|_| ())
-            }),
-        },
+        stage1: stage1_erasers(plan, dispatch),
         set_boot_next: Box::new(|| {
             crate::reboot_usb::enum_usb_boot_entry()
                 .and_then(|opt| {
@@ -1035,5 +1069,95 @@ mod tests {
         );
         assert_eq!(c.veracrypt, 1, "veracrypt must have run");
         assert_eq!(c.tpm, 1, "tpm must have run");
+    }
+
+    /// Answers like Pro, recording each command's target.
+    fn recording_dispatch(seen: Arc<Mutex<Vec<String>>>) -> StageDispatch {
+        Arc::new(move |command, payload| {
+            let target = payload["DriveLetter"]
+                .as_str()
+                .or_else(|| payload["Path"].as_str())
+                .unwrap_or(command)
+                .to_string();
+            seen.lock().unwrap().push(target);
+            let mut receipt = payload["destructiveIdentity"].clone();
+            if let Some(receipt) = receipt.as_object_mut() {
+                receipt.insert("verified".into(), serde_json::json!(true));
+            }
+            let status = if payload["stepId"] == "bitlocker_erase" { "ok" } else { "destroyed" };
+            Ok(serde_json::json!({ "status": status, "mutation_receipt": receipt }))
+        })
+    }
+
+    fn armed_with(container: &std::path::Path, drive: &str) -> crate::settings::TestSnapshot {
+        let (container, drive) = (container.to_string_lossy().into_owned(), drive.to_string());
+        crate::settings::TestSnapshot::install(move |settings| {
+            let sd = &mut settings.ideal.privacy.self_destruct;
+            sd.enabled = Some(true);
+            sd.reboot_to_usb_enabled = Some(true);
+            sd.crypto_erase_bitlocker_drives = Some(vec![drive]);
+            sd.crypto_erase_veracrypt_paths = Some(vec![container]);
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_changed_after_firing_cannot_redirect_the_erasers() {
+        let _session = real_session_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let (armed, decoy) = (dir.path().join("armed.hc"), dir.path().join("decoy.hc"));
+        std::fs::write(&armed, b"a").unwrap();
+        std::fs::write(&decoy, b"b").unwrap();
+        let drive = std::env::var("SystemDrive").unwrap();
+
+        let _armed = armed_with(&armed, &drive);
+        let plan = F6Plan::at_fire_time();
+        // Between the phrase firing and the first erase, settings change.
+        let _changed = armed_with(&decoy, "Z:");
+        assert_eq!((plan.enabled, plan.reboot_to_usb_enabled), (Some(true), Some(true)));
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let erasers = stage1_erasers(plan, recording_dispatch(seen.clone()));
+        (erasers.bitlocker_erase)().unwrap();
+        (erasers.veracrypt_destroy)().unwrap();
+        (erasers.vault_tpm_delete)().unwrap();
+        let expected = std::fs::canonicalize(&armed).unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![drive, expected, "delete_vault_tpm_key".to_string()]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unidentifiable_target_still_aborts_at_its_own_step() {
+        let _session = real_session_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let drive = std::env::var("SystemDrive").unwrap();
+        let _armed = armed_with(&dir.path().join("missing.hc"), &drive);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let erasers = stage1_erasers(F6Plan::at_fire_time(), recording_dispatch(seen.clone()));
+        (erasers.bitlocker_erase)().unwrap();
+        assert!((erasers.veracrypt_destroy)().is_err());
+        assert_eq!(*seen.lock().unwrap(), vec![drive]);
+    }
+
+    /// The stage closures bridge to async with `block_on`, which Tokio refuses
+    /// on a runtime worker; the launcher must not run them there.
+    #[test]
+    fn launcher_runs_the_stages_where_they_may_block_on_the_sidecar() {
+        let _session = real_session_guard();
+        let worker = tauri::async_runtime::spawn(async { block_on_sidecar(async {}) });
+        assert!(tauri::async_runtime::block_on(worker).is_err());
+
+        let counts = Arc::new(Mutex::new(CallCounts::default()));
+        let mut deps = all_success_deps(counts.clone(), None);
+        deps.stage1.bitlocker_erase = Box::new(|| block_on_sidecar(async { Ok(None) }));
+        // Fail the next step so no USB or boot state is ever touched.
+        deps.stage1.veracrypt_destroy = Box::new(|| Err("stop here".into()));
+        let run = spawn_reboot_to_usb(move || Ok((Some(true), Some(true), deps)));
+        let outcome = tauri::async_runtime::block_on(run).expect("launcher must not panic");
+        assert_eq!(outcome.unwrap_err(), "stage-1: veracrypt_destroy: stop here");
+        assert_eq!(counts.lock().unwrap().reboot, 0);
     }
 }

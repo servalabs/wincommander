@@ -1042,12 +1042,12 @@ function Install-SystemCleaner {
     Invoke-WingetSourceUpdate -WingetCmd $wingetCmd
     & $wingetCmd install --id BleachBit.BleachBit --exact --scope machine --silent --source winget --accept-source-agreements --accept-package-agreements --force --disable-interactivity
     $code = $LASTEXITCODE
-    if ($code -eq -1978335231) {
-        & $wingetCmd install --id BleachBit.BleachBit --exact --scope machine --silent --source winget --accept-source-agreements --accept-package-agreements --force --disable-interactivity --ignore-security-hash
-        $code = $LASTEXITCODE
+    # Never retry with the hash check disabled: this installs machine-wide.
+    if ($code -eq -1978335215) {
+        throw "System Cleaner was not installed: the download did not match its published security hash. Refresh the package source and try again later."
     }
     if ($code -ne 0 -and $code -ne -1978335212) {
-        throw "Failed to install System Cleaner (exit code $code)"
+        throw "Failed to install System Cleaner (exit code $code). Refresh the package source and retry."
     }
 
     $status = Test-SystemCleanerInstalled
@@ -1140,23 +1140,139 @@ function Install-LocalLlm {
     return @{ success = $true; message = "Local AI Advisor installed. Pull a model (default qwen3.5:4b) from the AI Advisor panel." }
 }
 
-function Install-PrivacyShieldAI {
-    param([string]$Target = $null)
+# Privacy Shield runtime: every pip install runs from a pinned, hashed
+# requirements file (--require-hashes, wheels only), so a fresh install, a repair
+# and a retry all resolve to the same files. pip itself is pinned first. The text
+# below covers CPython 3.12 on win_amd64 and is regenerated with
+# tools/privacy-runtime-lock.py. numpy stays below 2, as the repair path always did.
+function Get-AIPipBootstrapLock {
+    return @'
+# pip: pip-26.3.1-py3-none-any.whl
+pip==26.3.1 \
+    --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb
+'@
+}
 
-    function Install-AIPipPackage {
-        param(
-            [Parameter(Mandatory = $true)][string]$Spec,
-            [switch]$Force
-        )
-        Write-Host "Installing $Spec..."
-        $pipArgs = @("-m", "pip", "install", $Spec, "--quiet", "--no-warn-script-location")
-        if ($Force) { $pipArgs += @("--upgrade", "--force-reinstall", "--no-cache-dir") }
-        else { $pipArgs += "--upgrade" }
-        & $pythonExe @pipArgs *>$null
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to install Privacy Shield AI package $Spec (exit code $LASTEXITCODE)."
+function Get-AIRuntimeLock {
+    return @'
+# absl-py: absl_py-2.5.1-py3-none-any.whl
+absl-py==2.5.1 \
+    --hash=sha256:721200f2f0e9960f2ca9dc3a2a706b201f5f75d812c158f059cbbe29eeafbdb8
+# certifi: certifi-2026.11.20-py3-none-any.whl
+certifi==2026.11.20 \
+    --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+# cffi: cffi-2.1.1-cp312-cp312-win_amd64.whl
+cffi==2.1.1 \
+    --hash=sha256:f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a
+# contourpy: contourpy-1.3.3-cp312-cp312-win_amd64.whl
+contourpy==1.3.3 \
+    --hash=sha256:8153b8bfc11e1e4d75bcb0bff1db232f9e10b274e0929de9d608027e0d34ff8b
+# cycler: cycler-0.12.1-py3-none-any.whl
+cycler==0.12.1 \
+    --hash=sha256:85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30
+# flatbuffers: flatbuffers-25.12.19-py2.py3-none-any.whl
+flatbuffers==25.12.19 \
+    --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
+# fonttools: fonttools-4.69.1-cp312-cp312-win_amd64.whl, fonttools-4.69.1-py3-none-any.whl
+fonttools==4.69.1 \
+    --hash=sha256:20e9dfac71694d9eeae48bb53c877bdf43b914794d69a769940728a1929cc835 \
+    --hash=sha256:fc373eed76df520e33cdc37709f0e86c2b519a54faa0e84e7d9f772ce88d063a
+# kiwisolver: kiwisolver-1.5.1-cp312-cp312-win_amd64.whl
+kiwisolver==1.5.1 \
+    --hash=sha256:06a6917674de9e0fe3f66f5430787f59a9f2ddb64af9b714eaec547e29ef5c19
+# matplotlib: matplotlib-3.11.2-cp312-cp312-win_amd64.whl
+matplotlib==3.11.2 \
+    --hash=sha256:c5c1c68ee401fc98271263410f0e5ce88285abacf7627132914e8adf3d70ff43
+# mediapipe: mediapipe-1.5.0-py3-none-win_amd64.whl
+mediapipe==1.5.0 \
+    --hash=sha256:7e259ee37ddbdfa3acf9f76f45d30ba366c78ac22c31093a0eeaaf05113eada7
+# numpy: numpy-1.26.4-cp312-cp312-win_amd64.whl
+numpy==1.26.4 \
+    --hash=sha256:08beddf13648eb95f8d867350f6a018a4be2e5ad54c8d8caed89ebca558b2818
+# opencv-contrib-python: opencv_contrib_python-4.11.0.86-cp37-abi3-win_amd64.whl
+opencv-contrib-python==4.11.0.86 \
+    --hash=sha256:654758a9ae8ca9a75fca7b64b19163636534f0eedffe1e14c3d7218988625c8d
+# opencv-python: opencv_python-4.11.0.86-cp37-abi3-win_amd64.whl
+opencv-python==4.11.0.86 \
+    --hash=sha256:085ad9b77c18853ea66283e98affefe2de8cc4c1f43eda4c100cf9b2721142ec
+# packaging: packaging-26.4-py3-none-any.whl
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+# pillow: pillow-13.0.0-cp312-cp312-win_amd64.whl
+pillow==13.0.0 \
+    --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b
+# pycparser: pycparser-3.12-py3-none-any.whl
+pycparser==3.12 \
+    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
+# pyparsing: pyparsing-3.3.4-py3-none-any.whl
+pyparsing==3.3.4 \
+    --hash=sha256:908d480b884e4c8418067f47abf4c4a90ac920b2b4e9436d6ca18080337b2dac
+# pyqt6: pyqt6-6.12.1-cp310-abi3-win_amd64.whl
+pyqt6==6.12.1 \
+    --hash=sha256:91c3a6a520f3e35e022bb7e05a6bf7d47d5b25eb0f0d6ca9c734c18d12d470ff
+# pyqt6-qt6: pyqt6_qt6-6.12.1-py3-none-win_amd64.whl
+pyqt6-qt6==6.12.1 \
+    --hash=sha256:1ab5f90b863cbc074f8f097a9ddf8bfff7efa6a3048e4bb59bb94fc904a5ac91
+# pyqt6-sip: pyqt6_sip-13.13.2-cp312-cp312-win_amd64.whl
+pyqt6-sip==13.13.2 \
+    --hash=sha256:8d384139672babf71be4c8ce071d343124e74dc8dc2820b4997bae21f1320566
+# python-dateutil: python_dateutil-4.0.0-py3-none-any.whl
+python-dateutil==4.0.0 \
+    --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
+# sounddevice: sounddevice-0.5.6-py3-none-any.whl, sounddevice-0.5.6-py3-none-win_amd64.whl
+sounddevice==0.5.6 \
+    --hash=sha256:7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4 \
+    --hash=sha256:de099612311ad81e55d31ccbd83f43ea6bf4d87b48f9b6ea55a1fbcde0eee4e0
+# tzdata: tzdata-2026.6-py2.py3-none-any.whl
+tzdata==2026.6 \
+    --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec
+'@
+}
+
+function Invoke-AIPythonProcess {
+    param($PythonExe, [string[]]$Arguments)
+    # Windows PowerShell 5.1 turns native stderr into a terminating error under 'Stop'.
+    $ErrorActionPreference = 'Continue'
+    $output = & $PythonExe @Arguments 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } | Out-String
+    return @{ exitCode = $LASTEXITCODE; output = $output.Trim() }
+}
+
+# Python runs with -E -P (no PYTHON* variables, no working directory on sys.path). -I is not used:
+# it also drops the user site, so a non-elevated run could no longer fall back to a user install.
+# The requirements file is the trust root for the hashes, so it is written to a
+# private directory (SYSTEM and Administrators only) when elevated, and removed
+# afterwards. A non-elevated run uses a new random folder owned by that user.
+function Invoke-AIPipLockedInstall {
+    param(
+        [Parameter(Mandatory = $true)]$PythonExe,
+        [Parameter(Mandatory = $true)][string]$Requirements,
+        [switch]$Force
+    )
+    $stagingDir = $null
+    try {
+        if (Test-IsAdmin) { $stagingDir = New-WinCommanderPrivateStagingDirectory }
+        else {
+            $stagingDir = Join-Path ([IO.Path]::GetTempPath()) ('WinCommander-' + [Guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($stagingDir)
+        }
+        $file = Join-Path $stagingDir 'requirements.txt'
+        [IO.File]::WriteAllText($file, ($Requirements -replace "`r`n", "`n"), (New-Object System.Text.ASCIIEncoding))
+        $pipArgs = @('-E', '-P', '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--disable-pip-version-check', '--no-input', '--quiet', '--no-warn-script-location', '-r', $file)
+        if ($Force) { $pipArgs += '--force-reinstall' }
+        $result = Invoke-AIPythonProcess $PythonExe $pipArgs
+        if ($result.exitCode -ne 0) {
+            $lastLine = @($result.output -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Last 1)
+            $detail = if ($lastLine.Count -and $lastLine[0].Length -le 300) { " $($lastLine[0])" } else { '' }
+            throw "pip could not install the pinned packages (exit code $($result.exitCode)).$detail"
         }
     }
+    finally {
+        if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Install-PrivacyShieldAI {
+    param([string]$Target = $null)
 
     function Test-AIPackageImport {
         param(
@@ -1176,22 +1292,14 @@ function Install-PrivacyShieldAI {
     function Repair-MediaPipe {
         Write-Host "Repairing MediaPipe runtime..."
 
-        # Remove ABI-sensitive packages first. Leaving a stale NumPy/OpenCV/protobuf
+        # Remove ABI-sensitive packages first. Leaving a stale NumPy/OpenCV
         # wheel in place is the common reason `pip install mediapipe` succeeds but
         # `import mediapipe` still fails.
-        & $pythonExe -m pip uninstall -y mediapipe opencv-contrib-python opencv-python protobuf numpy *>$null
+        & $pythonExe -E -P -m pip uninstall -y mediapipe opencv-contrib-python opencv-python numpy *>$null
 
-        # KT: --force-reinstall (not --no-cache-dir) is enough to fix the ABI
-        # mismatch this function exists for -- a stale numpy/protobuf/mediapipe
-        # install left in a broken combination. --no-cache-dir additionally
-        # forced pip to re-download the same wheels from the network on every
-        # single retry instead of reusing what it already fetched, turning a
-        # slow install into one that never seemed to make progress on repeat
-        # attempts.
-        & $pythonExe -m pip install "numpy<2" "protobuf<5" "mediapipe" --upgrade --force-reinstall --quiet --no-warn-script-location *>$null
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to repair Privacy Shield ML Engine (pip exit code $LASTEXITCODE)."
-        }
+        # Reinstall the whole pinned set (hash-verified wheels, cache allowed so a retry
+        # does not download everything again).
+        Invoke-AIPipLockedInstall -PythonExe $pythonExe -Requirements (Get-AIRuntimeLock) -Force
 
         $probe = Test-AIPackageImport -Package "mediapipe" -ImportName "mediapipe"
         if (-not $probe.ok) {
@@ -1226,23 +1334,18 @@ function Install-PrivacyShieldAI {
 
     # Step 2: Install pip packages
     Write-Host "Ensuring pip..."
-    & $pythonExe -m ensurepip --default-pip *>$null
+    & $pythonExe -E -P -m ensurepip --default-pip *>$null
     if ($LASTEXITCODE -ne 0) { throw "Failed to enable pip for Privacy Shield AI (exit code $LASTEXITCODE)." }
 
-    & $pythonExe -m pip install --upgrade pip --quiet *>$null
-    if ($LASTEXITCODE -ne 0) { throw "Failed to update pip for Privacy Shield AI (exit code $LASTEXITCODE)." }
+    Invoke-AIPipLockedInstall -PythonExe $pythonExe -Requirements (Get-AIPipBootstrapLock)
 
     $allPackages = @("mediapipe", "opencv-python", "PyQt6", "numpy", "Pillow")
     if ($Target -and $allPackages -contains $Target) {
         $packages = @($Target)
     }
     else {
-        # KT: only (re)install what's actually missing/broken instead of always
-        # blowing away and re-downloading all 5 packages. Repair-MediaPipe's
-        # --force-reinstall --no-cache-dir made every "install the one missing
-        # dependency" call redo a full, cache-bypassing download of mediapipe +
-        # numpy + protobuf even when they were already fine — the biggest
-        # reason Privacy Shield installs felt like they never finished.
+        # KT: only (re)install when something is actually missing/broken instead
+        # of always blowing away and re-downloading everything.
         $currentlyMissing = (Test-PrivacyShieldAIInstalled).missing
         $packages = @($allPackages | Where-Object { $currentlyMissing -contains $_ })
         if ($packages.Count -eq 0) {
@@ -1259,16 +1362,12 @@ function Install-PrivacyShieldAI {
         if ($vcResult.error) { throw $vcResult.message }
     }
 
-    foreach ($pkg in $packages) {
-        if ($pkg -eq "mediapipe") {
-            Repair-MediaPipe
-        }
-        elseif ($pkg -eq "numpy") {
-            Install-AIPipPackage "numpy<2"
-        }
-        else {
-            Install-AIPipPackage $pkg
-        }
+    if ($packages -contains "mediapipe") {
+        Repair-MediaPipe
+    }
+    else {
+        # One pinned set for every package; pip leaves matching versions alone.
+        Invoke-AIPipLockedInstall -PythonExe $pythonExe -Requirements (Get-AIRuntimeLock)
     }
 
     $verify = Test-PrivacyShieldAIInstalled

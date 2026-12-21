@@ -213,8 +213,64 @@ fn expand_path(value: &str) -> Result<PathBuf, &'static str> {
         return Err(UNAVAILABLE);
     }
     let windows_dir = String::from_utf16(&buffer[..length]).map_err(|_| UNAVAILABLE)?;
-    let path = resolve_profile_string(value, Path::new(&windows_dir))?;
-    fs::canonicalize(path).map_err(|_| UNAVAILABLE)
+    let windows_dir = Path::new(&windows_dir);
+    let path = resolve_profile_string(value, windows_dir)?;
+    match fs::canonicalize(&path) {
+        Ok(canonical) => Ok(canonical),
+        // A standard user cannot open service or other accounts' profiles.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            denied_root(&path, windows_dir)
+        }
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+/// Verifies a root that cannot be opened from what is readable above it.
+fn denied_root(path: &Path, windows_dir: &Path) -> Result<PathBuf, &'static str> {
+    // Everything under Windows is already refused as a system location, so the
+    // registered spelling is enough there.
+    if let Ok(rest) = path.strip_prefix(windows_dir) {
+        if rest
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            let mut walked = windows_dir.to_path_buf();
+            for part in rest.components() {
+                walked.push(part);
+                // Nothing below an unreadable folder can be checked.
+                let Ok(metadata) = fs::symlink_metadata(&walked) else {
+                    break;
+                };
+                if super::safety::is_link_or_reparse(&metadata) {
+                    return Err(UNAVAILABLE);
+                }
+            }
+            let windows = fs::canonicalize(windows_dir).map_err(|_| UNAVAILABLE)?;
+            return Ok(windows.join(rest));
+        }
+    }
+    let parent = path.parent().ok_or(UNAVAILABLE)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(UNAVAILABLE)?;
+    let entry = fs::read_dir(parent)
+        .map_err(|_| UNAVAILABLE)?
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|found| found.eq_ignore_ascii_case(name))
+        })
+        .ok_or(UNAVAILABLE)?;
+    // A linked root would protect the link and not the folder behind it.
+    let metadata = entry.metadata().map_err(|_| UNAVAILABLE)?;
+    if !metadata.is_dir() || super::safety::is_link_or_reparse(&metadata) {
+        return Err(UNAVAILABLE);
+    }
+    let parent = fs::canonicalize(parent).map_err(|_| UNAVAILABLE)?;
+    Ok(parent.join(entry.file_name()))
 }
 
 fn collect_profiles(resolve: impl Fn(&str) -> Result<PathBuf, &'static str>) -> Result<ProfileSet, &'static str> {
@@ -429,6 +485,52 @@ mod tests {
         assert_eq!(
             resolve_profile_string(r"%SystemRoot%\System32", windows).unwrap(),
             windows.join("System32")
+        );
+    }
+    #[test]
+    fn a_denied_root_still_protects_the_files_scanned_inside_it() {
+        let users = tempfile::tempdir().unwrap();
+        let other = users.path().join("Other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("report.pdf"), b"x").unwrap();
+        // Not an ancestor of the root, so the parent listing is what resolves it.
+        let windows = users.path().join("Windows");
+        let root = denied_root(&users.path().join("other"), &windows).unwrap();
+        assert_eq!(root, fs::canonicalize(&other).unwrap());
+        let scanned = fs::canonicalize(other.join("report.pdf")).unwrap();
+        let profiles = vec![("mine".into(), PathBuf::new()), ("other".into(), root)];
+        assert_eq!(classify(&scanned, "mine", &profiles), Err(OTHER_PROFILE));
+    }
+    #[test]
+    fn a_denied_root_that_is_missing_or_linked_fails_closed() {
+        let users = tempfile::tempdir().unwrap();
+        let windows = users.path().join("Windows");
+        let target = users.path().join("Target");
+        fs::create_dir(&target).unwrap();
+        let link = users.path().join("Linked");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert_eq!(denied_root(&link, &windows), Err(UNAVAILABLE));
+        assert_eq!(
+            denied_root(&users.path().join("Gone"), &windows),
+            Err(UNAVAILABLE)
+        );
+        // The same link reached through the Windows branch.
+        assert_eq!(denied_root(&link, users.path()), Err(UNAVAILABLE));
+        fs::remove_dir(&link).unwrap();
+    }
+    #[test]
+    fn a_denied_root_inside_windows_keeps_its_registered_path() {
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let rest = r"system32\config\systemprofile";
+        assert_eq!(
+            denied_root(&windows.join(rest), &windows).unwrap(),
+            fs::canonicalize(&windows).unwrap().join(rest)
         );
     }
     #[test]
