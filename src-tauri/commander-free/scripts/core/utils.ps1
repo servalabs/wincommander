@@ -436,6 +436,7 @@ function Test-PathWritableOnlyByTrustedPrincipals {
 
     try {
         if ($LinkDepth -gt 4) { return $false }
+        if ($Path -notmatch '^[A-Za-z]:\\') { return $false }
         $full = [IO.Path]::GetFullPath($Path)
         if (-not ($full -match '^[A-Za-z]:\\')) { return $false }
         $trusted = @(

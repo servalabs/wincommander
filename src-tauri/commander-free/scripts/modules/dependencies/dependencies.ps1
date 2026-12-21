@@ -315,6 +315,9 @@ function Test-WingetDependencyInstalled {
 function Test-TrustedPythonExe {
     param([string]$Exe)
     if ([string]::IsNullOrWhiteSpace($Exe)) { return $false }
+    # A full drive path only: a drive-relative or rootless path would resolve differently
+    # for the checks and for the launch.
+    if ($Exe -notmatch '^[A-Za-z]:\\') { return $false }
     if ($Exe -match 'WindowsApps') { return $false }
     if (-not (Test-Path -LiteralPath $Exe -PathType Leaf -ErrorAction SilentlyContinue)) { return $false }
     try {
@@ -326,10 +329,10 @@ function Test-TrustedPythonExe {
             if ((Test-Path -LiteralPath $dir -PathType Container -ErrorAction SilentlyContinue) -and
                 -not (Test-PathWritableOnlyByTrustedPrincipals -Path $dir -StartDepth 1)) { return $false }
         }
-        foreach ($name in @('python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
-            $dll = Join-Path $installDir $name
-            if ((Test-Path -LiteralPath $dll -PathType Leaf -ErrorAction SilentlyContinue) -and
-                -not (Test-PathWritableOnlyByTrustedPrincipals -Path $dll)) { return $false }
+        # Every library, extension module and startup/config file beside the interpreter.
+        foreach ($item in @(Get-ChildItem -LiteralPath $installDir -File -Force -ErrorAction Stop |
+                Where-Object { $_.Name -match '\.(dll|pyd|_pth)$' -or $_.Name -ieq 'pyvenv.cfg' })) {
+            if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $item.FullName)) { return $false }
         }
         $signature = Get-AuthenticodeSignature -FilePath $Exe -ErrorAction Stop
         if ($null -eq $signature -or $signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { return $false }
@@ -374,7 +377,7 @@ function Find-Python312Exe {
     foreach ($dir in ($env:Path -split ';')) {
         if ([string]::IsNullOrWhiteSpace($dir)) { continue }
         if ($dir -match 'WindowsApps') { continue }
-        if (-not [IO.Path]::IsPathRooted($dir)) { continue }
+        if ($dir -notmatch '^[A-Za-z]:\\') { continue }
         $candidate = Join-Path $dir 'python.exe'
         if (Test-IsPython312 $candidate) { return $candidate }
     }

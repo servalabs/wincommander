@@ -51,6 +51,13 @@ function Get-Item {
     if ($entry.reparse) { $attributes = $attributes -bor [IO.FileAttributes]::ReparsePoint }
     return [pscustomobject]@{ Attributes = $attributes; LinkType = $entry.linkType; Target = $entry.target }
 }
+function Get-ChildItem {
+    [CmdletBinding()] param([string]$LiteralPath, [switch]$File, [switch]$Force)
+    $parent = Get-Key $LiteralPath
+    foreach ($key in @($script:fs.Keys)) {
+        if ($script:fs[$key].kind -eq 'File' -and [IO.Path]::GetDirectoryName($key) -eq $parent) { [pscustomobject]@{ Name = [IO.Path]::GetFileName($key); FullName = $key } }
+    }
+}
 function Get-Acl {
     [CmdletBinding()] param([string]$LiteralPath)
     $entry = $script:fs[(Get-Key $LiteralPath)]
@@ -254,17 +261,36 @@ try {
         Expect-Found 'protected library folders' $program
         Add-Rule $subPath (New-AclRule $USERS 'CreateFiles')
         Expect-Found "Users can add modules to $sub" $null
-    }
-    # 6d. Runtime libraries next to the interpreter are checked too.
-    foreach ($dllName in @('python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
         Reset-World; Add-Tree $program
-        $dllPath = Join-Path $programDir $dllName
-        Add-Tree $dllPath
-        Expect-Found "protected $dllName" $program
-        Add-Rule $dllPath (New-AclRule $USERS 'Write')
-        Expect-Found "$dllName writable by Users" $null
+        foreach ($s in @('Lib', 'DLLs', 'Lib\site-packages')) { $p = Join-Path $programDir $s; $script:fs[(Get-Key $p)] = @{ kind = 'Dir'; reparse = $false; linkType = $null; target = $null; owner = $SYSTEM; rules = @((New-AclRule $SYSTEM 'FullControl'), (New-AclRule $ADMINS 'FullControl'), (New-AclRule $USERS 'ReadAndExecute, Synchronize')) } }
+        Add-Rule $subPath (New-AclRule $USERS 'CreateDirectories')
+        Expect-Found "Users can add packages to $sub" $null
+    }
+    # 6d. Every library and startup/config file beside the interpreter is checked too.
+    foreach ($extra in @('python3.dll', 'python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'unexpected.dll', '_ctypes.pyd', 'python312._pth', 'pyvenv.cfg')) {
+        Reset-World; Add-Tree $program
+        $extraPath = Join-Path $programDir $extra
+        Add-Tree $extraPath
+        Expect-Found "protected $extra" $program
+        Add-Rule $extraPath (New-AclRule $USERS 'Write')
+        Expect-Found "$extra writable by Users" $null
+    }
+    Reset-World; Add-Tree $program; Add-Tree (Join-Path $programDir 'readme.txt')
+    Add-Rule (Join-Path $programDir 'readme.txt') (New-AclRule $USERS 'Write')
+    Expect-Found 'an unrelated file may be writable' $program
+
+    # 6e. Only a full drive path is accepted (no drive-relative or rootless forms).
+    foreach ($odd in @('python.exe', 'C:python.exe', '\Windows\python.exe', '.\python.exe', '..\python.exe')) {
+        if (Test-TrustedPythonExe $odd) { throw "Path '$odd' must be refused." }
+        if (Test-PathWritableOnlyByTrustedPrincipals -Path $odd) { throw "Path '$odd' must not be trusted." }
     }
 
+    # 6f. The Program Files (x86) candidate is found (it was once built from a wrong variable name).
+    $x86 = ${env:ProgramFiles(x86)}
+    if ($x86) {
+        Reset-World; Add-Tree (Join-Path $x86 'Python312\python.exe')
+        Expect-Found 'x86 install' (Join-Path $x86 'Python312\python.exe')
+    }
     # 7. Unreadable ACL, missing parent, network and device paths all fail closed.
     Reset-World; Add-Tree $program
     $script:fs[(Get-Key $programDir)].aclFails = $true
