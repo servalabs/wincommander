@@ -1759,13 +1759,8 @@ async fn listen_hotkey(
         return;
     }
 
-    // Clear any prior error for this flow on successful registration.
-    if let Some(state) = app.try_state::<FlowEngineState>() {
-        if let Ok(mut errs) = state.listener_errors.lock() {
-            errs.remove(&flow_id);
-        }
-    }
-
+    // No error is cleared here: the flow may have other triggers whose errors
+    // must stay. Re-saving, toggling and reloading clear them before arming.
     flow_engine_log(
         "info",
         Some(&flow_id),
@@ -1881,6 +1876,41 @@ fn record_listener_error(app: &AppHandle, flow_id: &str, message: String) {
     );
 }
 
+/// Removes `message` for the flow only if it is still the recorded one, so a
+/// watcher that recovered never clears another trigger's error.
+fn clear_listener_error(app: &AppHandle, flow_id: &str, message: &str) {
+    if let Some(state) = app.try_state::<FlowEngineState>() {
+        if let Ok(mut errors) = state.listener_errors.lock() {
+            forget_error(&mut errors, flow_id, message);
+        }
+    }
+}
+
+fn forget_error(errors: &mut HashMap<String, String>, flow_id: &str, message: &str) {
+    if errors
+        .get(flow_id)
+        .is_some_and(|recorded| recorded == message)
+    {
+        errors.remove(flow_id);
+    }
+}
+
+#[cfg(test)]
+mod listener_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_recovered_watcher_clears_only_its_own_error() {
+        let mut errors = HashMap::from([("flow".to_string(), "USB watcher: lost".to_string())]);
+        forget_error(&mut errors, "flow", "Hotkey: taken");
+        assert_eq!(errors.len(), 1, "another trigger's error stays");
+        forget_error(&mut errors, "other-flow", "USB watcher: lost");
+        assert_eq!(errors.len(), 1);
+        forget_error(&mut errors, "flow", "USB watcher: lost");
+        assert!(errors.is_empty());
+    }
+}
+
 /// USB trigger — spawns a PowerShell WMI event watcher for USB device changes.
 /// Watches Win32_PnPEntity (not just DiskDrive) so it can match ANY USB device
 /// including mice, dongles, keyboards, etc.
@@ -1911,7 +1941,7 @@ async fn listen_usb(
         device_instance_id.as_deref(),
         device_name.as_deref(),
     );
-    let mut reported = false;
+    let mut reported: Option<String> = None;
     match watcher.spawn().await {
         Ok(mut child) => {
             // Read stdout line by line for trigger events.
@@ -1954,8 +1984,9 @@ async fn listen_usb(
                                 }
                             };
                             if let Some(message) = line.strip_prefix("FLOW_ERROR|") {
-                                reported = true;
-                                record_listener_error(&app, &flow_id, format!("USB watcher: {message}"));
+                                let message = format!("USB watcher: {message}");
+                                record_listener_error(&app, &flow_id, message.clone());
+                                reported = Some(message);
                                 continue;
                             }
                             let Some((kind, triggered_device_id, triggered_device_name)) =
@@ -1963,6 +1994,10 @@ async fn listen_usb(
                             else {
                                 continue;
                             };
+                            // An event after an error shows the watcher works again.
+                            if let Some(message) = reported.take() {
+                                clear_listener_error(&app, &flow_id, &message);
+                            }
 
                             if delay_seconds == 0 {
                                 queue_trigger_event(
@@ -2033,7 +2068,7 @@ async fn listen_usb(
                 Ok(status) => {
                     let stopped = format!("USB watcher stopped with status {:?}", status.code());
                     // A reason the script already gave must not be overwritten.
-                    if reported {
+                    if reported.is_some() {
                         flow_engine_log("warn", Some(&flow_id), "listener", stopped);
                     } else {
                         record_listener_error(&app, &flow_id, stopped);
@@ -3986,6 +4021,12 @@ pub async fn reload_flows(app: AppHandle) -> Result<(), String> {
                 handle.abort();
             }
         }
+        // Errors belong to the listeners just stopped; the new ones report their own.
+        state
+            .listener_errors
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clear();
     }
 
     // Start fresh
