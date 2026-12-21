@@ -15,7 +15,7 @@ import { reportSettingsWriteFailure } from '../../lib/settingsWriteRecovery';
 import { formatTrustScore, trustScoreTone } from '../../lib/usbTrust';
 import { showError, showSuccess } from '../../utils/toast';
 import { useUsbHidApproval } from '../../context/UsbHidApprovalContext';
-import { DEFAULT_USB_HID_APPROVAL_TTL_SECS } from '../../lib/usbHidApproval';
+import { DEFAULT_USB_HID_APPROVAL_TTL_SECS, isUsbHidApprovalGateOn } from '../../lib/usbHidApproval';
 import UsbHidApprovalGateSettings from './UsbHidApprovalGateSettings';
 import UsbPolicyBlockSetting from './UsbPolicyBlockSetting';
 import { liftUsbPolicyBlock } from '../../hooks/useUsbPolicyBlock';
@@ -347,7 +347,12 @@ export default function UsbDevicesSection() {
   const advancedAvailable = hasPaid && !entitlementLoading;
   const { appSettings, patchAppSettings, refreshSettings } = useAppState();
   const requestConfirm = useAppConfirm();
-  const { status: hidApprovalStatus, start: startHidApprovalGate, stop: stopHidApprovalGate } = useUsbHidApproval();
+  const {
+    status: hidApprovalStatus,
+    refreshStatus: refreshHidApprovalStatus,
+    start: startHidApprovalGate,
+    stop: stopHidApprovalGate,
+  } = useUsbHidApproval();
 
   const [status, setStatus] = useState<UsbMonitorStatus>({ running: false, notify: true });
   const [entries, setEntries] = useState<UsbTimelineEntry[]>([]);
@@ -381,7 +386,7 @@ export default function UsbDevicesSection() {
   const [autoSandboxBusy, setAutoSandboxBusy] = useState(false);
   const [hidApprovalBusy, setHidApprovalBusy] = useState(false);
 
-  const hidApprovalGateEnabled = appSettings?.ideal?.privacy?.usbSecurity?.hidApprovalGateEnabled === true;
+  const hidApprovalGateEnabled = isUsbHidApprovalGateOn(advancedAvailable, hidApprovalStatus);
   const masterEnabled = appSettings?.ideal?.privacy?.usbSecurity?.monitorEnabled === true;
   const policyBlockSaved = appSettings?.ideal?.privacy?.usbSecurity?.policyBlockEnabled === true;
   // The monitor can be running while its next-start preference is still off.
@@ -438,6 +443,7 @@ export default function UsbDevicesSection() {
       invoke<AutoSandboxStatus>('usb_autosandbox_status'),
       invoke<AutoActionRecord[]>('get_usb_autosandbox_recent'),
       invoke<UsbPolicyStatus[]>('get_usb_policy_status'),
+      refreshHidApprovalStatus(),
     ]);
 
     setMetering(meterStatus.status === 'fulfilled' && meterStatus.value === true);
@@ -482,7 +488,7 @@ export default function UsbDevicesSection() {
     const nextScores: Record<string, UsbTrustScore> = {};
     scorePairs.forEach((pair) => { if (pair) nextScores[pair[0]] = pair[1]; });
     setTrustScores(nextScores);
-  }, [advancedAvailable]);
+  }, [advancedAvailable, refreshHidApprovalStatus]);
 
   const refreshSnapshot = useCallback(async () => {
     setError(null);

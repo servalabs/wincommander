@@ -1400,6 +1400,9 @@ pub struct UsbSecurityMonitorSettings {
     /// Experimental Pro removable-disks policy block. Pro's state is
     /// authoritative; this remembers the choice for a lapsed licence.
     pub policy_block_enabled: Option<bool>,
+    pub hid_approval_gate_enabled: Option<bool>,
+    /// Unset lets the UI and Pro apply their own fallback.
+    pub hid_approval_ttl_secs: Option<u64>,
 }
 
 /// #5: screen-capture detection + own-window capture protection. Paid.
@@ -6492,9 +6495,13 @@ mod tests {
             "hidGuardEnabled": true,
             "meteringEnabled": true,
             "autoSandboxEnabled": false,
-            "policyBlockEnabled": true
+            "policyBlockEnabled": true,
+            "hidApprovalGateEnabled": true,
+            "hidApprovalTtlSecs": 60
         }))
         .unwrap();
+        assert_eq!(parsed.hid_approval_gate_enabled, Some(true));
+        assert_eq!(parsed.hid_approval_ttl_secs, Some(60));
         assert_eq!(parsed.policy_block_enabled, Some(true));
         assert_eq!(UsbSecurityMonitorSettings::default().policy_block_enabled, None);
         assert_eq!(parsed.monitor_enabled, Some(true));
@@ -6506,6 +6513,56 @@ mod tests {
         assert_eq!(encoded["hidGuardEnabled"], true);
         assert!(encoded.get("hid_guard_enabled").is_none());
     }
+
+    #[test]
+    fn usb_hid_approval_preferences_survive_save_and_load() {
+        let _global = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        warm_cache_with_defaults();
+        let mut stored = None;
+        let mut save_and_load = |patch: serde_json::Value| {
+            patch_settings_with(
+                patch,
+                true,
+                |settings| {
+                    let value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+                    stored = Some(split_settings_value(value)?.0);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            let loaded = parse_and_migrate_json_val(stored.clone().unwrap()).unwrap();
+            serde_json::to_value(loaded).unwrap()["ideal"]["privacy"]["usbSecurity"].clone()
+        };
+
+        let saved = save_and_load(serde_json::json!({"ideal": {"privacy": {"usbSecurity": {
+            "hidApprovalGateEnabled": true,
+            "hidApprovalTtlSecs": 30
+        }}}}));
+        assert_eq!(saved["hidApprovalGateEnabled"], serde_json::json!(true));
+        assert_eq!(saved["hidApprovalTtlSecs"], serde_json::json!(30));
+
+        let later = save_and_load(serde_json::json!({"ideal": {"privacy": {"usbSecurity": {
+            "monitorEnabled": true
+        }}}}));
+        assert_eq!(later["hidApprovalGateEnabled"], serde_json::json!(true));
+        assert_eq!(later["hidApprovalTtlSecs"], serde_json::json!(30));
+    }
+
+    #[test]
+    fn settings_saved_without_usb_hid_approval_preferences_still_load_unset() {
+        let mut stored = serde_json::to_value(create_default_settings()).unwrap();
+        stored["ideal"]["privacy"]["usbSecurity"] =
+            serde_json::json!({"monitorEnabled": true, "hidGuardEnabled": true});
+        let loaded = serde_json::to_value(parse_and_migrate_json_val(stored).unwrap()).unwrap();
+        let usb = &loaded["ideal"]["privacy"]["usbSecurity"];
+        assert_eq!(usb["monitorEnabled"], serde_json::json!(true));
+        assert!(usb["hidApprovalGateEnabled"].is_null());
+        assert!(usb["hidApprovalTtlSecs"].is_null());
+    }
+
     #[test]
     fn explicit_settings_read_ignores_a_warm_cache_and_holds_the_writer_gate() {
         let _global = GLOBAL_STATE_TEST_LOCK
