@@ -226,23 +226,47 @@ pub(super) struct Removal {
 }
 
 /// What is left of the app after its data: its own folder, else only its exe.
-fn leftover(exe: &Path, folders: &Folders) -> Option<PathBuf> {
+/// `is_local` says whether a path is on a fixed or removable drive; a share may
+/// hold the one copy other PCs run.
+fn leftover(exe: &Path, folders: &Folders, is_local: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     match exe.parent() {
         Some(dir) if folders.is_install_dir(dir) => Some(dir.to_path_buf()),
-        _ => on_a_drive(exe).then(|| exe.to_path_buf()),
+        _ => is_local(exe).then(|| exe.to_path_buf()),
     }
 }
 
-fn on_a_drive(path: &Path) -> bool {
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    )
+/// A fixed or removable drive named by letter, not a share, network drive or optical disc.
+fn is_local_disk(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        const DRIVE_REMOVABLE: u32 = 2;
+        const DRIVE_FIXED: u32 = 3;
+        let root: Vec<u16> = [letter.to_ascii_uppercase(), b':', b'\\', 0]
+            .iter()
+            .map(|&unit| u16::from(unit))
+            .collect();
+        // SAFETY: `root` is NUL-terminated and outlives the call.
+        let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+        kind == DRIVE_REMOVABLE || kind == DRIVE_FIXED
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = letter;
+        false
+    }
 }
+
 /// Every variable the script reads, always set, so an inherited one cannot steer it.
 fn environment(removal: &Removal, folders: &Folders) -> [(&'static str, OsString); 6] {
     let data_dirs: Vec<OsString> = folders.data_dirs().into_iter().map(Into::into).collect();
-    let remove = leftover(&removal.exe, folders).unwrap_or_default();
+    let remove = leftover(&removal.exe, folders, is_local_disk).unwrap_or_default();
     [
         ("WC_APP_PID", removal.app_pid.to_string().into()),
         ("WC_APP_EXE", removal.exe.clone().into()),
@@ -283,13 +307,65 @@ fn start(script: &str, env: &[(&str, OsString)], folder: &Path) -> Result<Child,
     Ok(child)
 }
 
+/// How long a refused script has to show itself. A host that cannot compile the
+/// script exits within moments, while a working one waits for this app to exit.
+const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// Fire and forget: the caller exits the app, and the script waits for that.
-pub(super) fn launch(removal: &Removal) -> Result<(), String> {
-    let folders = Folders::of_this_pc()?;
-    let system32 = crate::paths::system_directory()?;
-    start(SCRIPT, &environment(removal, &folders), &system32).map(drop)
+/// When the script cannot start the PC still shuts down if that was asked for.
+pub(super) async fn launch(removal: Removal) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        launch_with(&removal, REFUSAL_WINDOW, shut_down_now)
+    })
+    .await
+    .map_err(|e| format!("Removal launcher failed: {e}"))?
 }
 
+fn launch_with(
+    removal: &Removal,
+    window: std::time::Duration,
+    shut_down: impl FnOnce(),
+) -> Result<(), String> {
+    let started = Folders::of_this_pc().and_then(|folders| {
+        let system32 = crate::paths::system_directory()?;
+        start(SCRIPT, &environment(removal, &folders), &system32)
+    });
+    let result = started.and_then(|mut child| refused_within(&mut child, window));
+    if result.is_err() && removal.shutdown {
+        shut_down();
+    }
+    result
+}
+
+/// Err when the host reports that it did not run the script (exit 222).
+fn refused_within(child: &mut Child, window: std::time::Duration) -> Result<(), String> {
+    let began = std::time::Instant::now();
+    while began.elapsed() < window {
+        match child.try_wait() {
+            Ok(Some(status)) if status.code() == Some(super::POWERSHELL_BLOCK_NOT_STARTED_EXIT) => {
+                return Err("PowerShell refused to run the removal script".to_string());
+            }
+            Ok(Some(_)) | Err(_) => return Ok(()),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn shut_down_now() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Ok(system32) = crate::paths::system_directory() {
+        let _ = std::process::Command::new(system32.join("shutdown.exe"))
+            .args(["/s", "/t", "5"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+}
+
+#[cfg(not(windows))]
+fn shut_down_now() {}
 #[cfg(all(test, windows))]
 #[path = "app_removal_tests.rs"]
 mod tests;

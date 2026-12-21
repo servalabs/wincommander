@@ -10185,11 +10185,15 @@ async fn lockdown_impl_with_config(
         let _ = crate::license::deactivate_license_internal().await;
     }
 
-    app_removal::launch(&app_removal::Removal {
+    app_removal::launch(app_removal::Removal {
         app_pid: std::process::id(),
         exe: std::env::current_exe().map_err(|e| format!("Could not get exe path: {}", e))?,
         rdp_hosts,
         shutdown: shutdown_system,
+    })
+    .await
+    .inspect_err(|e| {
+        crate::log_message("error", &format!("[Lockdown] app removal not started: {e}"));
     })?;
     app.exit(0);
     Ok(())

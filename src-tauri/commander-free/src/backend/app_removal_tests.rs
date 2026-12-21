@@ -221,7 +221,11 @@ fn a_shared_folder_is_never_removed_only_the_exe_in_it() {
         r"D:\Apps\WinCommander\WinCommander.exe",
         r"C:\Users\a\AppData\Local\Programs\Other\WinCommander.exe",
     ] {
-        assert_eq!(leftover(Path::new(exe), &pc()), Some(exe.into()), "{exe}");
+        assert_eq!(
+            leftover(Path::new(exe), &pc(), |_| true),
+            Some(exe.into()),
+            "{exe}"
+        );
     }
 }
 
@@ -229,17 +233,29 @@ fn a_shared_folder_is_never_removed_only_the_exe_in_it() {
 fn a_dedicated_install_folder_is_removed() {
     let exe = Path::new(r"c:\program files\WinCommander\wincommander-free.exe");
     assert_eq!(
-        leftover(exe, &pc()),
+        leftover(exe, &pc(), |_| false),
         Some(r"c:\program files\WinCommander".into())
     );
 }
 
 #[test]
-fn an_exe_on_a_network_share_is_left_alone() {
-    assert_eq!(
-        leftover(Path::new(r"\\server\share\WinCommander.exe"), &pc()),
-        None
-    );
+fn an_exe_that_is_not_on_a_local_disk_is_left_alone() {
+    let exe = Path::new(r"Z:\Apps\WinCommander.exe");
+    assert_eq!(leftover(exe, &pc(), |_| false), None);
+    assert_eq!(leftover(exe, &pc(), |_| true), Some(exe.into()));
+}
+
+#[test]
+fn only_fixed_and_removable_lettered_drives_count_as_local() {
+    // The test PC's system drive is a fixed disk; a share has no drive letter.
+    assert!(is_local_disk(Path::new(r"C:\Users\a\WinCommander.exe")));
+    assert!(!is_local_disk(Path::new(
+        r"\\server\share\WinCommander.exe"
+    )));
+    assert!(!is_local_disk(Path::new(
+        r"\\?\UNC\server\share\WinCommander.exe"
+    )));
+    assert!(!is_local_disk(Path::new(r"relative\WinCommander.exe")));
 }
 
 #[test]
@@ -280,4 +296,44 @@ fn credential_hosts_drop_wildcards_and_argument_breakers() {
         node("x\" /list"),
     ]);
     assert_eq!(hosts, ["server-1.example.test:3390"]);
+}
+
+fn exits_with(code: i32) -> Child {
+    std::process::Command::new(pc_system32().join("cmd.exe"))
+        .args(["/c", &format!("exit {code}")])
+        .spawn()
+        .expect("start harmless child")
+}
+
+#[test]
+fn a_host_that_refuses_the_script_is_reported() {
+    let window = Duration::from_secs(30);
+    assert!(refused_within(&mut exits_with(222), window).is_err());
+    assert!(refused_within(&mut exits_with(0), window).is_ok());
+    assert!(refused_within(&mut exits_with(1), window).is_ok());
+}
+
+#[test]
+fn a_host_that_keeps_running_is_not_a_refusal() {
+    let mut child = std::process::Command::new(pc_system32().join("ping.exe"))
+        .args(["-n", "6", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start harmless child");
+    assert!(refused_within(&mut child, Duration::from_millis(300)).is_ok());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Test builds refuse to start the removal script, so `launch_with` takes its
+/// failure path here without running anything.
+#[test]
+fn a_script_that_cannot_start_still_shuts_the_pc_down_when_asked() {
+    let shut_downs = std::cell::Cell::new(0);
+    let mut request = removal(r"C:\x\WinCommander.exe");
+    assert!(launch_with(&request, Duration::from_millis(10), || shut_downs.set(1)).is_err());
+    assert_eq!(shut_downs.get(), 0);
+    request.shutdown = true;
+    assert!(launch_with(&request, Duration::from_millis(10), || shut_downs.set(1)).is_err());
+    assert_eq!(shut_downs.get(), 1);
 }
