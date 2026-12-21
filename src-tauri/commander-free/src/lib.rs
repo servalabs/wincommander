@@ -130,7 +130,6 @@ mod rollout_update;
 #[path = "updater/hybrid_free_anchor.rs"]
 mod hybrid_update_anchor;
 mod dead_mans_switch;
-mod investigator_install;
 mod license;
 mod local_clipboard_rules;
 mod log;
@@ -2912,11 +2911,6 @@ pub fn run() {
             pro_install::get_defender_status,
             pro_install::fetch_pro_manifest,
             pro_install::delete_pro_binary,
-            investigator_install::fetch_investigator_manifest,
-            investigator_install::get_investigator_install_status,
-            investigator_install::install_investigator_product,
-            investigator_install::launch_investigator_product,
-            investigator_install::delete_investigator_product,
             // ── F-1 Paste monitor (clipboard credential watcher) ──
             paste_monitor::start_paste_monitor,
             paste_monitor::stop_paste_monitor,

@@ -202,7 +202,7 @@ impl ShareOps for RealEnv {
             }
             StageKind::Pro => crate::pro_install::share_install::staging_path().map_err(|_| StageError::Io)?,
         };
-        let max = crate::investigator_install::manifest::MAX_ARTIFACT_BYTES;
+        let max = crate::pro_install::release_proof::MAX_ARTIFACT_BYTES;
         copy_and_verify(&Path::new(source).join(file), &dest, sha256, max).map(|()| dest)
     }
 

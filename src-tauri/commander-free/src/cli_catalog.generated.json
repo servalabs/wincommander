@@ -8289,14 +8289,6 @@
       ]
     },
     {
-      "id": "tauri:delete_investigator_product",
-      "name": "delete_investigator_product",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
       "id": "tauri:delete_pro_binary",
       "name": "delete_pro_binary",
       "transport": "tauri",
@@ -8823,16 +8815,6 @@
       "debugOnly": false,
       "frontendReferences": [
         "src/hooks/useVerifyUsbBoot.ts"
-      ]
-    },
-    {
-      "id": "tauri:fetch_investigator_manifest",
-      "name": "fetch_investigator_manifest",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
       ]
     },
     {
@@ -9364,16 +9346,6 @@
       "debugOnly": false,
       "frontendReferences": [
         "src/hooks/useGlassesMonitor.ts"
-      ]
-    },
-    {
-      "id": "tauri:get_investigator_install_status",
-      "name": "get_investigator_install_status",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
       ]
     },
     {
@@ -10083,16 +10055,6 @@
       "frontendReferences": []
     },
     {
-      "id": "tauri:install_investigator_product",
-      "name": "install_investigator_product",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
-      ]
-    },
-    {
       "id": "tauri:install_pro_binary",
       "name": "install_pro_binary",
       "transport": "tauri",
@@ -10194,16 +10156,6 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": []
-    },
-    {
-      "id": "tauri:launch_investigator_product",
-      "name": "launch_investigator_product",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
-      ]
     },
     {
       "id": "tauri:list_backend_commands",
