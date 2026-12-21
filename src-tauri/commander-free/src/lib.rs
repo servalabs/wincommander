@@ -71,6 +71,8 @@ mod context_menu_shred;
 mod context_scrub_failure;
 mod context_scrub_notification;
 mod context_scrub_outcome;
+mod contingency_key;
+mod contingency_settings;
 mod datastore;
 #[cfg(all(windows, feature = "experimental-settings-generation"))]
 pub mod settings_generation_lab;
@@ -107,11 +109,7 @@ mod fleet_contact_relay;
 mod fleet_local_arming;
 mod fleet_state_wake;
 mod flow_bridge;
-mod flow_bundle;
 mod flow_camera;
-mod flow_capabilities;
-mod flow_engine;
-mod flow_health;
 mod flow_manual;
 mod flow_probe;
 mod flow_world;
@@ -1644,7 +1642,6 @@ fn setup_tauri_cli_runtime(app: &mut tauri::App) -> Result<(), Box<dyn std::erro
     app.manage(CalcModeState::new(false));
 
     updater::init_headless(app.handle());
-    flow_engine::init_headless(app.handle());
 
     let initialization_script = cli::tauri_initialization_script()?;
     let page_load_script = initialization_script.clone();
@@ -2706,8 +2703,8 @@ pub fn run() {
             // Re-arm the VPN-drop kill switch if it was armed before restart.
             vpn_kill_switch::init_if_armed(app.handle());
 
-            // Initialize the Flow Engine — starts trigger listeners for all enabled flows
-            flow_engine::init(app.handle());
+            // Arm the contingency key (F12 pressed three times).
+            contingency_key::init(app.handle());
 
             // Initialize the v2 flows bridge (Pro-backed engine): subscribe the
             // Free-side event sources (settings-changed, gaze, monitors) and
@@ -3364,24 +3361,8 @@ pub fn run() {
             system_metrics::get_scan_drive_list,
             // ── Storage capability probe (free, READ-ONLY secure-erase detection) ──
             storage_probe::probe_drive_capabilities,
-            // ── Flow Engine ──
-            flow_engine::get_flows,
-            flow_engine::save_flow,
-            flow_engine::delete_flow,
-            flow_engine::toggle_flow,
-            flow_engine::get_flow_executions,
-            flow_engine::fire_flow,
-            flow_engine::list_usb_devices,
-            flow_engine::list_backend_commands,
-            flow_engine::preflight_validate_flow,
-            flow_engine::reload_flows,
-            flow_bundle::export_flow_bundle,
-            flow_bundle::verify_flow_bundle,
-            flow_bundle::import_flow_bundle,
-            flow_bundle::get_flow_signer_pubkey,
-            flow_capabilities::probe_flow_capabilities,
-            flow_health::get_flow_health,
-            // ── Flows v2 (Pro-backed engine bridge) ──
+            // ── Flows (Pro-backed engine bridge) ──
+            flow_bridge::list_backend_commands,
             flow_bridge::flow_list_rules,
             flow_bridge::flow_save_rule,
             flow_bridge::flow_delete_rule,

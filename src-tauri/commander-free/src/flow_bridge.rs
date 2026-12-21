@@ -5,7 +5,7 @@
 // Free's job here is narrow and mirrors the fleet_agent / argus pattern:
 //
 //   1. Gate every entry point on the paid entitlement (`require_paid`).
-//   2. CRUD: persist rules to `settings.app.flows` and sync them to Pro.
+//   2. CRUD: persist rules to `settings.app.proFlows` and sync them to Pro.
 //   3. Event forwarding: normalize a Free-observed event + a world snapshot,
 //      hand them to Pro (`Flow-Ingest-Event`), and EXECUTE the returned
 //      dispatches through the app's own tier/module/self-destruct gate chain
@@ -743,6 +743,38 @@ pub fn forward_event(app: &AppHandle, event: Value) {
     });
 }
 
+/// Log one neutral line per launch when rules saved by the retired built-in
+/// flow engine are still stored in `settings.app.flows`. Apart from the
+/// contingency rule (see `contingency_key`) they are never read as rules, so
+/// they cannot fire; nothing is written to the settings file.
+fn note_retired_flows() {
+    let Ok(settings) = crate::settings::read_settings() else {
+        return;
+    };
+    let count = settings
+        .app
+        .flows
+        .iter()
+        .filter(|rule| rule["id"] != "contingency")
+        .count();
+    if count > 0 {
+        crate::log_message_src(
+            "info",
+            crate::LOG_SRC_FLOWS,
+            &format!("[flows] {count} stored rule(s) from the retired flow engine are ignored"),
+        );
+    }
+}
+
+/// List all registered backend command names for the flow editor command picker.
+#[tauri::command]
+pub fn list_backend_commands() -> Vec<String> {
+    crate::backend::list_all_commands()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
 /// Subscribe the bridge to the Free-side event sources and forward each to the
 /// Pro flows engine. Called once from Tauri setup(). The two showcase sources —
 /// settings-changed (via the settings write path) and gaze (privacy-shield-event)
@@ -750,6 +782,7 @@ pub fn forward_event(app: &AppHandle, event: Value) {
 pub fn init(app: &AppHandle) {
     use tauri::Listener;
 
+    note_retired_flows();
     flow_trace(
         "init: flow_bridge event listeners registered (gaze/usb/ransomware/paste/decoy/wifi)",
     );
@@ -964,6 +997,25 @@ fn diff_into(old: &Value, new: &Value, prefix: String, out: &mut Vec<SettingChan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_engine_rules_stay_in_settings_untouched() {
+        // Rules saved by the retired engine are kept as opaque JSON: unknown
+        // trigger kinds and extra fields must survive a read and a write.
+        let stored = json!([
+            { "id": "contingency", "system": true, "enabled": true,
+              "triggers": [{ "type": "KeySequenceTrigger", "key": "F12", "taps": 3 }],
+              "futureField": { "kept": true } },
+            { "id": "x", "triggers": [{ "type": "LidCloseTrigger" }], "actions": [] }
+        ]);
+        let prefs: crate::settings::AppPreferences =
+            serde_json::from_value(json!({ "flows": stored.clone() })).expect("parse");
+        assert_eq!(prefs.flows.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&prefs).expect("write")["flows"],
+            stored
+        );
+    }
 
     #[test]
     fn bridge_execution_event_includes_action_failure_count() {
