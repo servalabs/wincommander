@@ -4,8 +4,10 @@ This page says what WinCommander runs, what it sends, and what a Fleet
 administrator can and cannot do to a managed device. It is written from the
 source code. Where we could not confirm something, the page says so.
 
-It describes the current source (3.7.0, not yet released). The latest
-published release, v3.6.9, differs. Larger differences are marked "3.7.0".
+It describes the current source (3.7.0, not yet released, plus the changes
+listed under "After 3.7.0" in [CHANGELOG.md](CHANGELOG.md), which are marked
+"after 3.7.0"). The latest published release, v3.6.9, differs. Larger
+differences are marked "3.7.0".
 
 How to read it:
 
@@ -118,7 +120,10 @@ Free contacts the network for these reasons:
 - **Optional downloads.** Components you ask for, such as the Everything
   search tool, the Pro installer, and Privacy Shield detector models. Some
   features also use winget, the Scoop installer or Firefox add-ons when you
-  switch them on.
+  switch them on. Privacy Shield also installs Python packages (from the
+  Python Package Index; Python itself comes from winget). After 3.7.0 these
+  are installed at exact versions that pip checks against SHA-256 hashes kept
+  in the source, and only for 64-bit Python 3.12.
 - **Fleet.** Only after the device is enrolled, or while it is being enrolled
   (section 3). Traffic goes to the Fleet server your organization runs, not to
   ServaLabs.
@@ -501,7 +506,9 @@ capture is on. These settings are off by default: `captureOnDevice`,
 
 **Where it is stored.** `%LOCALAPPDATA%\WinCommander\shield_captures`. Not
 encrypted by WinCommander. Files older than 7 days are deleted the next time
-Shield starts. A plain event log, `privacy_shield_events.ndjson`, is kept in
+Shield starts. (After 3.7.0: only the detector's own capture files are
+removed, and the clean-up is skipped if that folder or its parent is a link.)
+A plain event log, `privacy_shield_events.ndjson`, is kept in
 `%LOCALAPPDATA%\WinCommander\logs`. It lists events, and capture IDs for
 Fleet-managed clips. It is emptied each time Shield starts.
 

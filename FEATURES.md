@@ -5,8 +5,10 @@ code is authoritative for Free behavior. Private implementation details,
 internal plans, and acceptance evidence are intentionally omitted.
 
 This page describes the current source, which is version 3.7.0 and **not yet
-released**. The latest published release is v3.6.9, so some of this page is not
-in it. The larger additions are marked "3.7.0".
+released**, plus the changes listed under "After 3.7.0" in
+[CHANGELOG.md](CHANGELOG.md) (marked "After 3.7.0" below). The latest published
+release is v3.6.9, so some of this page is not in it. The larger additions are
+marked "3.7.0".
 
 > **Reconciliation caveat:** this document was merged textually with the
 > 2026-11-16 `dev` merge (859 commits) and was not reconciled feature by feature
@@ -34,7 +36,11 @@ the backend and private component before execution.
 - Additional account and PC app-permission defaults for presence sensing,
   passkeys and the passkey list, Bluetooth, human-interface devices, custom
   sensors, serial ports, USB, Wi-Fi information and Wi-Fi Direct. Availability
-  depends on what Windows exposes.
+  depends on what Windows exposes. After 3.7.0, presence sensing is also
+  reported unavailable (with a reason) for a single account, on Windows builds
+  before 25000, on editions other than Pro, Enterprise, Education and IoT
+  Enterprise, and when the build or edition cannot be read. The interface does
+  not show the reason yet.
   Restoring a WinCommander change restores the prior default; individual app
   exceptions and administrator policies can affect access.
 - Current-versus-intended state reporting so the UI can show whether Windows
@@ -211,7 +217,11 @@ the backend and private component before execution.
   backend content and identity rechecks, retention checks, and a refreshed
   scan after removal. Repeated paths and hard links are not counted as extras.
   Protected application files and other user profiles are excluded from removal;
-  Windows file ownership is checked before deletion.
+  Windows file ownership is checked before deletion. After 3.7.0, a standard
+  user can remove files even when another profile's folder cannot be opened:
+  that folder is checked from its parent's listing and stays protected, and
+  anything that cannot be verified is still refused. A new scan also removes
+  workspaces left by interrupted scans.
   Entering Duplicate Cleanup scans local fixed drives automatically; chosen
   folder scans remain available. A disk-backed inventory bounds memory use;
   paged groups disclose their result limits and partial-scan status.
