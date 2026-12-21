@@ -108,6 +108,9 @@ fn a_saved_change_to_the_rule_is_respected() {
         json!({ "conditions": [{ "type": "TimeCondition", "startHour": 9, "endHour": 17 }] }),
         json!({ "actions": [{ "type": "CommandAction", "command": "" }] }),
         json!({ "actions": [{ "type": "SomethingElse" }] }),
+        json!({ "actions": [{ "type": "ShellAction", "script": " " }] }),
+        json!({ "actions": [{ "type": "HTTPAction", "method": "POST", "url": "" }] }),
+        json!({ "actions": [{ "type": "ParallelGroup", "actions": [] }] }),
     ] {
         assert!(
             matches!(resolve(&rule(patch.clone())), Plan::Off(_)),
@@ -131,7 +134,7 @@ fn a_saved_change_to_the_rule_is_respected() {
             }],
             steps: vec![
                 command("Disconnect-AllRDPSessions"),
-                Step::Skipped("shell script")
+                Step::Unsupported("shell script")
             ],
         }
     );
@@ -210,4 +213,42 @@ async fn a_failed_step_stops_the_rest() {
     let (calls, result) = run_recorded(&default_steps(), "Disconnect-AllRDPSessions").await;
     assert_eq!(calls.len(), 2);
     assert_eq!(result, Err("step 2 failed: stub failure".to_string()));
+}
+
+#[tokio::test]
+async fn an_unsupported_step_stops_the_run_there() {
+    let steps = [
+        command("First"),
+        Step::Unsupported("shell script"),
+        command("Never"),
+    ];
+    let (calls, result) = run_recorded(&steps, "").await;
+    assert_eq!(calls, ["First "]);
+    assert!(result.expect_err("stops").starts_with("step 2 failed"));
+    assert!(has_unsupported(&[Step::Parallel(steps.to_vec())]));
+    assert!(!has_unsupported(&default_steps()));
+}
+
+#[tokio::test]
+async fn a_parallel_group_runs_every_member_before_stopping() {
+    let steps = [
+        Step::Parallel(vec![command("Fails"), command("Also")]),
+        command("Never"),
+    ];
+    let (calls, result) = run_recorded(&steps, "Fails").await;
+    assert_eq!(calls, ["Fails ", "Also "]);
+    assert!(result.is_err());
+}
+
+#[test]
+fn old_repairs_fill_only_the_positions_the_old_engine_filled() {
+    let empty = json!({ "type": "CommandAction", "command": "" });
+    let signal =
+        json!({ "type": "SignalAction", "targetRole": "admins", "signalType": "contingency" });
+    let repaired = resolve(&rule(json!({ "actions": [signal, empty, empty] })));
+    assert_eq!(repaired, shipped());
+    assert!(matches!(
+        resolve(&rule(json!({ "actions": [empty] }))),
+        Plan::Off(_)
+    ));
 }

@@ -29,8 +29,9 @@ pub(super) enum Step {
     },
     Delay(u64),
     Parallel(Vec<Step>),
-    /// A saved step of a kind this version no longer runs.
-    Skipped(&'static str),
+    /// A saved step of a kind this version cannot run. It fails, so nothing
+    /// after it runs: the old engine could also stop there.
+    Unsupported(&'static str),
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,8 +79,12 @@ enum StoredAction {
     ParallelGroup {
         actions: Vec<StoredAction>,
     },
-    HTTPAction {},
-    ShellAction {},
+    HTTPAction {
+        url: String,
+    },
+    ShellAction {
+        script: String,
+    },
 }
 
 pub(super) fn default_sequence() -> Sequence {
@@ -152,8 +157,18 @@ fn step_from(action: StoredAction) -> Option<Step> {
             }
             Step::Parallel(actions.into_iter().map(step_from).collect::<Option<_>>()?)
         }
-        StoredAction::HTTPAction {} => Step::Skipped("HTTP request"),
-        StoredAction::ShellAction {} => Step::Skipped("shell script"),
+        StoredAction::HTTPAction { url } => {
+            if url.trim().is_empty() {
+                return None;
+            }
+            Step::Unsupported("HTTP request")
+        }
+        StoredAction::ShellAction { script } => {
+            if script.trim().is_empty() {
+                return None;
+            }
+            Step::Unsupported("shell script")
+        }
     })
 }
 

@@ -113,14 +113,7 @@ where
                     Err(errors.join("; "))
                 }
             }
-            Step::Skipped(kind) => {
-                crate::log_message_src(
-                    "warn",
-                    "core",
-                    &format!("[contingency] skipped a saved {kind} step: no longer supported"),
-                );
-                Ok(())
-            }
+            Step::Unsupported(kind) => Err(format!("a saved {kind} step is no longer supported")),
         }
     })
 }
@@ -141,6 +134,14 @@ where
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────
+
+fn has_unsupported(steps: &[Step]) -> bool {
+    steps.iter().any(|step| match step {
+        Step::Unsupported(_) => true,
+        Step::Parallel(nested) => has_unsupported(nested),
+        _ => false,
+    })
+}
 
 fn current_plan() -> Plan {
     match crate::settings::read_settings() {
@@ -183,9 +184,18 @@ pub(crate) fn init(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let sequences = match current_plan() {
-            Plan::Armed { sequences, .. } => sequences,
+            Plan::Armed { sequences, steps } => {
+                if has_unsupported(&steps) {
+                    crate::log_message_src(
+                        "warn",
+                        "core",
+                        "[contingency] the saved rule has a step that can no longer run; the run stops there",
+                    );
+                }
+                sequences
+            }
             Plan::Off(reason) => {
-                crate::log_message_src("info", "core", &format!("[contingency] key off: {reason}"));
+                crate::log_message_src("warn", "core", &format!("[contingency] key off: {reason}"));
                 return;
             }
         };
