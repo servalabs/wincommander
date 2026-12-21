@@ -583,8 +583,10 @@ jobs:
           if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
             throw "The NSIS setup did not create its uninstaller at $uninstaller."
           }
-          $uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Verb RunAs -PassThru
-          if (-not $uninstallProcess.WaitForExit(300000)) { Stop-Process -Id $uninstallProcess.Id -Force -ErrorAction SilentlyContinue; throw "The NSIS uninstaller did not finish within 5 minutes." }
+          # The NSIS uninstaller hands off to a temporary copy, so wait on the whole process tree;
+          # the app was stopped after the last setup, and the step timeout bounds this wait.
+          Get-Process -Name "wincommander-free" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Verb RunAs -Wait -PassThru
           if ($uninstallProcess.ExitCode -ne 0) {
             throw "The NSIS uninstaller failed with exit code $($uninstallProcess.ExitCode)."
           }
