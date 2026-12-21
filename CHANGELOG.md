@@ -3,15 +3,131 @@
 Public release notes are published with each versioned
 [GitHub Release](https://github.com/servalabs/wincommander/releases).
 
-Git tags run up to `v3.6.7` (2026-11-03). Notes for tagged versions are in the
-GitHub Releases, not here. Everything under `Unreleased` is on `main` after
-`v3.6.7` (1145 commits between `v3.6.7` and `dc5722ba`, counted 2026-11-17) and
-lists only a selection of those changes.
+The latest published release is `v3.6.9` (2026-11-25). Notes for tagged
+versions are in the GitHub Releases, not here. 3.7.0 is not released yet. The
+`Unreleased` section below lists a selection of changes on `main` after
+`v3.6.7`: entries that were already in this file at the `v3.6.9` tag shipped
+in 3.6.8 or 3.6.9, and the entries added above them since then first ship in
+3.7.0. Changes merged after the 3.7.0 content (commit `67366f8b`) are listed
+under "After 3.7.0" and first ship in the release after 3.7.0.
 
-## 3.7.0
+## After 3.7.0 (not yet released)
 
-Changes since 3.6.9 (`0739a9f9`). Fixes that also appear under Unreleased below
-are described there in more detail.
+Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
+3.7.0. None of them has been run in a released build.
+
+- **Removed: the old built-in flow engine. Rules saved in it stop working.**
+  This covers its hotkey, schedule, file, webhook, network, camera, signal and
+  monitor rules, including any you made yourself. They are not converted. They
+  stay in the settings file, nothing runs them, and the log notes once per
+  launch that they are there. Its local webhook server, flow bundle export and
+  import, and its commands (also in the CLI) are gone. No current screen shows
+  these rules; rules made on the current Flows page are not affected. To keep an old
+  rule, make it again there (Pro). That page has no hotkey, time-schedule, file
+  or webhook trigger. WinCommander no longer changes the Windows lid-close
+  setting; a value set by an earlier version is left as it is.
+- F12 pressed three times still runs the built-in contingency steps, now from a
+  small listener of its own. A saved change to that rule is still read (switched
+  off, another key or count, other steps). A shell-script or HTTP step now stops
+  the run at that step, and a rule moved to another trigger or given conditions
+  is left off. The Ctrl+Shift+Q panic hotkey is unchanged.
+- Flows (Pro): battery, Wi-Fi network and USB device conditions now read the
+  state of the PC, and there are editors for the Wi-Fi and USB ones. A rule
+  whose condition cannot be read does not run, and a warning is logged.
+  **Run now** works: it runs one rule through the same conditions and safety
+  checks as its trigger, and asks first if the rule changes the PC. A saved
+  camera trigger is turned into the matching Privacy Shield trigger; unknown
+  camera events are refused. Wi-Fi names with non-ASCII characters or `?` count
+  as unreadable, and "any USB device" also matches built-in USB devices. Not yet
+  tried on real devices.
+- USB Protection (Pro): a new switch, **Also block removable storage by Windows
+  policy**. It is experimental, off by default, and **not yet tested with real
+  devices** or in an installed build. It asks Windows to deny reading and
+  writing removable disks to every user, trusted drives included, so it cannot
+  be used with the USB allow-list. The switch can be turned on only with Pro, an
+  active licence and USB Protection armed. While a licence is active, an
+  administrator lock refuses changes away from the locked value. The app asks to
+  lift a block it recorded when USB Protection is turned off, or when the
+  licence check answers "not licensed". Lifting needs no licence, and a failed
+  lift is reported. Encrypted volumes mounted as removable drives may be blocked
+  too. Keyboards and mice are not targeted. Whether a drive that is already
+  plugged in loses access at once is not verified.
+- USB Protection (Pro): the **New keyboard approval** switch and its **Approval
+  window** are now saved; before, both were dropped on save. The switch shows
+  the state the approval gate reports, so it reads off after USB Protection is
+  turned off. Not tried in the desktop app or with a real keyboard.
+- Privacy Shield: the detector now asks the runtime installer's Python lookup
+  first. When the app runs elevated, it starts only a Python that passes the
+  installer's trust check. A PC whose only Python 3.12 is a per-user install
+  then reports the AI runtime as unavailable; installing or repairing the AI
+  runtime sets up a machine-wide Python. If a machine-wide and a per-user Python
+  both exist, the machine-wide one is used and may need a runtime repair.
+- USB wipe approval (library code only, no behaviour change): the shared library
+  can now issue and check a token that names the wipe scope, and has a device id
+  type derived from the firmware system UUID. Nothing in the app calls it yet.
+- Local service: connections that have not yet sent Hello are now counted per
+  account, before a global slot is taken. The caps are the ones that apply
+  after Hello (8 connections, 16 for an elevated or SYSTEM account). The global
+  limit of 32 is unchanged. See [SECURITY.md](SECURITY.md).
+- Privacy Shield: the force stop ends the detector through a process handle it
+  opened and checked.
+- Privacy Shield: the 7-day capture clean-up now works only on the real capture
+  folder and removes only the detector's own files (`clip_*` and
+  date-and-time-named). It skips the folder if it, or its parent, is a link.
+- Privacy Shield runtime install: every Python package, including `pip`, is
+  installed from a requirements file with exact versions and SHA-256 hashes
+  (`--require-hashes`, wheels only). Install, repair and retry resolve to the
+  same files. The set covers 64-bit Python 3.12 only; other setups fail instead
+  of installing unpinned packages. Installing one package now installs the whole
+  set, which can change versions already in that Python (for example NumPy 2.x
+  to 1.26.4). Python itself is not pinned (next entry).
+- Privacy Shield runtime install: an existing Python 3.12 is used only if the
+  interpreter, the folders above it, its library folders and the libraries
+  beside it can be changed only by SYSTEM, Administrators or TrustedInstaller,
+  and the interpreter has a valid Python Software Foundation signature.
+  Otherwise the installer installs Python machine-wide with winget. A per-user
+  Python install is not used by this step.
+- RAM-disk engine installer: it now runs only if the signer's common name is
+  exactly the expected publisher name, and the signature is valid.
+- Wording only, no behaviour change: secure delete, crypto-erase, lockdown and
+  cleanup texts no longer promise that data can never be recovered. They say
+  that overwriting is best effort on SSDs, and that backups, shadow copies or a
+  saved recovery key may still hold or unlock the data.
+- Reboot-to-USB wipe trigger: the targets and the arming flags are read once
+  when the trigger fires, and the stages run on a blocking thread.
+- Duplicate finder: a new scan removes workspaces left by interrupted scans. A
+  standard user is no longer refused removal of every file because another
+  profile's folder cannot be opened: that folder is checked from its parent's
+  listing and stays protected, and anything that cannot be verified is still
+  refused.
+- The machine-state lock now asks Windows only for the access it uses (wait and
+  release), so it works when the lock was created with a restricted access
+  list.
+- System Cleaner install: if winget reports that the download did not match its
+  published hash, the install now stops with that message. The hash check
+  always stays on.
+- OneDrive removal: the temporary deny entry on the OneDrive folder is now
+  removed afterwards (before, an allow entry was added and the deny stayed).
+- Fleet agent loop (`fleet-agent-core`): in builds with the `required-hybrid-tls`
+  feature, `spawn_fleet_client` uses the hybrid-only client (TLS 1.3, only the
+  `X25519MLKEM768` group, HTTPS only, no redirects). If that client cannot be
+  built, the loop does not start. Without the feature nothing changes.
+- App-permission defaults: presence sensing is now shown as unavailable, with a
+  reason, for a single account, for Windows builds before 25000, for editions
+  other than Pro, Enterprise, Education and IoT Enterprise, and when Windows
+  does not report its build or edition. A change that WinCommander already made,
+  or that was interrupted, can still be restored or cancelled. The reason text
+  is not yet shown in the interface.
+- Release and tests (no product code): the release check now expects the 3.7.0
+  scheduled task names; new fixture tests cover the RAM-disk installer signer
+  check, the Python trust check, the update-restart policy and the Privacy
+  Shield package lock. Three unused GitHub workflow files were deleted.
+- Documentation updated before 3.7.0 (managed deployment, policy, links).
+
+## 3.7.0 (not yet released)
+
+The main changes after `0739a9f9` (2026-12-08). Fixes that also appear under
+Unreleased below are described there in more detail.
 
 - Active Directory rollout: `--provision` runs an unattended update, Pro
   install, licence activation and enrolment from a shared folder.

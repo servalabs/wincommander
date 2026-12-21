@@ -38,6 +38,9 @@
 //!   [`pinning::build_client`]); otherwise default WebPKI TLS verification
 //!   applies unchanged. Pinning is OPTIONAL and config-driven — it is never
 //!   required for the client to be constructed.
+//! - With the `required-hybrid-tls` feature, [`transport::spawn_fleet_client`]
+//!   uses `pinning::build_required_hybrid_client` (TLS 1.3, `X25519MLKEM768`
+//!   only, HTTPS only) and does not start if that client cannot be built.
 
 pub mod config;
 pub mod dispatch;

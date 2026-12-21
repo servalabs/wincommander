@@ -883,6 +883,8 @@ export function uiAuditDirectResponse(command: string): unknown {
       return { running: true, alertCount: 1 };
     case "usb_autosandbox_status":
       return { running: true, mode: "observe", recentCount: 1 };
+    case "usb_policy_block_status":
+      return { policyBlock: false, allowListInUse: false, windows: { ok: true, active: false, detail: { set_by_wincommander: false } } };
     case "usb_device_trust_score":
       return {
         deviceKey: "0781:5581:storage:AUDIT123",

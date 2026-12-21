@@ -431,7 +431,6 @@ const RISK_OVERRIDES: &[(&str, Risk)] = &[
     // `export_` writes a new artefact.
     ("tauri:export_evidence_vault", Risk::Mutating),
     ("tauri:export_evidence_affidavit", Risk::Mutating),
-    ("tauri:export_flow_bundle", Risk::Mutating),
     // `_snapshot` reads elsewhere; this one pushes posture to the fleet server.
     ("tauri:fleet_update_posture_snapshot", Risk::Mutating),
 ];
@@ -478,7 +477,6 @@ fn classify_risk(entry: &GeneratedCommand) -> Risk {
                     name.as_str(),
                     "lockdown"
                         | "full_lockdown"
-                        | "fire_flow"
                         | "run_backend_script"
                         | "test_pro_dispatch"
                 )
@@ -1162,7 +1160,6 @@ mod tests {
         for id in [
             "tauri:lockdown",
             "tauri:full_lockdown",
-            "tauri:fire_flow",
             "tauri:run_backend_script",
             "tauri:test_pro_dispatch",
         ] {

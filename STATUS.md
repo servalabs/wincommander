@@ -6,29 +6,30 @@ the change record is in [CHANGELOG.md](CHANGELOG.md). Open work is in
 the private open-work ledger, known limits in [WEAKNESSES.md](WEAKNESSES.md), and
 manual or owner-side work in [USER-TASKS.md](USER-TASKS.md).
 
-Reviewed against `main` at `e18afcd4` (2026-11-18) for versions, CI wiring and
-the facts marked as re-read from source. Statements about the 2026-11-16 merge
-were checked at `dc5722ba`, and Fleet connect at `356e4b14`; those were not
-re-run at `e18afcd4`. No builds or tests were run for this revision. Update the
-commit reference whenever this file is revised.
+Reviewed against `main` at `67366f8b` (2026-12-20) for versions, releases and
+CI wiring. Statements about the 2026-11-16 merge were checked at `dc5722ba`,
+and Fleet connect at `356e4b14`; those were not re-checked since. No builds or
+tests were run for this revision. Update the commit reference whenever this
+file is revised.
 
 ## What `main` is
 
-- App version `3.6.7` (`package.json`, `src-tauri/commander-free/tauri.conf.json`).
-  The CHANGELOG has a single `Unreleased` section; no earlier release sections
-  are kept there (release notes are published with each GitHub Release).
+- App version `3.7.0` (`package.json`, `src-tauri/commander-free/tauri.conf.json`).
+  **3.7.0 is not released**: there is no `v3.7.0` tag or GitHub Release. The
+  latest published release is `v3.6.9` (2026-11-25).
+  [CHANGELOG.md](CHANGELOG.md) has a `3.7.0` section and an `Unreleased`
+  section; release notes are published with each GitHub Release.
 - Toolchain: Rust `1.100.0` (`rust-toolchain.toml`); Bun `1.4.0` pinned by
   `tools/ensure-dev-environment.ps1`, Bun `1.4.3` in CI.
 - CI (`.github/workflows/invariants.yml`) gates: TypeScript schema, tier and
   risk invariants plus the Markdown link check, changed-file quality guards,
   security guardrails, `bun test`, generated-type drift, `cargo check`,
-  `cargo test`, `cargo clippy -D warnings`, gitleaks, ESLint, cargo audit
-  and the Free-binary forbidden-strings scan (blocking). cargo deny runs
-  report-only (`continue-on-error`). Coverage is report-only; a mutation job covers `wincmd-shared`. For
-  `dc5722ba` the hosted `invariants` run (2026-11-16) concluded `success`, read
-  from the GitHub run list on 2026-11-17. Two later pushes to `main` had a
-  `failure` conclusion at that time and were not investigated; CI status for
-  the current head of `main` (`e18afcd4`) was not checked.
+  `cargo test`, `cargo clippy -D warnings`, gitleaks, ESLint, cargo and Bun
+  dependency audit, and the Free-binary forbidden-strings scan (blocking).
+  cargo deny runs report-only (`continue-on-error`). Coverage is report-only; a
+  mutation job covers `wincmd-shared`. For `67366f8b` the hosted `invariants`
+  run (2026-12-18) concluded `success`, read from the GitHub run list on
+  2026-12-20.
 - Pro, Fleet server and Investigator are separate private products; this
   repository holds the Free client, shared contracts and neutral Fleet crates
   ([OPEN_CORE.md](OPEN_CORE.md)).
@@ -58,9 +59,9 @@ tests only, not against a live Fleet server or an installed service.
 
 ## The 2026-11-16 merge of `dev`
 
-On the owner's decision, `main` was fast-forwarded to `dev` (859 commits, the figure recorded for the merge and not recomputed here; [CHANGELOG.md](CHANGELOG.md) counts 1145 from `v3.6.7`, a different baseline) and the
-`dev` branch was then deleted, so `main` is the only branch. The merge was made
-knowingly with failing gates. The lint and test failures were fixed the same day
+On the owner's decision, `main` was fast-forwarded to `dev` (859 commits, the
+figure recorded for the merge and not recomputed here) and the `dev` branch was
+then deleted. The merge was made knowingly with failing gates. The lint and test failures were fixed the same day
 (commit `27f22f4f`):
 
 - `cargo clippy` (workspace, and the two pq feature combinations) exit 0 on
@@ -93,8 +94,7 @@ stays disabled or unwired by default and is listed in
 the private open-work ledger. Docs for features that arrived with the merge
 (`FEATURES.md`, `ARCHITECTURE.md`, `SECURITY.md`) were merged textually but not
 reconciled feature by feature against the 859 commits; treat them as unverified
-for those features. The failing gates were fixed in `27f22f4f` (above); 35
-commits have landed since and their gates were not re-run.
+for those features. The failing gates were fixed in `27f22f4f` (above).
 
 ## How this was checked
 

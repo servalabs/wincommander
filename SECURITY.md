@@ -4,6 +4,12 @@ This is the public disclosure policy, high-level threat model, and honest
 product-limit statement. Detailed internal designs, runbooks, vulnerability
 ledgers, and acceptance evidence are maintained privately.
 
+This page describes the current source (3.7.0, not yet released, plus the
+changes listed under "After 3.7.0" in [CHANGELOG.md](CHANGELOG.md), which are
+marked below). The latest published release, v3.6.9, differs: for example it
+has no service file-name index and does not report directory or device-health
+details to Fleet.
+
 > **Reconciliation caveat:** the threat-model and limits sections were not
 > reconciled feature by feature against the 859 commits merged on 2026-11-16;
 > see [STATUS.md](STATUS.md#the-2026-11-16-merge-of-dev).
@@ -109,8 +115,12 @@ ceiling remains 16 MiB. A transport timeout closes the connection rather than
 resuming a partially consumed frame. These deadlines do not cancel an already
 executing machine operation or replace Windows peer authorization. They bound
 specific resources; they are not a claim of complete denial-of-service immunity.
-The 32-connection limit is global and is taken before the client authenticates,
-so a local process can hold slots for up to the five-second Hello deadline;
+The 32-connection limit is global. After 3.7.0 (not yet released), the service
+also counts each connection that has not yet sent Hello against the connecting
+process's account (8 at once, 16 for an elevated or SYSTEM account, the same
+caps as after Hello) before it takes a global slot. In
+3.7.0 and earlier, the global slot is taken before the client authenticates, so
+a local process can hold slots for up to the five-second Hello deadline and
 per-account quotas apply only after Hello.
 
 Before sending even the Hello frame, clients verify the pipe server against the
@@ -352,7 +362,7 @@ not controlled by a per-cycle in-app consent switch. Deploying organizations
 are responsible for a lawful basis, clear notice, appropriate roles, retention,
 export controls, and employee/user rights in their jurisdiction.
 
-A Fleet-enrolled device also reports how it is joined (Active Directory
+From 3.7.0, a Fleet-enrolled device also reports how it is joined (Active Directory
 domain, Entra ID, both or neither), its domain, its distinguished name and
 site, and the signed-in account name with its type and whether it is a local
 administrator. Console administrators of the organization can see these.
