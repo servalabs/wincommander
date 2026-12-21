@@ -3,15 +3,69 @@
 Public release notes are published with each versioned
 [GitHub Release](https://github.com/servalabs/wincommander/releases).
 
-Git tags run up to `v3.6.7` (2026-11-03). Notes for tagged versions are in the
-GitHub Releases, not here. Everything under `Unreleased` is on `main` after
-`v3.6.7` (1145 commits between `v3.6.7` and `dc5722ba`, counted 2026-11-17) and
-lists only a selection of those changes.
+The latest published release is `v3.6.9` (2026-11-25). Notes for tagged
+versions are in the GitHub Releases, not here. 3.7.0 is not released yet. The
+`Unreleased` section below lists a selection of changes on `main` after
+`v3.6.7`: entries that were already in this file at the `v3.6.9` tag shipped
+in 3.6.8 or 3.6.9, and the entries added above them since then first ship in
+3.7.0. Changes merged after the 3.7.0 content (commit `67366f8b`) are listed
+under "After 3.7.0" and first ship in the release after 3.7.0.
 
-## 3.7.0
+## After 3.7.0 (not yet released)
 
-Changes since 3.6.9 (`0739a9f9`). Fixes that also appear under Unreleased below
-are described there in more detail.
+Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
+3.7.0. None of them has been run in a released build.
+
+- Local service: connections that have not yet sent Hello are now counted per
+  account, before a global slot is taken. The caps are the ones that apply
+  after Hello (8 connections, 16 for an elevated or SYSTEM account). The global
+  limit of 32 is unchanged. See [SECURITY.md](SECURITY.md).
+- Privacy Shield: the force stop ends the detector through a process handle it
+  opened and checked.
+- Privacy Shield: the 7-day capture clean-up now works only on the real capture
+  folder and removes only the detector's own files (`clip_*` and
+  date-and-time-named). It skips the folder if it, or its parent, is a link.
+- Privacy Shield runtime install: every Python package, including `pip`, is
+  installed from a requirements file with exact versions and SHA-256 hashes
+  (`--require-hashes`, wheels only). Install, repair and retry resolve to the
+  same files. The set covers 64-bit Python 3.12 only; other setups fail instead
+  of installing unpinned packages. Installing one package now installs the whole
+  set, which can change versions already in that Python (for example NumPy 2.x
+  to 1.26.4). Python itself still comes from winget.
+- Reboot-to-USB wipe trigger: the targets and the arming flags are read once
+  when the trigger fires, and the stages run on a blocking thread.
+- Duplicate finder: a new scan removes workspaces left by interrupted scans. A
+  standard user is no longer refused removal of every file because another
+  profile's folder cannot be opened: that folder is checked from its parent's
+  listing and stays protected, and anything that cannot be verified is still
+  refused.
+- The machine-state lock now asks Windows only for the access it uses (wait and
+  release), so it works when the lock was created with a restricted access
+  list.
+- System Cleaner install: if winget reports that the download did not match its
+  published hash, the install now stops with that message. The hash check
+  always stays on.
+- OneDrive removal: the temporary deny entry on the OneDrive folder is now
+  removed afterwards (before, an allow entry was added and the deny stayed).
+- Fleet agent loop (`fleet-agent-core`): in builds with the `required-hybrid-tls`
+  feature, `spawn_fleet_client` uses the hybrid-only client (TLS 1.3, only the
+  `X25519MLKEM768` group, HTTPS only, no redirects). If that client cannot be
+  built, the loop does not start. Without the feature nothing changes.
+- App-permission defaults: presence sensing is now shown as unavailable, with a
+  reason, for a single account, for Windows builds before 25000, for editions
+  other than Pro, Enterprise, Education and IoT Enterprise, and when Windows
+  does not report its build or edition. A change that WinCommander already made,
+  or that was interrupted, can still be restored or cancelled. The reason text
+  is not yet shown in the interface.
+- Release and tests (no product code): the release check now expects the 3.7.0
+  scheduled task names; new fixture tests cover the RAM-disk installer signer check, the
+  update-restart policy and the Privacy Shield package lock.
+- Documentation updated before 3.7.0 (managed deployment, policy, links).
+
+## 3.7.0 (not yet released)
+
+The main changes after `0739a9f9` (2026-12-08). Fixes that also appear under
+Unreleased below are described there in more detail.
 
 - Active Directory rollout: `--provision` runs an unattended update, Pro
   install, licence activation and enrolment from a shared folder.

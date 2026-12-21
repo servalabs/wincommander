@@ -168,7 +168,7 @@ export function useDebloatInventory(): UseDebloatInventoryResult {
         items.push({
           id: "onedrive", label: "OneDrive", source: "windows", category: "Windows extras",
           iconData: nativeIcons.onedrive ?? null,
-          recommended: true, riskNote: "Disables OneDrive sync; data not deleted",
+          recommended: true, riskNote: "Uninstalls OneDrive and erases its app data; files in your OneDrive folder are kept",
           remove: async () => { const r = await removeOneDrive(); return { success: r.success, error: r.error }; },
         });
       }

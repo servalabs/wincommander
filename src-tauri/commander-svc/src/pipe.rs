@@ -207,10 +207,22 @@ async fn serve_pipe_instance(
         // Before the client sends Hello it verifies this SYSTEM process image.
         // Grant only its kernel-derived account SID metadata-query access; this
         // is separate from post-Hello impersonation/command authorization.
-        if service_peer_query::allow_connected_account(conn.as_raw_handle()).is_err() {
+        let Ok((account, elevated)) =
+            service_peer_query::allow_connected_account(conn.as_raw_handle())
+        else {
             drop(conn);
             continue;
-        }
+        };
+        // Taken before a global slot, so one account's silent connections are
+        // refused without costing anyone else a slot.
+        let Some(pre_hello) = crate::pipe_transport::admit_pre_hello(
+            crate::pipe_transport::pre_hello_quota(),
+            &account,
+            elevated,
+        ) else {
+            drop(conn);
+            continue;
+        };
         let Ok(permit) = Arc::clone(&connection_slots).try_acquire_owned() else {
             drop(conn);
             continue;
@@ -230,6 +242,7 @@ async fn serve_pipe_instance(
                 false,
                 None,
                 true,
+                Some(pre_hello),
                 policy_store,
                 session_helper_gate,
                 clipboard_state,
@@ -254,6 +267,7 @@ pub(crate) async fn handle_connection(
     vault_policy_manager: bool,
     peer: Option<Arc<AuthenticatedPipePeer>>,
     capture_live_peer: bool,
+    pre_hello: Option<crate::pipe_transport::ClientQuotaPermit>,
     policy_store: Arc<PolicyStore>,
     session_helper_gate: Arc<SessionHelperGate>,
     clipboard_state: Arc<ClipboardGuardState>,
@@ -321,9 +335,9 @@ pub(crate) async fn handle_connection(
         .as_deref()
         .is_some_and(peer_has_active_interactive_session);
     // Per-client-SID quota (administrators/SYSTEM have a separate allowance).
-    // The SID is only known after Hello + token capture, so the global slot
-    // already bounds the unauthenticated phase. Excess gets an explicit busy
-    // error, then the connection closes.
+    // This SID is the impersonation token's; the unauthenticated phase is
+    // bounded separately by `pre_hello`. Excess gets an explicit busy error,
+    // then the connection closes.
     let _quota_permit = match peer.as_deref() {
         Some(peer) => {
             match crate::pipe_transport::client_quota()
@@ -344,6 +358,8 @@ pub(crate) async fn handle_connection(
         }
         None => None,
     };
+    // Authenticated and counted above: hand back the pre-Hello allowance.
+    drop(pre_hello);
     let connection_started = std::time::Instant::now();
     let ack = Envelope::Hello(wincmd_shared::svc::hello_from_ui("svc-ack"));
     crate::pipe_transport::write_frame(&mut conn, &ack)
@@ -7093,6 +7109,84 @@ mod integration {
     use super::{handle_connection, ClipboardGuardState};
     use std::sync::Arc;
 
+    /// The accept loop needs the client's account before any frame arrives.
+    #[tokio::test]
+    async fn a_connected_client_is_identified_before_it_sends_anything() {
+        let pipe_name = r"\\.\pipe\wincmd-svc-test-pre-hello-identity";
+        let server = ServerOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .first_pipe_instance(true)
+            .create(pipe_name)
+            .expect("create test pipe server");
+        let _client = ClientOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .open(pipe_name)
+            .expect("open test pipe client");
+        server.connect().await.expect("pipe connect");
+        use std::os::windows::io::AsRawHandle;
+        let first = super::service_peer_query::allow_connected_account(server.as_raw_handle())
+            .expect("identify the connected account");
+        // SID revision 1; the second call takes the already-granted path.
+        assert_eq!(first.0.first(), Some(&1));
+        let second = super::service_peer_query::allow_connected_account(server.as_raw_handle())
+            .expect("identify it again");
+        assert_eq!(first, second);
+    }
+
+    /// The pre-Hello allowance is returned once Hello is accepted, so an
+    /// authenticated long-lived connection does not also count as silent.
+    #[tokio::test]
+    async fn accepted_hello_releases_the_pre_hello_allowance() {
+        let pipe_name = r"\\.\pipe\wincmd-svc-test-pre-hello-release";
+        let server = ServerOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .first_pipe_instance(true)
+            .create(pipe_name)
+            .expect("create test pipe server");
+        let quota = crate::pipe_transport::pre_hello_quota();
+        let account = [9u8; 12];
+        let mut held: Vec<_> =
+            std::iter::from_fn(|| crate::pipe_transport::admit_pre_hello(quota, &account, false))
+                .collect();
+        let pre_hello = held.pop().expect("at least one pre-Hello permit");
+        let server_task = tokio::spawn(async move {
+            server.connect().await.expect("pipe connect");
+            handle_connection(
+                server,
+                false,
+                false,
+                None,
+                false,
+                Some(pre_hello),
+                test_support::test_policy_store(),
+                test_support::passing_gate(),
+                Arc::new(ClipboardGuardState::new()),
+                crate::vault_access::test_store(),
+                Arc::new(crate::vault_mount::VaultMountBroker::new()),
+            )
+            .await
+            .expect("handle_connection");
+        });
+        let mut client = ClientOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .open(pipe_name)
+            .expect("open test pipe client");
+        // The handler holds the last unit until Hello arrives.
+        assert!(crate::pipe_transport::admit_pre_hello(quota, &account, false).is_none());
+        write_envelope(&mut client, &Envelope::Hello(hello_from_ui("token")))
+            .await
+            .expect("write Hello");
+        assert!(matches!(
+            read_envelope(&mut client).await.expect("read Hello ack"),
+            Envelope::Hello(_)
+        ));
+        assert!(crate::pipe_transport::admit_pre_hello(quota, &account, false).is_some());
+        write_envelope(&mut client, &Envelope::Bye)
+            .await
+            .expect("write Bye");
+        server_task.await.expect("server task");
+    }
+
     /// Spin up one server instance on a uniquely-named test pipe, inject
     /// `forced_privilege`, connect a client, do the Hello handshake, send
     /// `verb` as a BARE (unsigned) Request, return the reply envelope.
@@ -7129,6 +7223,7 @@ mod integration {
                 false,
                 None,
                 capture_live_peer,
+                None,
                 policy_store,
                 session_helper_gate,
                 clipboard_state,
@@ -7376,6 +7471,7 @@ mod integration {
                 false,
                 None,
                 false,
+                None,
                 policy_store,
                 session_helper_gate,
                 clipboard_state,
@@ -7449,6 +7545,7 @@ mod integration {
                 false,
                 None,
                 false,
+                None,
                 policy_store,
                 session_helper_gate,
                 clipboard_state,

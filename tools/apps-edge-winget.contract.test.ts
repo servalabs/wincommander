@@ -22,4 +22,11 @@ describe("Packages & Apps backend outcomes", () => {
     expect(result.stderr.trim()).toBe("");
     expect(result.status).toBe(0);
   }, 180_000);
+
+  test.skipIf(process.platform !== "win32")("System Cleaner keeps the hash check and the OneDrive delete guard is removed", () => {
+    const result = runPowerShellTest("tools/tests/dependency-safety.test.ps1");
+    expect(`${result.stdout}\n${result.stderr}`).toContain("Passed: System Cleaner");
+    expect(result.stderr.trim()).toBe("");
+    expect(result.status).toBe(0);
+  }, 180_000);
 });
