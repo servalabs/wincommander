@@ -16,13 +16,9 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Sel } from "./Sel";
+import { NetworkConditionFields, UsbPresenceConditionFields } from "./PresenceConditionEditors";
+import { defaultNetworkCondition, defaultUsbPresenceCondition } from "./conditions";
 import {
   ACTION_LABELS,
   GAZE_KIND_LABELS,
@@ -52,35 +48,6 @@ interface Props {
   settingOptions: FlowSettingOption[];
   onSave(rule: Rule): Promise<void>;
   onClose(): void;
-}
-
-function Sel<T extends string>({
-  value,
-  onChange,
-  options,
-  ariaLabel,
-  disabled,
-}: {
-  value: T;
-  onChange: (v: T) => void;
-  options: { value: T; label: string }[];
-  ariaLabel: string;
-  disabled?: boolean;
-}) {
-  return (
-    <Select value={value} onValueChange={(v) => onChange(v as T)} disabled={disabled}>
-      <SelectTrigger className="min-w-[120px]" aria-label={ariaLabel}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
-            {o.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
 }
 
 export default function RuleEditor({ rule, commands, settingOptions, onSave, onClose }: Props) {
@@ -364,6 +331,8 @@ function ConditionEditor({
         onChange={(v) => {
           if (v === "TimeCondition") onChange({ type: "TimeCondition", startHour: 22, endHour: 6 });
           else if (v === "BatteryCondition") onChange({ type: "BatteryCondition", operator: "<", percentage: 20 });
+          else if (v === "NetworkCondition") onChange(defaultNetworkCondition());
+          else if (v === "USBPresenceCondition") onChange(defaultUsbPresenceCondition());
           else {
             const first = settingOptions[0] ?? DEFAULT_FLOW_SETTING_OPTIONS[0];
             onChange({ type: "SettingCondition", path: first.path, operator: "==", value: first.value });
@@ -372,9 +341,17 @@ function ConditionEditor({
         options={[
           { value: "TimeCondition", label: "Time of day is between" },
           { value: "BatteryCondition", label: "Battery is" },
+          { value: "NetworkCondition", label: "Wi-Fi network is" },
+          { value: "USBPresenceCondition", label: "A USB device is" },
           { value: "SettingCondition", label: "A setting equals" },
         ]}
       />
+      {condition.type === "NetworkCondition" && (
+        <NetworkConditionFields condition={condition} disabled={disabled} onChange={onChange} />
+      )}
+      {condition.type === "USBPresenceCondition" && (
+        <UsbPresenceConditionFields condition={condition} disabled={disabled} onChange={onChange} />
+      )}
       {condition.type === "TimeCondition" && (
         <span className="flow-inline">
           <Input aria-label="Start hour" type="number" min={0} max={23} disabled={disabled} value={condition.startHour} onChange={(e) => onChange({ ...condition, startHour: Number(e.target.value) })} />
