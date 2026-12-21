@@ -8,6 +8,8 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use fleet_proto::{verify_signature_b64, PolicyEnvelope};
 use serde::Serialize;
+#[cfg(feature = "required-hybrid-tls")]
+use tracing::error;
 use tracing::{debug, info, warn};
 
 use crate::config::FleetConfig;
@@ -641,6 +643,22 @@ pub async fn run_checkin_cycle(
 
 // ── Background loop ────────────────────────────────────────────────────────────
 
+/// The HTTP client used by [`spawn_fleet_client`]: the required-hybrid client
+/// when `required-hybrid-tls` is enabled, otherwise the classical-capable one.
+#[cfg(feature = "required-hybrid-tls")]
+pub(crate) fn fleet_loop_client(
+    pins: Option<crate::pinning::SpkiPinSet>,
+) -> Result<reqwest::Client, String> {
+    crate::pinning::build_required_hybrid_client(pins)
+}
+
+#[cfg(not(feature = "required-hybrid-tls"))]
+pub(crate) fn fleet_loop_client(
+    pins: Option<crate::pinning::SpkiPinSet>,
+) -> Result<reqwest::Client, String> {
+    crate::pinning::build_client(pins)
+}
+
 /// Spawn the background fleet check-in loop.
 ///
 /// Only spawned when `FleetConfig::from_env(prefix)` returns `Some` and the
@@ -648,6 +666,15 @@ pub async fn run_checkin_cycle(
 /// platform's responsibility, not this crate's.
 ///
 /// `platform` / `agent_version` are forwarded to [`enroll`] on every cycle.
+///
+/// # TLS profile
+///
+/// With the `required-hybrid-tls` feature the loop uses the required-hybrid
+/// client: TLS 1.3 with `X25519MLKEM768` only, HTTPS only, no redirects, and
+/// the configured SPKI pin (or platform trust when unpinned). If that client
+/// cannot be built, the loop is not started; there is no fallback client.
+/// Without the feature the previous behaviour is unchanged (a classical-capable
+/// client, with a default-client fallback if the pinned client cannot be built).
 pub fn spawn_fleet_client(
     config: FleetConfig,
     fleet_state: SharedFleetState,
@@ -656,12 +683,15 @@ pub fn spawn_fleet_client(
     agent_version: &'static str,
 ) {
     tokio::spawn(async move {
-        // Honor an optional TLS SPKI pin (`{prefix}_CMD_PIN_SPKI`); falls back
-        // to reqwest's default client (default TLS verification) on `None`
-        // pin or on any internal TLS-config build error — pinning must never
-        // prevent the client from being constructed.
-        let client = match crate::pinning::build_client(config.cmd_pin_spki.clone()) {
+        // Honor an optional TLS SPKI pin (`{prefix}_CMD_PIN_SPKI`).
+        let client = match fleet_loop_client(config.cmd_pin_spki.clone()) {
             Ok(c) => c,
+            #[cfg(feature = "required-hybrid-tls")]
+            Err(e) => {
+                error!("fleet client: hybrid TLS client unavailable ({e}); check-in loop not started");
+                return;
+            }
+            #[cfg(not(feature = "required-hybrid-tls"))]
             Err(e) => {
                 warn!("fleet client: TLS pin setup failed ({e}) — using default TLS verification");
                 reqwest::Client::new()
