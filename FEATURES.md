@@ -306,8 +306,8 @@ operational risk, or proprietary enforcement logic.
 - Advanced ransomware attribution and configured process response.
 - USB/HID policy, device intelligence, transfer metering, quarantine, and
   reactive unknown-keyboard approval.
-- Experimental USB Guard switch, off by default and not yet tested with real
-  devices: also block removable disks by Windows policy.
+- After 3.7.0, experimental USB Guard switch, off by default and not yet tested
+  with real devices: also block removable disks by Windows policy.
 - Advanced automation rules and event-driven actions.
 - Local Windows Firewall rules for a specific remote IPv4/IPv6 address or
   subnet, with separate inbound/outbound and allow/block choices. Rule status
