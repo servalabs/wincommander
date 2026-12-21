@@ -329,7 +329,7 @@ def _points(yaw=0.0, left=0.25, right=0.75, top=0.3, chin=0.7):
 
 
 STRICT = dict(yaw_blur=0.12, yaw_blackout=0.46, edge_margin=0.02)
-BALANCED = dict(look_away_delay=3, sens=dict(yaw_blur=0.20, yaw_blackout=0.45, blur_to_blackout_seconds=30,
+BALANCED = dict(look_away_delay=3, sens=dict(yaw_blur=0.20, yaw_blackout=0.46, blur_to_blackout_seconds=30,
                 away_grace_seconds=5, edge_margin=0.01, degenerate_grace_frames=8, full_turn_grace_seconds=1, yaw_hysteresis=0.2))
 
 

@@ -113,7 +113,7 @@ pub fn preset(mode: &str) -> ResolvedSensitivity {
         _ => ResolvedSensitivity {
             mode: MODE_BALANCED,
             yaw_blur: 0.20,
-            yaw_blackout: 0.45,
+            yaw_blackout: 0.46,
             look_away_delay_seconds: 3,
             blur_to_blackout_seconds: 30,
             away_grace_seconds: 5,
