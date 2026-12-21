@@ -40,6 +40,22 @@ Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
   camera events are refused. Wi-Fi names with non-ASCII characters or `?` count
   as unreadable, and "any USB device" also matches built-in USB devices. Not yet
   tried on real devices.
+- USB Protection (Pro): a new switch, **Also block removable storage by Windows
+  policy**. It is experimental, off by default, and **not yet tested with real
+  devices** or in an installed build. It asks Windows to deny reading and
+  writing removable disks to every user, trusted drives included, so it cannot
+  be used with the USB allow-list. The switch can be turned on only with Pro, an
+  active licence and USB Protection armed. While a licence is active, an
+  administrator lock refuses changes away from the locked value. The app asks to
+  lift a block it recorded when USB Protection is turned off, or when the
+  licence check answers "not licensed". Lifting needs no licence, and a failed
+  lift is reported. Encrypted volumes mounted as removable drives may be blocked
+  too. Keyboards and mice are not targeted. Whether a drive that is already
+  plugged in loses access at once is not verified.
+- USB Protection (Pro): the **New keyboard approval** switch and its **Approval
+  window** are now saved; before, both were dropped on save. The switch shows
+  the state the approval gate reports, so it reads off after USB Protection is
+  turned off. Not tried in the desktop app or with a real keyboard.
 - Privacy Shield: the detector now asks the runtime installer's Python lookup
   first. When the app runs elevated, it starts only a Python that passes the
   installer's trust check. A PC whose only Python 3.12 is a per-user install
