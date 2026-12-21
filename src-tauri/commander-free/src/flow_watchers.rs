@@ -10,7 +10,10 @@ use windows_sys::core::GUID;
 /// Compiles all of stdin and runs it as one script. `-Command -` instead reads it
 /// like typed input and silently drops a multi-line statement that no blank line
 /// closes. The appended line keeps a failing last statement a failing exit code.
+/// Output is UTF-8: a redirected host would use the OEM code page, and device names
+/// and error texts on a localised Windows are not ASCII.
 const WHOLE_SCRIPT_BOOTSTRAP: &str = concat!(
+    "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ",
     "$wcSource = [IO.StreamReader]::new([Console]::OpenStandardInput(), ",
     "[Text.UTF8Encoding]::new($false)).ReadToEnd(); ",
     ". ([scriptblock]::Create($wcSource + [char]10 + 'if (-not $?) { exit 1 }'))"
@@ -77,14 +80,67 @@ impl Watcher {
             .env("WC_FLOW_NAME", &self.device_name)
             .spawn()
             .map_err(|e| e.to_string())?;
+        // A watcher outlives a crashed or killed app unless the app's job owns it.
+        if let Some(pid) = child.id() {
+            let _ = crate::child_jobs::assign_pid(pid);
+        }
         send_script(&mut child, self.script).await?;
         Ok(child)
+    }
+}
+
+/// Lines from a watcher. A byte that is not UTF-8 becomes U+FFFD instead of ending
+/// the stream, so one odd character can never silence a watcher.
+pub(super) struct Lines<R> {
+    reader: tokio::io::BufReader<R>,
+    pending: Vec<u8>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> Lines<R> {
+    pub(super) fn new(reader: R) -> Self {
+        Self {
+            reader: tokio::io::BufReader::new(reader),
+            pending: Vec::new(),
+        }
+    }
+
+    /// The next line; `None` once the stream ends or fails. Safe to cancel inside
+    /// `select!`: what was read so far stays in `pending`.
+    pub(super) async fn next(&mut self) -> Option<String> {
+        use tokio::io::AsyncBufReadExt;
+        match self.reader.read_until(b'\n', &mut self.pending).await {
+            Ok(0) if self.pending.is_empty() => return None,
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+        let line = String::from_utf8_lossy(&self.pending)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        self.pending.clear();
+        Some(line)
     }
 }
 
 /// A value inside a single-quoted WQL literal.
 fn wql_literal(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+/// Text that `LIKE` must match as typed: its wildcard characters are bracketed.
+fn like_literal(value: &str) -> String {
+    value
+        .replace('[', "[[]")
+        .replace('%', "[%]")
+        .replace('_', "[_]")
+}
+
+/// Whether a USB trigger names a device, by id or by name. A blank value from an
+/// imported flow names nothing.
+pub(super) fn names_a_device(device_instance_id: Option<&str>, device_name: Option<&str>) -> bool {
+    [device_instance_id, device_name]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.trim().is_empty())
 }
 
 const USB_EVENT_SCRIPT: &str = r#"
@@ -96,7 +152,7 @@ while ($true) {
         $dev = $evt.TargetInstance
         $devId = $dev.DeviceID
         $devName = $dev.Name
-        if (-not $env:WC_FLOW_NAME -or $devName -like "*$env:WC_FLOW_NAME*") {
+        if (-not $env:WC_FLOW_NAME -or "$devName".IndexOf($env:WC_FLOW_NAME, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
             Write-Output ("FLOW_TRIGGER|" + $devId + "|" + $devName)
             [Console]::Out.Flush()
         }
@@ -118,7 +174,7 @@ while ($true) {
         $dev = $evt.TargetInstance
         $devId = $dev.DeviceID
         $devName = $dev.Name
-        if (-not $env:WC_FLOW_NAME -or $devName -like "*$env:WC_FLOW_NAME*") {
+        if (-not $env:WC_FLOW_NAME -or "$devName".IndexOf($env:WC_FLOW_NAME, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
             $kind = if ($cls -eq '__InstanceCreationEvent') { 'insert' } else { 'remove' }
             Write-Output ("FLOW_TRIGGER|" + $kind + "|" + $devId + "|" + $devName)
             [Console]::Out.Flush()
@@ -150,7 +206,10 @@ pub(super) fn usb_watcher(
     // composite device's interfaces (&MI_) are skipped so one unplug fires once.
     // A chosen name may sit on a USBSTOR or HID node, so it is not narrowed.
     let device = match (device_instance_id.as_deref(), device_name.as_deref()) {
-        (Some(id), _) => format!(" AND TargetInstance.DeviceID LIKE '%{}%'", wql_literal(id)),
+        (Some(id), _) => format!(
+            " AND TargetInstance.DeviceID LIKE '%{}%'",
+            wql_literal(&like_literal(id))
+        ),
         (None, Some(_)) => String::new(),
         (None, None) => {
             r" AND TargetInstance.DeviceID LIKE 'USB\\%' AND NOT TargetInstance.DeviceID LIKE '%&MI[_]%'"

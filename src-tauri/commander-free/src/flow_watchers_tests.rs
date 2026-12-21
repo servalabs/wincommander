@@ -2,7 +2,6 @@
 // Only harmless scripts and read-only Windows subscriptions run here.
 use super::*;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[tokio::test]
 async fn shell_action_runs_a_multiline_script_with_no_blank_line_after_it() {
@@ -34,13 +33,13 @@ async fn shell_action_reports_failure_instead_of_success() {
 /// Output lines seen within a few seconds, and whether the host was still running.
 async fn observe(watcher: Watcher) -> (Vec<String>, bool) {
     let mut child = watcher.spawn().await.expect("start watcher");
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let mut lines = Lines::new(child.stdout.take().expect("stdout"));
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     let running = loop {
-        match tokio::time::timeout_at(deadline, lines.next_line()).await {
-            Ok(Ok(Some(line))) => seen.push(line),
-            Ok(_) => break false,
+        match tokio::time::timeout_at(deadline, lines.next()).await {
+            Ok(Some(line)) => seen.push(line),
+            Ok(None) => break false,
             Err(_) => break true,
         }
     };
@@ -135,4 +134,43 @@ fn lid_callback_reads_the_state_and_ignores_other_events() {
 fn lid_notification_registers_and_unregisters() {
     let (sender, _receiver) = mpsc::unbounded_channel();
     drop(LidWatch::register(sender).expect("lid notification"));
+}
+
+#[test]
+fn like_wildcards_in_a_device_id_match_as_typed() {
+    let query = usb_watcher("remove", 0, Some("USB\\VID_1%[x]"), None).query;
+    assert!(query.contains(r"LIKE '%USB\\VID[_]1[%][[]x]%'"), "{query}");
+}
+
+#[test]
+fn only_a_non_blank_id_or_name_counts_as_a_device() {
+    assert!(!names_a_device(None, None));
+    assert!(!names_a_device(Some("  "), Some("")));
+    assert!(names_a_device(Some("USB\\X"), None));
+    assert!(names_a_device(None, Some("Key")));
+}
+
+#[tokio::test]
+async fn lines_survive_bytes_that_are_not_utf8() {
+    let mut lines = Lines::new(&b"USB-Massenspeicherger\xE4t\r\nsecond\nlast"[..]);
+    assert_eq!(
+        lines.next().await.as_deref(),
+        Some("USB-Massenspeicherger\u{FFFD}t")
+    );
+    assert_eq!(lines.next().await.as_deref(), Some("second"));
+    assert_eq!(lines.next().await.as_deref(), Some("last"));
+    assert_eq!(lines.next().await, None);
+}
+
+#[tokio::test]
+async fn host_output_arrives_as_utf8_whatever_the_code_page() {
+    let mut child = whole_script_command().spawn().expect("start host");
+    send_script(
+        &mut child,
+        "[Console]::Out.Write(([string][char]0xE4) + \"`n\")",
+    )
+    .await
+    .expect("send");
+    let mut lines = Lines::new(child.stdout.take().expect("stdout"));
+    assert_eq!(lines.next().await.as_deref(), Some("\u{E4}"));
 }

@@ -470,7 +470,7 @@ fn default_system_flows() -> Vec<Flow> {
             last_reviewed_at: String::new(),
         },
         Flow {
-            id: "usb-guard".to_string(),
+            id: USB_GUARD_FLOW_ID.to_string(),
             name: "USB Key Guard".to_string(),
             system: true,
             enabled: false,
@@ -1876,6 +1876,18 @@ fn record_listener_error(app: &AppHandle, flow_id: &str, message: String) {
     );
 }
 
+/// The shipped USB Key Guard is for one designated key. Unconfigured it would
+/// disconnect RDP on any unplug, so it does not arm until a key is chosen.
+const USB_GUARD_FLOW_ID: &str = "usb-guard";
+
+fn usb_guard_needs_a_key(
+    flow_id: &str,
+    device_instance_id: Option<&str>,
+    device_name: Option<&str>,
+) -> bool {
+    flow_id == USB_GUARD_FLOW_ID && !flow_watchers::names_a_device(device_instance_id, device_name)
+}
+
 /// Removes `message` for the flow only if it is still the recorded one, so a
 /// watcher that recovered never clears another trigger's error.
 fn clear_listener_error(app: &AppHandle, flow_id: &str, message: &str) {
@@ -1898,6 +1910,19 @@ fn forget_error(errors: &mut HashMap<String, String>, flow_id: &str, message: &s
 #[cfg(test)]
 mod listener_error_tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_usb_guard_does_not_arm_without_a_key() {
+        for (id, name, expected) in [
+            (None, None, true),
+            (Some(" "), Some(""), true),
+            (Some(r"USB\VID_1"), None, false),
+            (None, Some("Kingston"), false),
+        ] {
+            assert_eq!(usb_guard_needs_a_key("usb-guard", id, name), expected);
+        }
+        assert!(!usb_guard_needs_a_key("my-usb-flow", None, None));
+    }
 
     #[test]
     fn a_recovered_watcher_clears_only_its_own_error() {
@@ -1923,6 +1948,18 @@ async fn listen_usb(
     delay_seconds: u64,
     tx: mpsc::UnboundedSender<TriggerEvent>,
 ) {
+    if usb_guard_needs_a_key(
+        &flow_id,
+        device_instance_id.as_deref(),
+        device_name.as_deref(),
+    ) {
+        record_listener_error(
+            &app,
+            &flow_id,
+            "USB Key Guard has no USB key chosen. Choose the device in the trigger settings; until then it does not watch.".to_string(),
+        );
+        return;
+    }
     flow_engine_log(
         "info",
         Some(&flow_id),
@@ -1958,9 +1995,7 @@ async fn listen_usb(
             // "remove" flow's deadman-switch actions.
             if let Some(stdout) = child.stdout.take() {
                 use futures::stream::{FuturesUnordered, StreamExt};
-                use tokio::io::{AsyncBufReadExt, BufReader};
-                let reader = BufReader::new(stdout);
-                let mut lines = reader.lines();
+                let mut lines = flow_watchers::Lines::new(stdout);
 
                 let mut pending_notify: HashMap<String, Arc<Notify>> = HashMap::new();
                 let mut pending_fires = FuturesUnordered::new();
@@ -1975,13 +2010,10 @@ async fn listen_usb(
                         break;
                     }
                     tokio::select! {
-                        line = lines.next_line(), if stdout_open => {
-                            let line = match line {
-                                Ok(Some(line)) => line,
-                                _ => {
-                                    stdout_open = false;
-                                    continue;
-                                }
+                        line = lines.next(), if stdout_open => {
+                            let Some(line) = line else {
+                                stdout_open = false;
+                                continue;
                             };
                             if let Some(message) = line.strip_prefix("FLOW_ERROR|") {
                                 let message = format!("USB watcher: {message}");
@@ -2561,11 +2593,9 @@ async fn listen_process_event(
     {
         Ok(mut child) => {
             if let Some(stdout) = child.stdout.take() {
-                use tokio::io::{AsyncBufReadExt, BufReader};
-                let reader = BufReader::new(stdout);
-                let mut lines = reader.lines();
+                let mut lines = flow_watchers::Lines::new(stdout);
 
-                while let Ok(Some(line)) = lines.next_line().await {
+                while let Some(line) = lines.next().await {
                     if let Some(message) = line.strip_prefix("FLOW_ERROR|") {
                         reported = true;
                         record_listener_error(
