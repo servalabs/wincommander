@@ -482,8 +482,9 @@ function Test-PathWritableOnlyByTrustedPrincipals {
 }
 
 # The installer runs elevated (often as SYSTEM) and hands this interpreter the
-# pinned package set, so an interpreter is used only when a standard user could
-# not have planted or altered it: the file and every parent directory are
+# pinned package set, and Privacy Shield may run it elevated, so an interpreter
+# is used only when a standard user could not have planted or altered it: the
+# file and every parent directory are
 # writable only by SYSTEM, Administrators or TrustedInstaller, and the file
 # carries a valid Authenticode signature from the Python Software Foundation.
 # Anything else counts as "Python not found", and the existing install path

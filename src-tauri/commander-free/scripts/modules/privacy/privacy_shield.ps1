@@ -6,21 +6,25 @@
 
 function Resolve-PythonPath {
     # mediapipe requires Python <= 3.12. This function only returns a 3.12.x interpreter.
-    # Refresh PATH to catch new installations
-    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
-    
+    # The installer's choice comes first, so the detector runs the Python that holds the
+    # pinned packages. Find-Python312Exe also refreshes PATH for the lookup below.
+    $python = Find-Python312Exe
+    # An elevated run uses only an interpreter that passes the installer's trust check.
+    # Otherwise the detector has only this user's rights, so a per-user Python is fine.
+    if ($python -or (Test-IsAdmin)) { return $python }
+
     # Helper: returns $true only if exe reports Python 3.12.x
     function Test-IsPy312 { param([string]$Exe)
         if (-not (Test-Path $Exe -ErrorAction SilentlyContinue)) { return $false }
         if ($Exe -match 'WindowsApps') { return $false }
-        try { $v = & $Exe --version 2>&1 | Out-String; return ($v -match 'Python 3\.12\.') } catch { return $false }
+        return ((Get-PythonVersionText $Exe) -match 'Python 3\.12\.')
     }
 
     # 1. Well-known Python 3.12 directories (highest priority)
     $candidates = @(
         "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
         "$env:ProgramFiles\Python312\python.exe",
-        "$env:ProgramFiles(x86)\Python312\python.exe",
+        "${env:ProgramFiles(x86)}\Python312\python.exe",
         "C:\Python312\python.exe"
     )
     foreach ($c in $candidates) { if (Test-IsPy312 $c) { return $c } }
@@ -39,7 +43,7 @@ function Resolve-PythonPath {
 
     # 3. Walk PATH - skip anything that isn't 3.12
     foreach ($dir in ($env:Path -split ';')) {
-        if ($dir -match 'WindowsApps') { continue }
+        if ([string]::IsNullOrWhiteSpace($dir) -or $dir -match 'WindowsApps') { continue }
         $exe = Join-Path $dir 'python.exe'
         if (Test-IsPy312 $exe) { return $exe }
     }
@@ -590,7 +594,9 @@ function Start-PrivacyShield {
 
         # Installation belongs to the explicit AI-runtime installer. Starting
         # protection must not block its policy mutex on hidden pip downloads.
-        & $pythonExe -c 'import mediapipe, cv2, PyQt6, numpy, PIL' *>$null
+        # -E -P, as the installer runs pip: PYTHON* variables and the working directory
+        # must not decide what this interpreter imports.
+        & $pythonExe -E -P -c 'import mediapipe, cv2, PyQt6, numpy, PIL' *>$null
         Write-PrivacyShieldDebugStage 'dependencies'
         if ($LASTEXITCODE -ne 0) {
             return @{ error = $true; message = 'Privacy Shield AI runtime is incomplete. Install or repair the AI runtime, then try again.'; cameraStatus = $status.cameraStatus; shieldLifecycle = 'stopped'; diagnosticCode = 'runtime_dependency_missing' }
@@ -1688,6 +1694,7 @@ if __name__ == "__main__":
 
         $runId = [guid]::NewGuid().ToString('N')
         $pythonArgs = @(
+            "-E", "-P",
             "-",
             "$shieldProcessMarker",
             "--run-id", "$runId",
