@@ -348,44 +348,14 @@ fn handle_distress_match(phrase: DistressPhrase) {
     // only through this gated distress path.  See SAFETY CONTRACT in
     // f6_orchestrator.rs.
     if phrase.mode == "reboot_usb" {
-        tauri::async_runtime::spawn(async {
-            // Read arming flags fresh from settings at fire time.
-            let (enabled, rtu_enabled) = crate::settings::read_settings()
-                .map(|s| {
-                    let sd = &s.ideal.privacy.self_destruct;
-                    (sd.enabled, sd.reboot_to_usb_enabled)
-                })
-                .unwrap_or((None, None));
-
-            match crate::f6_orchestrator::build_production_deps() {
-                Ok(deps) => {
-                    match crate::f6_orchestrator::execute_reboot_to_usb_wipe(
-                        enabled,
-                        rtu_enabled,
-                        deps,
-                    ) {
-                        Ok(_) => {
-                            crate::log_message(
-                                "info",
-                                "[Distress] F6 reboot-to-USB wipe completed",
-                            );
-                        }
-                        Err(e) => {
-                            crate::log_message(
-                                "error",
-                                &format!("[Distress] F6 reboot-to-USB wipe failed: {e}"),
-                            );
-                        }
-                    }
-                }
-                Err(e) => {
-                    crate::log_message(
-                        "error",
-                        &format!("[Distress] F6 build_production_deps failed: {e}"),
-                    );
-                }
-            }
-        });
+        // The plan is captured here, once; the erasers never read settings again.
+        drop(crate::f6_orchestrator::spawn_reboot_to_usb(|| {
+            let plan = crate::f6_orchestrator::F6Plan::at_fire_time();
+            let (enabled, rtu_enabled) = (plan.enabled, plan.reboot_to_usb_enabled);
+            let deps = crate::f6_orchestrator::build_production_deps(plan)
+                .map_err(|e| format!("build_production_deps: {e}"))?;
+            Ok((enabled, rtu_enabled, deps))
+        }));
     }
 
     if let Some(app) = APP_HANDLE.lock().unwrap().clone() {
