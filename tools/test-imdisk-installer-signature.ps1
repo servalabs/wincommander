@@ -5,9 +5,11 @@ $source = Join-Path $PSScriptRoot '../src-tauri/commander-free/scripts/core/util
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-$node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-ImDiskInstallerSignature' }, $true)
-if ($null -eq $node) { throw 'Missing function Test-ImDiskInstallerSignature' }
-. ([scriptblock]::Create($node.Extent.Text))
+foreach ($name in @('ConvertFrom-X500DistinguishedName', 'Test-X500SubjectCommonName', 'Test-ImDiskInstallerSignature')) {
+    $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    if ($null -eq $node) { throw "Missing function $name" }
+    . ([scriptblock]::Create($node.Extent.Text))
+}
 
 # Written with code points so the file stays plain ASCII under Windows PowerShell 5.1.
 $a = [string][char]0x00C5
@@ -43,7 +45,34 @@ Assert-Rejected 'pinned name only in O=' (New-Signature 'Valid' "CN=Example Soft
 Assert-Rejected 'pinned name with a prefix' (New-Signature 'Valid' "CN=Fake $publisher, C=SE")
 Assert-Rejected 'pinned name with a suffix' (New-Signature 'Valid' "CN=$publisher Ltd, C=SE")
 Assert-Rejected 'pinned name inside another attribute' (New-Signature 'Valid' "OU=XCN=$publisher, C=SE")
+# The pinned text hidden inside a longer subject must not pass.
+Assert-Rejected 'pinned text after an escaped comma in another value' (New-Signature 'Valid' "O=Example\, CN=$publisher, CN=Example Software Ltd, C=SE")
+Assert-Rejected 'pinned text inside a quoted value' (New-Signature 'Valid' "OU=`"x, CN=$publisher, y`", CN=Example Software Ltd, C=SE")
+Assert-Rejected 'pinned text inside a quoted CN' (New-Signature 'Valid' "CN=`"Example, CN=$publisher`", C=SE")
+Assert-Rejected 'pinned text with another letter in place of the accents' (New-Signature 'Valid' 'CN=LAGERKVIST TEKNISK RADGIVNING I BORAS HB, C=SE')
+Assert-Rejected 'pinned text with wildcard-matched characters' (New-Signature 'Valid' 'CN=LAGERKVIST TEKNISK RXDGIVNING I BORYS HB, C=SE')
+Assert-Rejected 'different case' (New-Signature 'Valid' "CN=$($publisher.ToLowerInvariant()), C=SE")
+Assert-Rejected 'two common names, one pinned' (New-Signature 'Valid' "CN=$publisher, CN=Example Software Ltd, C=SE")
+Assert-Rejected 'pinned CN in the same RDN as another CN' (New-Signature 'Valid' "OU=x+CN=$publisher, CN=Example Software Ltd")
+Assert-Rejected 'pinned name only as an OU' (New-Signature 'Valid' "OU=$publisher, CN=Example Software Ltd")
+Assert-Rejected 'trailing text after a quoted value' (New-Signature 'Valid' "CN=`"$publisher`"x, C=SE")
+Assert-Rejected 'unterminated quote' (New-Signature 'Valid' "CN=`"$publisher, C=SE")
+Assert-Rejected 'malformed subject' (New-Signature 'Valid' "CN$publisher")
+Assert-Rejected 'unparseable bytes value' (New-Signature 'Valid' 'CN=#0C0141, C=SE')
 Assert-Rejected 'empty subject' (New-Signature 'Valid' '')
+
+# Other valid spellings of the same CN are accepted.
+Assert-Accepted 'quoted CN' (New-Signature 'Valid' "CN=`"$publisher`", C=SE")
+Assert-Accepted 'escaped hex bytes' (New-Signature 'Valid' 'CN=LAGERKVIST TEKNISK R\C3\85DGIVNING I BOR\C3\85S HB, C=SE')
+Assert-Accepted 'semicolon separated' (New-Signature 'Valid' "O=Example; CN=$publisher; C=SE")
+Assert-Accepted 'no spaces after commas' (New-Signature 'Valid' "O=Example,CN=$publisher,C=SE")
+Assert-Accepted 'decomposed accents' (New-Signature 'Valid' ("CN=" + $publisher.Replace([string][char]0x00C5, "A$([char]0x030A)") + ', C=SE'))
+
+# The parser itself.
+$parsed = ConvertFrom-X500DistinguishedName 'CN="A, B", O=C\, D+OU=E, C=SE'
+if ($parsed.Count -ne 4 -or $parsed[0].Value -ne 'A, B' -or $parsed[1].Value -ne 'C, D' -or $parsed[2].Type -ne 'OU' -or $parsed[1].Rdn -ne $parsed[2].Rdn -or $parsed[3].Rdn -ne ($parsed[2].Rdn + 1)) { throw 'Subject parsing is wrong.' }
+if ($null -ne (ConvertFrom-X500DistinguishedName 'CN=a,')) { throw 'A trailing comma must be rejected.' }
+if ($null -ne (ConvertFrom-X500DistinguishedName $null)) { throw 'A null subject must be rejected.' }
 Assert-Rejected 'no signer certificate' (New-Signature 'Valid' $null)
 foreach ($status in @('NotSigned', 'HashMismatch', 'NotTrusted', 'UnknownError', 'NotSupportedFileFormat', 'Incompatible')) {
     Assert-Rejected "status $status with the pinned CN" (New-Signature $status "CN=$publisher, C=SE")

@@ -329,6 +329,170 @@ function Invoke-WcProcessWithTimeout {
     }
 }
 
+# ── Trust helpers for third-party executables ────────────────────────────────
+# Splits an X.500 distinguished name (the text form of a certificate subject)
+# into its attributes: one { Type; Value; Rdn } object each. Handles the
+# Windows form (comma separated, values with special characters in double
+# quotes, quote doubled) and the RFC 4514 form (backslash escapes, \XX bytes,
+# '+' for several attributes in one RDN). Returns $null for anything it does
+# not fully understand, so callers fail closed.
+function ConvertFrom-X500DistinguishedName {
+    param([AllowNull()][AllowEmptyString()][string]$Subject)
+
+    if ([string]::IsNullOrWhiteSpace($Subject)) { return $null }
+    $attributes = New-Object System.Collections.Generic.List[object]
+    $length = $Subject.Length
+    $i = 0
+    $rdn = 0
+    while ($true) {
+        while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
+        $typeStart = $i
+        while ($i -lt $length -and $Subject[$i] -ne '=') {
+            if (',;+"\'.Contains([string]$Subject[$i])) { return $null }
+            $i++
+        }
+        if ($i -ge $length) { return $null }
+        $type = $Subject.Substring($typeStart, $i - $typeStart).Trim()
+        if ($type -notmatch '^(?:[A-Za-z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)$') { return $null }
+        $i++
+        while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
+
+        $value = New-Object System.Text.StringBuilder
+        if ($i -lt $length -and $Subject[$i] -eq '"') {
+            $i++
+            $closed = $false
+            while ($i -lt $length) {
+                $c = $Subject[$i]
+                if ($c -eq '"') {
+                    if ($i + 1 -lt $length -and $Subject[$i + 1] -eq '"') { [void]$value.Append('"'); $i += 2; continue }
+                    $i++
+                    $closed = $true
+                    break
+                }
+                if ($c -eq '\' -and $i + 1 -lt $length) { $i++; $c = $Subject[$i] }
+                [void]$value.Append($c)
+                $i++
+            }
+            if (-not $closed) { return $null }
+            while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
+            if ($i -lt $length -and -not ',;+'.Contains([string]$Subject[$i])) { return $null }
+        }
+        else {
+            $keep = 0
+            $pending = New-Object System.Collections.Generic.List[byte]
+            while ($i -lt $length) {
+                $c = $Subject[$i]
+                if (',;+'.Contains([string]$c)) { break }
+                if ($c -eq '"') { return $null }
+                if ($c -eq '\') {
+                    if ($i + 1 -ge $length) { return $null }
+                    if ($i + 2 -lt $length -and $Subject.Substring($i + 1, 2) -match '^[0-9A-Fa-f]{2}$') {
+                        $pending.Add([Convert]::ToByte($Subject.Substring($i + 1, 2), 16))
+                        $i += 3
+                        continue
+                    }
+                    if ($pending.Count) { [void]$value.Append([Text.Encoding]::UTF8.GetString($pending.ToArray())); $pending.Clear() }
+                    [void]$value.Append($Subject[$i + 1])
+                    $i += 2
+                    $keep = $value.Length
+                    continue
+                }
+                if ($pending.Count) { [void]$value.Append([Text.Encoding]::UTF8.GetString($pending.ToArray())); $pending.Clear(); $keep = $value.Length }
+                [void]$value.Append($c)
+                if ($c -ne ' ') { $keep = $value.Length }
+                $i++
+            }
+            if ($pending.Count) { [void]$value.Append([Text.Encoding]::UTF8.GetString($pending.ToArray())); $keep = $value.Length }
+            $value.Length = $keep
+        }
+
+        $attributes.Add([pscustomobject]@{ Type = $type; Value = $value.ToString(); Rdn = $rdn })
+        if ($i -ge $length) { break }
+        if ($Subject[$i] -ne '+') { $rdn++ }
+        $i++
+    }
+    return , $attributes.ToArray()
+}
+
+# True only when the subject has exactly one common-name (CN) attribute and its
+# value equals the expected name exactly (ordinal, case sensitive, Unicode
+# composition normalised). No substring or pattern matching, so a longer name,
+# a name inside another attribute, or a second CN can never pass.
+function Test-X500SubjectCommonName {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Subject,
+        [Parameter(Mandatory = $true)][string]$ExpectedCommonName
+    )
+
+    $attributes = ConvertFrom-X500DistinguishedName -Subject $Subject
+    if ($null -eq $attributes) { return $false }
+    $names = @($attributes | Where-Object { $_.Type -ieq 'CN' -or $_.Type -eq '2.5.4.3' })
+    if ($names.Count -ne 1) { return $false }
+    $form = [Text.NormalizationForm]::FormC
+    return [string]::Equals($names[0].Value.Normalize($form), $ExpectedCommonName.Normalize($form), [StringComparison]::Ordinal)
+}
+
+# True when a file can be trusted not to change under a privileged caller: the
+# file and every parent directory are owned by, and writable only by, SYSTEM,
+# Administrators or TrustedInstaller. Any other principal (Users, Authenticated
+# Users, Everyone, or a named account) holding a right that can change the
+# item's content, delete it, delete it through its parent, or change its
+# permissions or owner makes the answer $false; so does a missing item, a
+# network path, a reparse point other than a junction or symbolic link, or
+# anything unreadable. A junction or symbolic link is followed: its target and
+# the target's parents must pass the same check. Creating a NEW entry in a
+# directory more than one level above the file cannot swap an existing item,
+# so those create-only rights are ignored there; they still count for the
+# file's own directory (a planted library or settings file).
+function Test-PathWritableOnlyByTrustedPrincipals {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$StartDepth = 0,
+        [int]$LinkDepth = 0
+    )
+
+    try {
+        if ($LinkDepth -gt 4) { return $false }
+        $full = [IO.Path]::GetFullPath($Path)
+        if (-not ($full -match '^[A-Za-z]:\\')) { return $false }
+        $trusted = @(
+            'S-1-5-18', 'S-1-5-32-544',
+            'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+            'S-1-3-0'
+        )
+        # WriteData(create file), AppendData(create folder), DeleteSubdirectoriesAndFiles,
+        # Delete, ChangePermissions, TakeOwnership, GenericAll, GenericWrite.
+        $replaceMask = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+        $ancestorMask = $replaceMask -band (-bnot (0x2 -bor 0x4))
+        $current = $full
+        $depth = $StartDepth
+        while ($current) {
+            $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $target = @($item.Target)[0]
+                if (@('Junction', 'SymbolicLink') -notcontains [string]$item.LinkType -or [string]::IsNullOrWhiteSpace([string]$target)) { return $false }
+                $target = ([string]$target) -replace '^\\\?\?\\', ''
+                if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path ([IO.Path]::GetDirectoryName($current)) $target }
+                if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $target -StartDepth $depth -LinkDepth ($LinkDepth + 1))) { return $false }
+            }
+            $acl = Get-Acl -LiteralPath $current -ErrorAction Stop
+            $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+            if ($null -eq $owner -or $owner.Value -notin $trusted) { return $false }
+            $mask = if ($depth -gt 1) { $ancestorMask } else { $replaceMask }
+            foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+                if ($rule.AccessControlType -ne 'Allow') { continue }
+                if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+                if ($rule.IdentityReference.Value -in $trusted) { continue }
+                if ([int]$rule.FileSystemRights -band $mask) { return $false }
+            }
+            $current = [IO.Path]::GetDirectoryName($current)
+            $depth++
+        }
+        return $true
+    }
+    catch { return $false }
+}
+
 # ── RAM-disk engine installer (shared by vault/ramdisks.ps1 and
 # dependencies/dependencies.ps1; both modules load independently, so the
 # shared code lives in core). ─────────────────────────────────────────────
@@ -340,7 +504,9 @@ function Test-ImDiskInstallerSignature {
 
     # Subject CN of the signer on https://www.ltr-data.se/files/imdiskinst.exe,
     # confirmed from a real download (Authenticode status Valid, 2026-11-19).
-    $expectedSignerPattern = '(?:^|,\s*)CN=LAGERKVIST TEKNISK R.DGIVNING I BOR.S HB(?:,|$)'
+    # Compared exactly against the parsed CN (never a pattern or substring). Built
+    # from code points so the file's encoding cannot change the letters.
+    $expectedSignerName = 'LAGERKVIST TEKNISK R' + [char]0x00C5 + 'DGIVNING I BOR' + [char]0x00C5 + 'S HB'
 
     try {
         $signature = Get-AuthenticodeSignature -FilePath $Path -ErrorAction Stop
@@ -348,7 +514,7 @@ function Test-ImDiskInstallerSignature {
         return "Could not verify the installer signature: $($_.Exception.Message)"
     }
     $signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
-    if ($signature.Status -ne 'Valid' -or $signer -notmatch $expectedSignerPattern) {
+    if ($signature.Status -ne 'Valid' -or -not (Test-X500SubjectCommonName -Subject $signer -ExpectedCommonName $expectedSignerName)) {
         return 'The downloaded RAM Disk Engine installer does not have a valid signature from the expected publisher. It was not run.'
     }
     return $null
