@@ -305,34 +305,70 @@ function Test-WingetDependencyInstalled {
     return @{ installed = $installed; version = $version; missing = @() }
 }
 
+# The installer runs elevated (often as SYSTEM) and hands this interpreter the
+# pinned package set, so an interpreter is used only when a standard user could
+# not have planted or altered it: the file and every parent directory are
+# writable only by SYSTEM, Administrators or TrustedInstaller, and the file
+# carries a valid Authenticode signature from the Python Software Foundation.
+# Anything else counts as "Python not found", and the existing install path
+# (a machine-wide install) takes over.
+function Test-TrustedPythonExe {
+    param([string]$Exe)
+    if ([string]::IsNullOrWhiteSpace($Exe)) { return $false }
+    # A full drive path only: a drive-relative or rootless path would resolve differently
+    # for the checks and for the launch.
+    if ($Exe -notmatch '^[A-Za-z]:\\') { return $false }
+    if ($Exe -match 'WindowsApps') { return $false }
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf -ErrorAction SilentlyContinue)) { return $false }
+    try {
+        if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $Exe)) { return $false }
+        # The interpreter also imports from these folders next to it.
+        $installDir = [IO.Path]::GetDirectoryName($Exe)
+        foreach ($sub in @('Lib', 'DLLs', 'Lib\site-packages')) {
+            $dir = Join-Path $installDir $sub
+            if ((Test-Path -LiteralPath $dir -PathType Container -ErrorAction SilentlyContinue) -and
+                -not (Test-PathWritableOnlyByTrustedPrincipals -Path $dir -StartDepth 1)) { return $false }
+        }
+        # Every library, extension module and startup/config file beside the interpreter.
+        foreach ($item in @(Get-ChildItem -LiteralPath $installDir -File -Force -ErrorAction Stop |
+                Where-Object { $_.Name -match '\.(dll|pyd|zip|_pth)$' -or $_.Name -ieq 'pyvenv.cfg' })) {
+            if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $item.FullName)) { return $false }
+        }
+        $signature = Get-AuthenticodeSignature -FilePath $Exe -ErrorAction Stop
+        if ($null -eq $signature -or $signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { return $false }
+        return [bool](Test-X500SubjectCommonName -Subject $signature.SignerCertificate.Subject -ExpectedCommonName 'Python Software Foundation')
+    }
+    catch { return $false }
+}
+
+function Get-PythonVersionText {
+    param([string]$Exe)
+    try { return (& $Exe --version 2>&1 | Out-String) } catch { return '' }
+}
+
 function Find-Python312Exe {
     # Refresh PATH to catch new installs
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 
-    # Helper: validate an exe is real Python 3.12.x (not Store stub, not 3.13+)
+    # Helper: validate an exe is a trusted, real Python 3.12.x (not Store stub,
+    # not 3.13+). The trust check runs BEFORE the exe is executed.
     function Test-IsPython312 {
         param([string]$Exe)
-        if (-not (Test-Path $Exe)) { return $false }
-        if ($Exe -match "WindowsApps") { return $false }
-        try {
-            $out = & $Exe --version 2>&1 | Out-String
-            if ($out -match 'Python (3\.12\.\d+)') { return $true }
-        }
-        catch {}
-        return $false
+        if (-not (Test-TrustedPythonExe $Exe)) { return $false }
+        return ((Get-PythonVersionText $Exe) -match 'Python (3\.12\.\d+)')
     }
 
     # 1. Check well-known Python 3.12 install directories first. These paths
-    # contain "Python312" verbatim — version is implicit, no need to spawn the
-    # exe just to read its --version output. File existence is enough.
+    # contain "Python312" verbatim, so the version is implicit and the exe is
+    # not spawned just to read it; it must still pass the trust check.
     $fixedCandidates = @(
         "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
         "$env:ProgramFiles\Python312\python.exe",
-        "$env:ProgramFiles(x86)\Python312\python.exe",
+        "${env:ProgramFiles(x86)}\Python312\python.exe",
         "C:\Python312\python.exe"
     )
     foreach ($c in $fixedCandidates) {
-        if (Test-Path $c -ErrorAction SilentlyContinue) { return $c }
+        if (Test-TrustedPythonExe $c) { return $c }
     }
 
     # 2. Walk PATH entries looking for a python.exe that reports 3.12. Only
@@ -341,6 +377,7 @@ function Find-Python312Exe {
     foreach ($dir in ($env:Path -split ';')) {
         if ([string]::IsNullOrWhiteSpace($dir)) { continue }
         if ($dir -match 'WindowsApps') { continue }
+        if ($dir -notmatch '^[A-Za-z]:\\') { continue }
         $candidate = Join-Path $dir 'python.exe'
         if (Test-IsPython312 $candidate) { return $candidate }
     }
