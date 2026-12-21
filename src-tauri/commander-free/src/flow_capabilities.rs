@@ -329,16 +329,27 @@ fn check_webhook_listener(tailscale_status: CapabilityStatus) -> CapabilityCheck
     }
 }
 
-/// Privacy Shield event bus for CameraTrigger. CameraTrigger is still
-/// rejected by flow validation (tracked in the private roadmap), so this check
-/// always reports Fail until camera-specific events are emitted and the
-/// trigger is enabled.
+/// Privacy Shield event bus for camera and gaze triggers. Privacy Shield
+/// publishes its detections while it is on, so the bus is healthy exactly when
+/// its detection reader is running.
 fn check_privacy_shield_bus() -> CapabilityCheck {
+    privacy_shield_bus_check(crate::backend::privacy_shield_reader_active())
+}
+
+fn privacy_shield_bus_check(reader_active: bool) -> CapabilityCheck {
     CapabilityCheck {
         id: "privacy-shield-bus".to_string(),
         label: "Privacy Shield event bus".to_string(),
-        status: CapabilityStatus::Fail,
-        detail: "Privacy Shield doesn't emit events yet — CameraTrigger flows cannot fire. Tracked as `flows.fix-camera` in the roadmap.".to_string(),
+        status: if reader_active {
+            CapabilityStatus::Ok
+        } else {
+            CapabilityStatus::Warn
+        },
+        detail: if reader_active {
+            String::new()
+        } else {
+            "Privacy Shield is off. Camera and gaze flows can fire only while it is on.".to_string()
+        },
     }
 }
 
@@ -358,6 +369,7 @@ fn block_requirements() -> HashMap<&'static str, Vec<&'static str>> {
     m.insert("LidCloseTrigger", vec!["windows-platform"]);
     m.insert("WebhookTrigger", vec!["tailscale-up", "webhook-listener"]);
     m.insert("CameraTrigger", vec!["privacy-shield-bus"]);
+    m.insert("GazeTrigger", vec!["privacy-shield-bus"]);
     m.insert("ScheduleTrigger", vec![]); // cron is pure-Rust
     m.insert("NetworkTrigger", vec!["tailscale-up"]);
     m.insert("FileTrigger", vec!["fs-watcher"]);
@@ -429,7 +441,7 @@ pub async fn probe_flow_capabilities() -> Result<CapabilityReport, String> {
     let usb = check_usb_watcher().await;
 
     // Order chosen for the dialog: platform → mesh → input → fs →
-    // peripherals → derived listeners → known-broken.
+    // peripherals → derived listeners → Privacy Shield.
     let checks = vec![
         windows,
         tailscale,
@@ -505,5 +517,27 @@ mod tests {
         assert_eq!(m.get("ScheduleTrigger").map(String::as_str), Some("ok"));
     }
 
+    #[test]
+    fn privacy_shield_bus_follows_the_detection_reader() {
+        let on = privacy_shield_bus_check(true);
+        assert_eq!(on.status, CapabilityStatus::Ok);
+        assert!(on.detail.is_empty());
+        let off = privacy_shield_bus_check(false);
+        assert_eq!(off.status, CapabilityStatus::Warn);
+        assert!(off.detail.contains("Privacy Shield is off"));
+    }
 
+    #[test]
+    fn camera_and_gaze_flows_are_ready_exactly_when_the_bus_is() {
+        for (active, expected) in [(true, "ok"), (false, "warn")] {
+            let readiness = rollup_block_readiness(&[privacy_shield_bus_check(active)]);
+            for block in ["CameraTrigger", "GazeTrigger"] {
+                assert_eq!(
+                    readiness.get(block).map(String::as_str),
+                    Some(expected),
+                    "{block}"
+                );
+            }
+        }
+    }
 }

@@ -7793,6 +7793,12 @@ static SHIELD_READER_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 static SHIELD_READER_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// True while Privacy Shield is on and its detection reader is publishing
+/// `privacy-shield-event` for Flows.
+pub(crate) fn privacy_shield_reader_active() -> bool {
+    SHIELD_READER_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Runtime-only rate gate for media-free Fleet attention alerts. Local privacy
 /// enforcement must never depend on network policy, so the gate is applied
 /// only immediately before the Pro/Fleet dispatch. `0` is deliberately the
