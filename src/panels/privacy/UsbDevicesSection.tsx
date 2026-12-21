@@ -17,6 +17,8 @@ import { showError, showSuccess } from '../../utils/toast';
 import { useUsbHidApproval } from '../../context/UsbHidApprovalContext';
 import { DEFAULT_USB_HID_APPROVAL_TTL_SECS } from '../../lib/usbHidApproval';
 import UsbHidApprovalGateSettings from './UsbHidApprovalGateSettings';
+import UsbPolicyBlockSetting from './UsbPolicyBlockSetting';
+import { liftUsbPolicyBlock } from '../../hooks/useUsbPolicyBlock';
 import { newDiagnosticOperationId, recordDiagnostic } from '../../lib/diagnostics';
 import { changeUsbPreference, compareUsbTimelineEvents, isCurrentUsbSession, matchUsbVolume, usbEventState, usbMonitorPresentation, usbPolicyReceiptVerified, usbPolicyTimelineRows, usbReadOnlyPolicyReceiptVerified, usbVolumeAccessState, usbWindowsDeviceState } from '../../lib/usbTimeline';
 import type { UsbObservedEvent } from '../../lib/usbTimeline';
@@ -343,7 +345,7 @@ function isToday(value: string): boolean {
 export default function UsbDevicesSection() {
   const { hasPaid, isLoading: entitlementLoading } = useEntitlements();
   const advancedAvailable = hasPaid && !entitlementLoading;
-  const { appSettings, patchAppSettings } = useAppState();
+  const { appSettings, patchAppSettings, refreshSettings } = useAppState();
   const requestConfirm = useAppConfirm();
   const { status: hidApprovalStatus, start: startHidApprovalGate, stop: stopHidApprovalGate } = useUsbHidApproval();
 
@@ -381,6 +383,7 @@ export default function UsbDevicesSection() {
 
   const hidApprovalGateEnabled = appSettings?.ideal?.privacy?.usbSecurity?.hidApprovalGateEnabled === true;
   const masterEnabled = appSettings?.ideal?.privacy?.usbSecurity?.monitorEnabled === true;
+  const policyBlockSaved = appSettings?.ideal?.privacy?.usbSecurity?.policyBlockEnabled === true;
   // The monitor can be running while its next-start preference is still off.
   // Runtime controls must follow the observed process state, not that saved preference.
   const protectionActive = status.running;
@@ -686,6 +689,8 @@ export default function UsbDevicesSection() {
             invoke('stop_usb_autosandbox'),
             invoke('stop_usb_hid_approval_gate'),
           ]);
+          // Awaited on its own: a block that could not be lifted must be said.
+          if (policyBlockSaved && await liftUsbPolicyBlock()) await refreshSettings();
         }
       }, () => patchAppSettings({ ideal: { privacy: { usbSecurity: { monitorEnabled: on } } } }), refresh);
     } catch (reason) {
@@ -695,7 +700,7 @@ export default function UsbDevicesSection() {
     } finally {
       setBusy(false);
     }
-  }, [patchAppSettings, recordUsbFailure, refresh]);
+  }, [patchAppSettings, policyBlockSaved, recordUsbFailure, refresh, refreshSettings]);
 
   const toggleNotify = useCallback(async (on: boolean) => {
     setBusy(true);
@@ -1217,6 +1222,9 @@ export default function UsbDevicesSection() {
             </TierGate>
           </div>
         </details>
+
+        {/* Outside the tier gate: a lapsed licence must still be able to lift the block. */}
+        <UsbPolicyBlockSetting hasPaid={advancedAvailable} proInstalled={proInstalled} armed={protectionActive} />
 
         <TierGate
           tier="paid"

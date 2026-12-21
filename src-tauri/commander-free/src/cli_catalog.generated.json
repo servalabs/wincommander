@@ -9582,7 +9582,9 @@
       "transport": "tauri",
       "registered": true,
       "debugOnly": false,
-      "frontendReferences": []
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
+      ]
     },
     {
       "id": "tauri:get_print_audit_log",
@@ -11590,6 +11592,16 @@
       ]
     },
     {
+      "id": "tauri:set_usb_policy_block",
+      "name": "set_usb_policy_block",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
+      ]
+    },
+    {
       "id": "tauri:set_usb_volume_readonly",
       "name": "set_usb_volume_readonly",
       "transport": "tauri",
@@ -12070,6 +12082,16 @@
       ]
     },
     {
+      "id": "tauri:stop_usb_policy_block",
+      "name": "stop_usb_policy_block",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
+      ]
+    },
+    {
       "id": "tauri:stop_wifi_guard",
       "name": "stop_wifi_guard",
       "transport": "tauri",
@@ -12383,6 +12405,16 @@
       "debugOnly": false,
       "frontendReferences": [
         "src/panels/privacy/UsbDevicesSection.tsx"
+      ]
+    },
+    {
+      "id": "tauri:usb_policy_block_status",
+      "name": "usb_policy_block_status",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
       ]
     },
     {
