@@ -779,7 +779,7 @@ function AppContent({ splashDone, onSplashComplete }: {
   const usbHidApprovalGateEnabled = usbSecurity?.hidApprovalGateEnabled === true;
   const usbHidApprovalTtlSecs = usbSecurity?.hidApprovalTtlSecs;
   const usbSecurityConfigured = usbSecurity !== undefined;
-  useUsbPolicyBlockLapse(entitlementLoading, hasPaid, usbSecurity?.policyBlockEnabled === true, patchAppSettings);
+  useUsbPolicyBlockLapse(hasPaid, usbSecurity?.policyBlockEnabled === true, appState.refreshSettings);
   const usbRearmFailureRef = useRef<string | null>(null);
   useEffect(() => {
     // A missing legacy setting must not leave a previously armed Pro monitor

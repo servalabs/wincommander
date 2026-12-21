@@ -1,7 +1,8 @@
 // What the "block removable storage by Windows policy" switch may say and do.
-// The sidecar holds the setting and reads Windows back; the saved preference is
-// only a stand-in for the times it cannot be asked.
-export const USB_POLICY_BLOCK_SETTING = "privacy.usbSecurity.policyBlockEnabled";
+// The sidecar holds the setting and reads Windows back. The saved preference,
+// written by the app's own commands, stands in when the sidecar cannot be asked.
+
+export const USB_POLICY_BLOCK_SETTING = "ideal.privacy.usbSecurity.policyBlockEnabled";
 
 export interface UsbPolicyBlockStatus {
   policyBlock: boolean;
@@ -14,6 +15,35 @@ export interface UsbPolicyBlockStatus {
   };
 }
 
+/** The registry policy lock on the setting, as `get_policy_lock` reports it. */
+export interface UsbPolicyLock {
+  locked?: boolean;
+  confirmed?: boolean;
+  value?: unknown;
+}
+
+/**
+ * Whether an administrator refuses this change. A lock keeps a value (the forced
+ * one, else the recorded one) and only a change away from it is refused. The
+ * commands apply the same rule.
+ */
+export function adminRefuses(
+  enabling: boolean,
+  lock: UsbPolicyLock | null,
+  managedPaths: readonly string[],
+  recorded: boolean,
+): boolean {
+  if (lock?.confirmed === false) return true;
+  const bare = (path: string) => path.replace(/^ideal\./, "");
+  const setting = bare(USB_POLICY_BLOCK_SETTING);
+  const managed = managedPaths.some((path) => {
+    const locked = bare(path);
+    return locked === "" || locked === "ideal" || setting === locked || setting.startsWith(`${locked}.`);
+  });
+  if (!managed && lock?.locked !== true) return false;
+  return (typeof lock?.value === "boolean" ? lock.value : recorded) !== enabling;
+}
+
 export interface UsbPolicyBlockInput {
   status: UsbPolicyBlockStatus | null;
   readError: string | null;
@@ -21,7 +51,8 @@ export interface UsbPolicyBlockInput {
   hasPaid: boolean;
   proInstalled: boolean;
   armed: boolean;
-  adminLocked: boolean;
+  adminRefusesOn: boolean;
+  adminRefusesOff: boolean;
 }
 
 export interface UsbPolicyBlockView {
@@ -55,10 +86,11 @@ function windowsState(input: UsbPolicyBlockInput, on: boolean): Pick<UsbPolicyBl
     : { state: "Off, but Windows still reports removable disks blocked", tone: "warning" };
 }
 
+// Arming is a panel rule like the other advanced controls, not a command check.
 function turnOnRefusal(input: UsbPolicyBlockInput): string | null {
   if (!input.proInstalled) return "Install WinCommander Pro to use this.";
   if (!input.hasPaid) return "Needs an active WinCommander Pro licence.";
-  if (input.adminLocked) return "Managed by your administrator.";
+  if (input.adminRefusesOn) return "Managed by your administrator.";
   if (!input.status) return input.readError ?? "Its current state has not been read yet.";
   if (input.status.allowListInUse) {
     return "Clear the USB allow-list first. Windows cannot make an exception for a trusted drive.";
@@ -72,7 +104,7 @@ export function describeUsbPolicyBlock(input: UsbPolicyBlockInput): UsbPolicyBlo
   // Turning off never waits for a licence, an armed monitor or a readable state.
   const cannotTurnOff = !input.proInstalled
     ? "Install WinCommander Pro to change this."
-    : input.adminLocked && input.hasPaid
+    : input.adminRefusesOff && input.hasPaid
       ? "Managed by your administrator."
       : null;
   return {
@@ -84,10 +116,19 @@ export function describeUsbPolicyBlock(input: UsbPolicyBlockInput): UsbPolicyBlo
   };
 }
 
-export type SavePolicyBlockPreference = (patch: {
-  ideal: { privacy: { usbSecurity: { policyBlockEnabled: boolean } } };
-}) => Promise<void>;
+export interface UsbPolicyBlockResult {
+  active?: boolean | null;
+  detail?: { note?: string };
+}
 
-export function savePolicyBlockPreference(save: SavePolicyBlockPreference, on: boolean): Promise<void> {
-  return save({ ideal: { privacy: { usbSecurity: { policyBlockEnabled: on } } } });
+/** What to say after a turn-off, in the app's own words except for a released policy. */
+export function turnOffNote(result: UsbPolicyBlockResult | null, readable: boolean): { text: string; warn: boolean } | null {
+  const note = result?.detail?.note;
+  // The sidecar explains a policy it had to let go of; that text is for the user.
+  if (note?.startsWith("WinCommander stopped")) return { text: note, warn: true };
+  if (result?.active !== false) {
+    return { text: "Turn-off accepted, but Windows may still be blocking removable disks.", warn: true };
+  }
+  // A readable state already shows the result.
+  return readable ? null : { text: "Turned off. Windows no longer reports removable disks blocked.", warn: false };
 }

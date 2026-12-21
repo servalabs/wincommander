@@ -1104,32 +1104,90 @@ pub async fn clear_usb_autosandbox_recent() -> Result<Value, String> {
     dispatch_paid("clear_usb_autosandbox_recent", "USB Guard", Value::Null).await
 }
 
-const POLICY_BLOCK_SETTING: &str = "privacy.usbSecurity.policyBlockEnabled";
+/// The setting as registry locks name it: a path in the settings document.
+const POLICY_BLOCK_SETTING: &str = "ideal.privacy.usbSecurity.policyBlockEnabled";
 
-/// Checked before forwarding: Windows changes before the preference is saved, so
-/// the settings lock alone would act too late.
-fn refuse_locked_policy_block() -> Result<(), String> {
-    crate::gpo_policy::refuse_if_locked(POLICY_BLOCK_SETTING)?;
-    if crate::settings::is_path_locked(POLICY_BLOCK_SETTING)? {
-        return Err("Windows policy blocking for USB is managed by your administrator.".into());
+/// Managed configuration names locked paths with or without the leading `ideal`.
+fn lock_path_covers(lock: &str) -> bool {
+    let strip = |path: &'static str| path.strip_prefix("ideal.").unwrap_or(path);
+    let setting = strip(POLICY_BLOCK_SETTING);
+    let lock = lock.strip_prefix("ideal.").unwrap_or(lock);
+    lock.is_empty()
+        || lock == "ideal"
+        || setting
+            .strip_prefix(lock)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// A lock keeps a value: the forced one, else the recorded one. Only a change
+/// away from that value is refused, so a lock cannot trap a block it never asked
+/// for, and a lock that asks for the block still lets it be turned on.
+fn lock_refuses(enabling: bool, forced: Option<bool>, recorded: bool) -> bool {
+    forced.unwrap_or(recorded) != enabling
+}
+
+/// Checked before forwarding, because Windows changes before anything is saved.
+/// Returns the recorded preference.
+fn refuse_locked_policy_block(enabling: bool) -> Result<bool, String> {
+    let settings = crate::settings::read_settings()?;
+    let recorded = settings.ideal.privacy.usb_security.policy_block_enabled == Some(true);
+    let refusal = "Windows policy blocking for USB is managed by your administrator.";
+    let registry = crate::gpo_policy::refuse_if_locked(POLICY_BLOCK_SETTING);
+    let mut forced = None;
+    if let Err(message) = &registry {
+        let state = crate::gpo_policy::is_setting_locked(POLICY_BLOCK_SETTING);
+        if !state.confirmed {
+            return Err(message.clone());
+        }
+        forced = state.value.and_then(|value| value.as_bool());
     }
-    Ok(())
+    let locked = registry.is_err()
+        || settings
+            .policy
+            .locked_paths
+            .iter()
+            .any(|lock| lock_path_covers(lock));
+    if locked && lock_refuses(enabling, forced, recorded) {
+        return Err(registry.err().unwrap_or_else(|| refusal.to_string()));
+    }
+    Ok(recorded)
+}
+
+/// Remember whether the block was asked for, for when Pro cannot be asked. This
+/// is a record of what happened, so it is written past the settings lock.
+fn record_policy_block(enabled: bool) -> Result<(), String> {
+    crate::settings::patch_settings(json!({
+        "ideal": { "privacy": { "usbSecurity": { "policyBlockEnabled": enabled } } }
+    }))
+    .map(|_| ())
 }
 
 /// Experimental: also block removable disks by Windows policy. The setting and
-/// the registry work live in Pro; this only forwards.
+/// the registry work live in Pro; this forwards and keeps the record.
 #[tauri::command]
 pub async fn set_usb_policy_block(enabled: bool) -> Result<Value, String> {
     if !enabled {
         return stop_usb_policy_block().await;
     }
-    refuse_locked_policy_block()?;
-    dispatch_paid(
+    crate::license::require_paid("USB Guard")?;
+    let was_recorded = refuse_locked_policy_block(true)?;
+    // Recorded first, so a block is never on without the lapse path knowing.
+    record_policy_block(true)?;
+    let result = dispatch_paid(
         "set_usb_policy_block",
         "USB Guard",
         json!({ "enabled": true }),
     )
-    .await
+    .await;
+    // Forget it again only when Pro confirms nothing is on: a timed-out request
+    // may still have applied.
+    if result.is_err() && !was_recorded {
+        let status = usb_policy_block_status().await;
+        if status.is_ok_and(|status| status["policyBlock"] == false) {
+            let _ = record_policy_block(false);
+        }
+    }
+    result
 }
 
 #[tauri::command]
@@ -1137,16 +1195,20 @@ pub async fn stop_usb_policy_block() -> Result<Value, String> {
     // An administrator's lock holds while the licence does. Without one the
     // block can always be lifted, so it never outlives the licence.
     if crate::license::has_paid_entitlement() {
-        refuse_locked_policy_block()?;
+        refuse_locked_policy_block(false)?;
     }
-    dispatch_cleanup("stop_usb_policy_block").await
+    let result = dispatch_cleanup("stop_usb_policy_block").await?;
+    // Already lifted: a stale record only causes a harmless retry later.
+    if let Err(error) = record_policy_block(false) {
+        crate::log_message("warn", &format!("[UsbPolicyBlock] record failed: {error}"));
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn usb_policy_block_status() -> Result<Value, String> {
     dispatch_paid("usb_policy_block_status", "USB Guard", Value::Null).await
 }
-
 #[tauri::command]
 pub async fn block_usb_device(args: Value) -> Result<Value, String> {
     activity::control("Set-UsbDeviceBlock", "block", args).await
@@ -1187,6 +1249,39 @@ mod tests {
 
     fn current(key: &str) -> BTreeMap<String, BasicIdentity> {
         BTreeMap::from([(key.to_string(), identity(key, "USB drive"))])
+    }
+
+    #[test]
+    fn a_lock_refuses_only_a_change_away_from_the_value_it_keeps() {
+        // Forced off, or locked while off: cannot be turned on, can be lifted.
+        assert!(lock_refuses(true, Some(false), false));
+        assert!(!lock_refuses(false, Some(false), true));
+        assert!(lock_refuses(true, None, false));
+        assert!(!lock_refuses(false, None, false));
+        // Forced on, or locked while on: can be turned on, not off.
+        assert!(!lock_refuses(true, Some(true), false));
+        assert!(lock_refuses(false, Some(true), false));
+        assert!(lock_refuses(false, None, true));
+    }
+
+    #[test]
+    fn a_managed_lock_covers_the_setting_with_or_without_the_ideal_prefix() {
+        for lock in [
+            "privacy.usbSecurity.policyBlockEnabled",
+            "ideal.privacy.usbSecurity",
+            "privacy",
+            "ideal",
+            "",
+        ] {
+            assert!(lock_path_covers(lock), "{lock}");
+        }
+        for lock in [
+            "privacy.usbSecurity.monitorEnabled",
+            "privacy.usb",
+            "app.persona",
+        ] {
+            assert!(!lock_path_covers(lock), "{lock}");
+        }
     }
 
     #[test]

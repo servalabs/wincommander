@@ -2,7 +2,7 @@ import { Button, Switch, Tag } from "@/components/ui/bp";
 import { useAppConfirm } from "../../components/shared/AppConfirmDialog";
 import { useAppState } from "../../context/AppContext";
 import useUsbPolicyBlock from "../../hooks/useUsbPolicyBlock";
-import { describeUsbPolicyBlock, USB_POLICY_BLOCK_SETTING } from "../../lib/usbPolicyBlock";
+import { adminRefuses, describeUsbPolicyBlock } from "../../lib/usbPolicyBlock";
 
 interface UsbPolicyBlockSettingProps {
   hasPaid: boolean;
@@ -11,18 +11,26 @@ interface UsbPolicyBlockSettingProps {
 }
 
 export default function UsbPolicyBlockSetting({ hasPaid, proInstalled, armed }: UsbPolicyBlockSettingProps) {
-  const { appSettings, patchAppSettings } = useAppState();
+  const { appSettings, refreshSettings } = useAppState();
   const requestConfirm = useAppConfirm();
-  const { status, readError, error, note, registryLocked, busy, change } = useUsbPolicyBlock(
+  const { status, readError, error, note, lock, busy, change } = useUsbPolicyBlock(
     hasPaid,
     proInstalled,
-    patchAppSettings,
+    refreshSettings,
   );
 
   const saved = appSettings?.ideal?.privacy?.usbSecurity?.policyBlockEnabled === true;
-  const adminLocked = registryLocked
-    || (appSettings?.policy?.lockedPaths ?? []).some((path) => USB_POLICY_BLOCK_SETTING.startsWith(path));
-  const view = describeUsbPolicyBlock({ status, readError, saved, hasPaid, proInstalled, armed, adminLocked });
+  const managedPaths = appSettings?.policy?.lockedPaths ?? [];
+  const view = describeUsbPolicyBlock({
+    status,
+    readError,
+    saved,
+    hasPaid,
+    proInstalled,
+    armed,
+    adminRefusesOn: adminRefuses(true, lock, managedPaths, saved),
+    adminRefusesOff: adminRefuses(false, lock, managedPaths, saved),
+  });
   const blockedReason = view.on ? view.cannotTurnOff : view.cannotTurnOn;
 
   const toggle = async (on: boolean) => {
@@ -57,7 +65,7 @@ export default function UsbPolicyBlockSetting({ hasPaid, proInstalled, armed }: 
           Experimental: not yet tested with real devices. Off by default. Windows denies removable disks to every user, so it cannot be used together with the USB allow-list. Keyboards and mice are not targeted. Whether a drive that is already plugged in loses access straight away is not verified. Turning USB Protection off also turns this off.
         </div>
         {blockedReason && <div role="status" className="text-xs opacity-75">{blockedReason}</div>}
-        {note && <div role="status" className="text-xs text-[var(--color-warning)]">{note}</div>}
+        {note && <div role="status" className={`text-xs ${note.warn ? "text-[var(--color-warning)]" : "opacity-75"}`}>{note.text}</div>}
         {error && <div role="alert" className="text-xs text-[var(--color-danger)]">{error}</div>}
       </div>
     </details>

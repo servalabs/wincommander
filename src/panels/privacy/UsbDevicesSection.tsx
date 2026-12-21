@@ -345,7 +345,7 @@ function isToday(value: string): boolean {
 export default function UsbDevicesSection() {
   const { hasPaid, isLoading: entitlementLoading } = useEntitlements();
   const advancedAvailable = hasPaid && !entitlementLoading;
-  const { appSettings, patchAppSettings } = useAppState();
+  const { appSettings, patchAppSettings, refreshSettings } = useAppState();
   const requestConfirm = useAppConfirm();
   const { status: hidApprovalStatus, start: startHidApprovalGate, stop: stopHidApprovalGate } = useUsbHidApproval();
 
@@ -688,8 +688,9 @@ export default function UsbDevicesSection() {
             invoke('stop_usb_hid_guard'),
             invoke('stop_usb_autosandbox'),
             invoke('stop_usb_hid_approval_gate'),
-            ...(policyBlockSaved ? [liftUsbPolicyBlock(patchAppSettings)] : []),
           ]);
+          // Awaited on its own: a block that could not be lifted must be said.
+          if (policyBlockSaved && await liftUsbPolicyBlock()) await refreshSettings();
         }
       }, () => patchAppSettings({ ideal: { privacy: { usbSecurity: { monitorEnabled: on } } } }), refresh);
     } catch (reason) {
@@ -699,7 +700,7 @@ export default function UsbDevicesSection() {
     } finally {
       setBusy(false);
     }
-  }, [patchAppSettings, policyBlockSaved, recordUsbFailure, refresh]);
+  }, [patchAppSettings, policyBlockSaved, recordUsbFailure, refresh, refreshSettings]);
 
   const toggleNotify = useCallback(async (on: boolean) => {
     setBusy(true);
