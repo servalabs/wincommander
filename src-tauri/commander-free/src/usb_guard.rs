@@ -1104,6 +1104,49 @@ pub async fn clear_usb_autosandbox_recent() -> Result<Value, String> {
     dispatch_paid("clear_usb_autosandbox_recent", "USB Guard", Value::Null).await
 }
 
+const POLICY_BLOCK_SETTING: &str = "privacy.usbSecurity.policyBlockEnabled";
+
+/// Checked before forwarding: Windows changes before the preference is saved, so
+/// the settings lock alone would act too late.
+fn refuse_locked_policy_block() -> Result<(), String> {
+    crate::gpo_policy::refuse_if_locked(POLICY_BLOCK_SETTING)?;
+    if crate::settings::is_path_locked(POLICY_BLOCK_SETTING)? {
+        return Err("Windows policy blocking for USB is managed by your administrator.".into());
+    }
+    Ok(())
+}
+
+/// Experimental: also block removable disks by Windows policy. The setting and
+/// the registry work live in Pro; this only forwards.
+#[tauri::command]
+pub async fn set_usb_policy_block(enabled: bool) -> Result<Value, String> {
+    if !enabled {
+        return stop_usb_policy_block().await;
+    }
+    refuse_locked_policy_block()?;
+    dispatch_paid(
+        "set_usb_policy_block",
+        "USB Guard",
+        json!({ "enabled": true }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn stop_usb_policy_block() -> Result<Value, String> {
+    // An administrator's lock holds while the licence does. Without one the
+    // block can always be lifted, so it never outlives the licence.
+    if crate::license::has_paid_entitlement() {
+        refuse_locked_policy_block()?;
+    }
+    dispatch_cleanup("stop_usb_policy_block").await
+}
+
+#[tauri::command]
+pub async fn usb_policy_block_status() -> Result<Value, String> {
+    dispatch_paid("usb_policy_block_status", "USB Guard", Value::Null).await
+}
+
 #[tauri::command]
 pub async fn block_usb_device(args: Value) -> Result<Value, String> {
     activity::control("Set-UsbDeviceBlock", "block", args).await

@@ -1397,6 +1397,9 @@ pub struct UsbSecurityMonitorSettings {
     pub hid_guard_enabled: Option<bool>,
     pub metering_enabled: Option<bool>,
     pub auto_sandbox_enabled: Option<bool>,
+    /// Experimental Pro removable-disks policy block. Pro's state is
+    /// authoritative; this remembers the choice for a lapsed licence.
+    pub policy_block_enabled: Option<bool>,
 }
 
 /// #5: screen-capture detection + own-window capture protection. Paid.
@@ -6488,9 +6491,12 @@ mod tests {
             "monitorEnabled": true,
             "hidGuardEnabled": true,
             "meteringEnabled": true,
-            "autoSandboxEnabled": false
+            "autoSandboxEnabled": false,
+            "policyBlockEnabled": true
         }))
         .unwrap();
+        assert_eq!(parsed.policy_block_enabled, Some(true));
+        assert_eq!(UsbSecurityMonitorSettings::default().policy_block_enabled, None);
         assert_eq!(parsed.monitor_enabled, Some(true));
         assert_eq!(parsed.hid_guard_enabled, Some(true));
         assert_eq!(parsed.metering_enabled, Some(true));

@@ -3129,6 +3129,9 @@ pub fn run() {
             usb_guard::set_usb_autosandbox_config,
             usb_guard::get_usb_autosandbox_recent,
             usb_guard::clear_usb_autosandbox_recent,
+            usb_guard::set_usb_policy_block,
+            usb_guard::stop_usb_policy_block,
+            usb_guard::usb_policy_block_status,
             // ── #10 AI Security Advisor — FREE context assembler ──
             advisor::advisor_build_context,
             // ── Network guard quick-toggles (PAID) ──

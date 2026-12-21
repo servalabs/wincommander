@@ -647,6 +647,10 @@ pub(super) const SYSTEM_STATE_SCOPE_TABLE: &[SystemStateScopeRule] = &[
         scope: SettingsScope::Machine,
     },
     SystemStateScopeRule {
+        path: "privacy.usbSecurity.policyBlockEnabled",
+        scope: SettingsScope::Machine,
+    },
+    SystemStateScopeRule {
         path: "privacy.screenCapture.detectionEnabled",
         scope: SettingsScope::Machine,
     },
