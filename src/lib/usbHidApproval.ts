@@ -39,12 +39,19 @@ export interface PendingUsbHidApproval {
 
 export interface UsbHidApprovalGateStatus {
   running: boolean;
+  configured: boolean;
   approvalTtlSecs: number;
   pendingCount: number;
   containmentFailedCount: number;
   reactive: true;
   firstKeystrokePrevention: false;
   prebootPrevention: false;
+}
+
+/** Only the sidecar knows whether the gate is on: turning protection off clears
+ *  it there, while the saved preference stays. */
+export function isUsbHidApprovalGateOn(entitled: boolean, status: UsbHidApprovalGateStatus | null): boolean {
+  return entitled && status?.configured === true;
 }
 
 export interface UsbHidApprovalList {
