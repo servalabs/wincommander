@@ -461,14 +461,14 @@ unreadable policy or secrets with a writable default record.
 - `logs/wincommander.log` — rolling app log, 7-day purge at startup (`log.rs`). Each record is encrypted per line and source-tagged `[ui]` (frontend console + window errors), `[core]` (Free backend `log_message`), or `[pro]` (the Pro sidecar's stderr, drained line-by-line in `sidecar.rs` — which also keeps the piped stream from blocking Pro). The in-app **Diagnostic Center** (Secret Settings; `src/hooks/useDiagnosticCenter.ts`) reads it via `get_log_records`; optional severity filters are applied before the 500-record read window. Read and clear return empty / no-op in decoy mode so a coerced session can't see the real log.
 - `store/<section>.dat` — per-section at-rest-encoded JSON (`datastore.rs`): `enc:v2:` + base64(nonce[12] ∥ ciphertext+GCM-tag) with authenticated section identity; existing `enc:v1:` remains readable. The Argon2id-derived key uses per-install `.install.material`. General sections use a blank passphrase; the `private` section uses the user passphrase held in `license::SESSION_PHRASE` (`Zeroizing<String>`, zeroed on lock).
 - `.install.material` (`%ProgramData%\WinCommander\`, machine-wide alongside the store) — 32 random bytes generated on first run; the argon2id salt. Not tied to the binary version (update-safe). Written atomically; a wrong-length/corrupt material file **fails closed** (returns an error) rather than being silently regenerated — regenerating would rotate the salt and permanently brick every encrypted section (the startup-PIN hashes, the licence cache, the settings blob).
-- The settings schema exposes flows through `app.flows[]`; service-backed persistence includes them in the separately encrypted `_personalSecrets` envelope. Execution history is an in-memory 50-entry ring buffer.
+- Flows rules are stored in `app.proFlows[]` and run by the engine in the Pro sidecar; Free forwards events and executes what the engine admits through its own command gates (`flow_bridge.rs`). `app.flows[]` holds rules of the removed built-in engine: they are kept but not run, except the `contingency` entry read by the F12-three-times listener (`contingency_key.rs`). Service-backed persistence includes both arrays in the separately encrypted `_personalSecrets` envelope. The activity log on the Flows page is kept in memory only (last 60 entries).
 
 ```jsonc
 // settings.json shape (abridged)
 {
   "ideal":   { "privacy": { "telemetry": { "windowsDisabled": true } }, "tweaks": { /* … */ } },
   "current": { "privacy": { "telemetry": { "windowsDisabled": true } }, "device": { /* hardware */ } },
-  "app":     { "modules": { "cleanup": true }, "flows": [], "loggingEnabled": true },
+  "app":     { "modules": { "cleanup": true }, "proFlows": [], "loggingEnabled": true },
   "policy":  { "category": null, "lockedPaths": [] }
 }
 ```
