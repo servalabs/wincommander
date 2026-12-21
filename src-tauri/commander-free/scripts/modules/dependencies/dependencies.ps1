@@ -331,7 +331,7 @@ function Test-TrustedPythonExe {
         }
         # Every library, extension module and startup/config file beside the interpreter.
         foreach ($item in @(Get-ChildItem -LiteralPath $installDir -File -Force -ErrorAction Stop |
-                Where-Object { $_.Name -match '\.(dll|pyd|_pth)$' -or $_.Name -ieq 'pyvenv.cfg' })) {
+                Where-Object { $_.Name -match '\.(dll|pyd|zip|_pth)$' -or $_.Name -ieq 'pyvenv.cfg' })) {
             if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $item.FullName)) { return $false }
         }
         $signature = Get-AuthenticodeSignature -FilePath $Exe -ErrorAction Stop

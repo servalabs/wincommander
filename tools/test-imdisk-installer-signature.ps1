@@ -67,6 +67,10 @@ Assert-Rejected 'escaped space' (New-Signature 'Valid' "CN=LAGERKVIST\ TEKNISK R
 Assert-Rejected 'backslash in a quoted CN' (New-Signature 'Valid' "CN=`"\$publisher`", C=SE")
 
 # Other valid spellings of the same CN are accepted.
+# Shape of a real extended-validation subject: unknown attribute types are written as OID.<dotted>.
+Assert-Accepted 'real-world subject with OID attribute types' (New-Signature 'Valid' ("CN=$publisher, O=$publisher, STREET=Example Street 1, L=Bor${a}s, S=V$([char]0x00E4)stra G$([char]0x00F6)taland, C=SE, OID.1.3.6.1.4.1.311.60.2.1.3=SE, SERIALNUMBER=000000-0000, OID.2.5.4.15=Private Organization"))
+Assert-Accepted 'CN written as an OID' (New-Signature 'Valid' "OID.2.5.4.3=$publisher, C=SE")
+Assert-Rejected 'two CNs, one as an OID' (New-Signature 'Valid' "CN=$publisher, OID.2.5.4.3=Example Software Ltd")
 Assert-Accepted 'quoted CN' (New-Signature 'Valid' "CN=`"$publisher`", C=SE")
 Assert-Accepted 'semicolon separated' (New-Signature 'Valid' "O=Example; CN=$publisher; C=SE")
 Assert-Accepted 'no spaces after commas' (New-Signature 'Valid' "O=Example,CN=$publisher,C=SE")

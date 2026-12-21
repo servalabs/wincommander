@@ -354,7 +354,7 @@ function ConvertFrom-X500DistinguishedName {
         }
         if ($i -ge $length) { return $null }
         $type = $Subject.Substring($typeStart, $i - $typeStart).Trim()
-        if ($type -notmatch '^(?:[A-Za-z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)$') { return $null }
+        if ($type -notmatch '^(?:[A-Za-z][A-Za-z0-9-]*|(?:OID\.)?[0-9]+(?:\.[0-9]+)*)$') { return $null }
         $i++
         while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
 
@@ -408,7 +408,7 @@ function Test-X500SubjectCommonName {
 
     $attributes = ConvertFrom-X500DistinguishedName -Subject $Subject
     if ($null -eq $attributes) { return $false }
-    $names = @($attributes | Where-Object { $_.Type -ieq 'CN' -or $_.Type -eq '2.5.4.3' })
+    $names = @($attributes | Where-Object { $_.Type -ieq 'CN' -or $_.Type -match '^(?:OID\.)?2\.5\.4\.3$' })
     if ($names.Count -ne 1) { return $false }
     $form = [Text.NormalizationForm]::FormC
     return [string]::Equals($names[0].Value.Normalize($form), $ExpectedCommonName.Normalize($form), [StringComparison]::Ordinal)

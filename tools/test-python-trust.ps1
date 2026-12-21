@@ -310,7 +310,7 @@ try {
         'CN=Python Software Foundation Fake, O=Python Software Foundation, C=US',
         'CN=Example Software, O=Python Software Foundation, C=US',
         'CN=Example Software, OU=Python Software Foundation',
-        'CN="Evil, CN=Python Software Foundation", C=US',
+        'CN="Example, CN=Python Software Foundation", C=US',
         'OU="x, CN=Python Software Foundation, y", CN=Example Software',
         'O=Example\, CN=Python Software Foundation, CN=Example Software',
         'CN=Python Software Foundation, CN=Example Software',
