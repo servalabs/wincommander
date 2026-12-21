@@ -149,6 +149,7 @@ $watcher.Options.Timeout = [timespan]::MaxValue
 while ($true) {
     try {
         $evt = $watcher.WaitForNextEvent()
+        $reported = $false
         $dev = $evt.TargetInstance
         $devId = $dev.DeviceID
         $devName = $dev.Name
@@ -159,6 +160,9 @@ while ($true) {
     } catch {
         if (-not $reported) { Write-Output ("FLOW_ERROR|" + $_.Exception.Message); $reported = $true }
         Start-Sleep -Seconds 1
+        # A WMI restart leaves the old watcher failing for good.
+        $watcher = New-Object System.Management.ManagementEventWatcher($env:WC_FLOW_QUERY)
+        $watcher.Options.Timeout = [timespan]::MaxValue
     }
 }
 "#;
@@ -169,6 +173,7 @@ $watcher.Options.Timeout = [timespan]::MaxValue
 while ($true) {
     try {
         $evt = $watcher.WaitForNextEvent()
+        $reported = $false
         $cls = $evt.__CLASS
         if ($cls -ne '__InstanceCreationEvent' -and $cls -ne '__InstanceDeletionEvent') { continue }
         $dev = $evt.TargetInstance
@@ -182,6 +187,9 @@ while ($true) {
     } catch {
         if (-not $reported) { Write-Output ("FLOW_ERROR|" + $_.Exception.Message); $reported = $true }
         Start-Sleep -Seconds 1
+        # A WMI restart leaves the old watcher failing for good.
+        $watcher = New-Object System.Management.ManagementEventWatcher($env:WC_FLOW_QUERY)
+        $watcher.Options.Timeout = [timespan]::MaxValue
     }
 }
 "#;

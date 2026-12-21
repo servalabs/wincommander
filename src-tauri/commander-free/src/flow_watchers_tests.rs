@@ -49,8 +49,15 @@ async fn observe(watcher: Watcher) -> (Vec<String>, bool) {
 
 #[tokio::test]
 async fn usb_watchers_stay_running_with_and_without_a_device() {
-    for (delay, device) in [(0, Some(r"USB\VID_0000&PID_0000")), (5, None)] {
-        let watcher = usb_watcher("remove", delay, device, Some("o'$(x)"));
+    // Id and name, name only, and neither (the any-device query).
+    let cases = [
+        (0, Some(r"USB\VID_0000&PID_0000"), Some("o'$(x)")),
+        (5, None, Some("o'$(x)")),
+        (0, None, None),
+        (5, None, None),
+    ];
+    for (delay, device, name) in cases {
+        let watcher = usb_watcher("remove", delay, device, name);
         let (seen, running) = observe(watcher).await;
         assert!(running, "delay {delay}: watcher exited: {seen:?}");
         assert!(
