@@ -6967,19 +6967,21 @@ fn context_shred_icon_value(app_exe: &std::path::Path) -> Result<String, String>
 /// than attaching file selection directly to the long-lived desktop process.
 /// The helper has an explicit asInvoker manifest and lives in Tauri's stable
 /// resources directory.
-/// During `tauri dev`, the helper is built beside the debug desktop executable
-/// instead. Keeping this resolution local avoids pointing a developer's
-/// Explorer verb at an old installed build (or at the elevated release EXE).
+/// During `tauri dev`, the helper is built in the Cargo debug directory, but the
+/// protected dev runner launches a staged copy of the desktop executable from
+/// ProgramData, so the build directory is checked when there is no sibling.
+/// Neither route points a developer's Explorer verb at an installed build.
 fn context_shred_helper_path_for_mode(
     app_exe: &std::path::Path,
     is_debug_build: bool,
+    debug_build_directory: &std::path::Path,
 ) -> Result<PathBuf, String> {
     let install_directory = app_exe
         .parent()
         .ok_or("Cannot determine the WinCommander install directory")?;
 
     // A development build must never reuse an installed/package resource. It
-    // has its own helper beside `wincommander-free.exe`, built by setup:dev.
+    // has its own helper, built by setup:dev.
     // Check this first: Tauri can leave resource folders from another build in
     // a target directory, and choosing one would make Explorer test stale code.
     if is_debug_build {
@@ -6987,9 +6989,14 @@ fn context_shred_helper_path_for_mode(
         if dev_helper.is_file() {
             return Ok(dev_helper);
         }
+        let built_helper = debug_build_directory.join(CONTEXT_SHRED_HELPER);
+        if built_helper.is_file() {
+            return Ok(built_helper);
+        }
         return Err(format!(
-            "WinCommander context-delete helper is missing: {}. Run `bun run build:context-shred:debug` before enabling the Explorer Delete integration.",
-            dev_helper.display()
+            "WinCommander context-delete helper is missing: {} and {}. Run `bun run build:context-shred:debug` before enabling the Explorer Delete integration.",
+            dev_helper.display(),
+            built_helper.display()
         ));
     }
 
@@ -7007,7 +7014,10 @@ fn context_shred_helper_path_for_mode(
 }
 
 fn context_shred_helper_path(app_exe: &std::path::Path) -> Result<PathBuf, String> {
-    context_shred_helper_path_for_mode(app_exe, cfg!(debug_assertions))
+    let debug_build_directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .with_file_name("target")
+        .join("debug");
+    context_shred_helper_path_for_mode(app_exe, cfg!(debug_assertions), &debug_build_directory)
 }
 
 #[cfg(test)]
@@ -7034,7 +7044,7 @@ mod context_shred_verb_tests {
         std::fs::write(&helper, b"helper").unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, false).unwrap(),
+            context_shred_helper_path_for_mode(&app, false, temporary.path()).unwrap(),
             helper
         );
     }
@@ -7060,7 +7070,25 @@ mod context_shred_verb_tests {
         std::fs::write(&helper, b"helper").unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, true).unwrap(),
+            context_shred_helper_path_for_mode(&app, true, &temporary.path().join("none")).unwrap(),
+            helper
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn context_shred_helper_is_found_in_the_build_directory_for_a_staged_app() {
+        let temporary = tempfile::tempdir().unwrap();
+        let staged = temporary.path().join("dev-fleet");
+        let build = temporary.path().join("debug");
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::create_dir(&build).unwrap();
+        let helper = build.join(CONTEXT_SHRED_HELPER);
+        std::fs::write(&helper, b"helper").unwrap();
+
+        assert_eq!(
+            context_shred_helper_path_for_mode(&staged.join("wincommander-free.exe"), true, &build)
+                .unwrap(),
             helper
         );
     }
@@ -7074,6 +7102,7 @@ mod context_shred_verb_tests {
         let resources = temporary.path().join("resources");
         std::fs::create_dir(&resources).unwrap();
         std::fs::write(&debug_helper, b"debug helper").unwrap();
+        let build = temporary.path().join("debug");
         std::fs::write(
             resources.join(CONTEXT_SHRED_HELPER),
             b"stale packaged helper",
@@ -7081,7 +7110,7 @@ mod context_shred_verb_tests {
         .unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, true).unwrap(),
+            context_shred_helper_path_for_mode(&app, true, &build).unwrap(),
             debug_helper
         );
     }
