@@ -22,8 +22,8 @@ type PresetMode = Exclude<ShieldSensitivityMode, "custom">;
 /** Strict reproduces the detector's original constants exactly. */
 export const SHIELD_SENSITIVITY_PRESETS: Record<PresetMode, ResolvedShieldSensitivity> = {
   strict: { mode: "strict", yawBlur: 0.12, yawBlackout: 0.46, lookAwayDelaySeconds: 0, blurToBlackoutSeconds: 0, awayGraceSeconds: 0, edgeMargin: 0.02, degenerateGraceFrames: 0, presenceOnly: false, fullTurnGraceSeconds: 0, yawHysteresis: 0 },
-  balanced: { mode: "balanced", yawBlur: 0.2, yawBlackout: 0.5, lookAwayDelaySeconds: 3, blurToBlackoutSeconds: 30, awayGraceSeconds: 15, edgeMargin: 0.01, degenerateGraceFrames: 8, presenceOnly: false, fullTurnGraceSeconds: 8, yawHysteresis: 0.2 },
-  relaxed: { mode: "relaxed", yawBlur: 0.28, yawBlackout: 0.55, lookAwayDelaySeconds: 6, blurToBlackoutSeconds: 60, awayGraceSeconds: 30, edgeMargin: 0, degenerateGraceFrames: 15, presenceOnly: false, fullTurnGraceSeconds: 15, yawHysteresis: 0.2 },
+  balanced: { mode: "balanced", yawBlur: 0.2, yawBlackout: 0.45, lookAwayDelaySeconds: 3, blurToBlackoutSeconds: 30, awayGraceSeconds: 5, edgeMargin: 0.01, degenerateGraceFrames: 8, presenceOnly: false, fullTurnGraceSeconds: 1, yawHysteresis: 0.2 },
+  relaxed: { mode: "relaxed", yawBlur: 0.28, yawBlackout: 0.52, lookAwayDelaySeconds: 6, blurToBlackoutSeconds: 60, awayGraceSeconds: 10, edgeMargin: 0, degenerateGraceFrames: 15, presenceOnly: false, fullTurnGraceSeconds: 3, yawHysteresis: 0.2 },
 };
 
 export const SHIELD_SENSITIVITY_MODES: readonly ShieldSensitivityMode[] = ["strict", "balanced", "relaxed", "custom"];

@@ -12,9 +12,11 @@ lists only a selection of those changes.
 
 - Privacy Shield look-away sensitivity: choose Strict, Balanced, Relaxed or
   Custom in the Privacy Shield card. Balanced is the new default on a PC that
-  is not Fleet-managed: small head movements are ignored, the screen blurs
-  after a short grace, blacks out after a longer look-away, and a missing face
-  blurs before it blacks out. Strict is the previous behaviour. A second person
+  is not Fleet-managed: small head movements are ignored, and a tilted or
+  partly visible face only blurs the screen. When the side of the face shows
+  (a full turn) the screen goes black with a "Look away" message after about a
+  second, and when the face leaves the frame it blurs, then goes black with a
+  "Presence lost" message after about five seconds. Strict is the previous behaviour. A second person
   or a phone in view still blacks the screen out immediately in every mode, and
   a Fleet-managed PC keeps the previous behaviour. The confidence slider is
   renamed "Phone detection confidence".

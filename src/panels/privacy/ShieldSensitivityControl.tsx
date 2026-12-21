@@ -18,7 +18,7 @@ import type { ShieldSensitivityMode } from "../../types/settings";
 
 const MODE_SUMMARY: Record<ShieldSensitivityMode, string> = {
     strict: "Blurs the moment you turn even slightly away. Best for shared or public spaces.",
-    balanced: "Everyday use: glances at a keyboard, notes or a second monitor, a sneeze or leaning back do nothing. The screen blurs after a few seconds of looking away and blacks out after a longer absence.",
+    balanced: "Everyday use: glances at a keyboard, notes or a second monitor, a sneeze or leaning back do nothing. A tilted or partly visible face only blurs. The screen blacks out about a second after the side of your face shows, and a few seconds after your face leaves the frame.",
     relaxed: "Most forgiving: a bigger turn and longer grace before anything happens.",
     custom: "Your own values. Changing any slider below switches to Custom.",
 };

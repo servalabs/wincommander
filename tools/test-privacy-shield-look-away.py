@@ -329,8 +329,8 @@ def _points(yaw=0.0, left=0.25, right=0.75, top=0.3, chin=0.7):
 
 
 STRICT = dict(yaw_blur=0.12, yaw_blackout=0.46, edge_margin=0.02)
-BALANCED = dict(look_away_delay=3, sens=dict(yaw_blur=0.20, yaw_blackout=0.50, blur_to_blackout_seconds=30,
-                away_grace_seconds=15, edge_margin=0.01, degenerate_grace_frames=8, full_turn_grace_seconds=8, yaw_hysteresis=0.2))
+BALANCED = dict(look_away_delay=3, sens=dict(yaw_blur=0.20, yaw_blackout=0.45, blur_to_blackout_seconds=30,
+                away_grace_seconds=5, edge_margin=0.01, degenerate_grace_frames=8, full_turn_grace_seconds=1, yaw_hysteresis=0.2))
 
 
 class SensitivityTests(unittest.TestCase):
@@ -454,19 +454,22 @@ class SensitivityTests(unittest.TestCase):
         detector.faces = [_points(0.6)]
         self.assertEqual(self.timeline(detector, 0.5)[0.2], "LOOK AWAY (FULL TURN)")
 
-    def test_second_monitor_turn_is_a_soft_look_away_before_the_full_turn_blackout(self):
+    def test_side_of_the_face_blacks_out_after_a_one_second_grace(self):
         detector = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
         detector.faces = [_points(0.6)]
-        reasons = self.timeline(detector, 9)
-        self.assertEqual({v for k, v in reasons.items() if k < 3.0}, {""})
-        self.assertEqual({v for k, v in reasons.items() if 3.0 <= k < 8.0}, {"LOOK AWAY"})
-        self.assertEqual(reasons[8.3], "LOOK AWAY (FULL TURN)")
+        reasons = self.timeline(detector, 3)
+        self.assertEqual({v for k, v in reasons.items() if k < 0.9}, {""})
+        self.assertEqual({v for k, v in reasons.items() if k >= 1.2}, {"LOOK AWAY (FULL TURN)"})
+        # A tilt or partly visible face (below the side-on threshold) stays a blur, never a blackout.
+        tilted = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
+        tilted.faces = [_points(0.3)]
+        self.assertEqual({v for k, v in self.timeline(tilted, 20).items() if k >= 3.0}, {"LOOK AWAY"})
         detector.faces = [_points(0.02)]  # turning back before the grace ends never blacks out
         fresh = self.make_detector(BALANCED["sens"], BALANCED["look_away_delay"])
         fresh.faces = [_points(0.6)]
-        seen = [self.run_frame(fresh, 100 + i * 0.1) for i in range(60)]
+        seen = [self.run_frame(fresh, 100 + i * 0.1) for i in range(8)]
         fresh.faces = [_points(0.02)]
-        seen += [self.run_frame(fresh, 106 + i * 0.1) for i in range(10)]
+        seen += [self.run_frame(fresh, 101 + i * 0.1) for i in range(10)]
         self.assertNotIn("LOOK AWAY (FULL TURN)", seen)
         self.assertEqual(seen[-1], "")
 
@@ -513,8 +516,8 @@ class SensitivityTests(unittest.TestCase):
         self.assertEqual(reasons[0.5], "")    # latched; the look-away delay still applies
         self.assertEqual(reasons[3.4], "")
         self.assertEqual(reasons[3.5], "PRESENCE LOST (GRACE)")
-        self.assertEqual(reasons[15.4], "PRESENCE LOST (GRACE)")
-        self.assertEqual(reasons[15.5], "PRESENCE LOST")
+        self.assertEqual(reasons[5.4], "PRESENCE LOST (GRACE)")
+        self.assertEqual(reasons[5.5], "PRESENCE LOST")
         self.assertEqual(reasons[17.0], "PRESENCE LOST")
 
     def test_presence_grace_reasons_keep_the_presence_class_and_presentation(self):

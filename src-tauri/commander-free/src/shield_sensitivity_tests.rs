@@ -40,9 +40,9 @@ fn preset_table_is_pinned() {
             balanced.edge_margin,
             balanced.degenerate_grace_frames
         ),
-        (0.20, 3, 30, 0.50, 15, 0.01, 8)
+        (0.20, 3, 30, 0.45, 5, 0.01, 8)
     );
-    assert_eq!((balanced.full_turn_grace_seconds, balanced.yaw_hysteresis), (8, 0.2));
+    assert_eq!((balanced.full_turn_grace_seconds, balanced.yaw_hysteresis), (1, 0.2));
     let relaxed = preset(MODE_RELAXED);
     assert_eq!(
         (
@@ -54,9 +54,9 @@ fn preset_table_is_pinned() {
             relaxed.edge_margin,
             relaxed.degenerate_grace_frames
         ),
-        (0.28, 6, 60, 0.55, 30, 0.0, 15)
+        (0.28, 6, 60, 0.52, 10, 0.0, 15)
     );
-    assert_eq!((relaxed.full_turn_grace_seconds, relaxed.yaw_hysteresis), (15, 0.2));
+    assert_eq!((relaxed.full_turn_grace_seconds, relaxed.yaw_hysteresis), (3, 0.2));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn custom_values_are_clamped_and_blackout_stays_above_blur() {
     };
     let r = resolve(Some(&wild), None);
     assert_eq!(r.yaw_blur, 0.35);
-    assert_eq!(r.yaw_blackout, 0.50);
+    assert_eq!(r.yaw_blackout, 0.45);
     assert_eq!(r.full_turn_grace_seconds, 30);
     assert_eq!(
         (r.look_away_delay_seconds, r.blur_to_blackout_seconds, r.away_grace_seconds),
@@ -195,14 +195,14 @@ fn local_start_writes_the_resolved_profile_over_caller_values() {
     let mut params = caller_params();
     apply_start_params(&mut params, None, None, false);
     assert_eq!(params["YawBlurRatio"], "0.2");
-    assert_eq!(params["YawBlackoutRatio"], "0.5");
+    assert_eq!(params["YawBlackoutRatio"], "0.45");
     assert_eq!(params["LookAwayDelaySeconds"], "3");
     assert_eq!(params["EscalateBlackoutSeconds"], "30");
-    assert_eq!(params["AwayGraceSeconds"], "15");
+    assert_eq!(params["AwayGraceSeconds"], "5");
     assert_eq!(params["EdgeMargin"], "0.01");
     assert_eq!(params["DegenerateGraceFrames"], "8");
     assert_eq!(params["PresenceOnly"], "false");
-    assert_eq!(params["FullTurnGraceSeconds"], "8");
+    assert_eq!(params["FullTurnGraceSeconds"], "1");
     assert_eq!(params["YawHysteresis"], "0.2");
     assert_eq!(params["Camera"], "0");
     assert!(!params.contains_key("yawblurratio"));
