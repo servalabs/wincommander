@@ -330,16 +330,17 @@ function Invoke-WcProcessWithTimeout {
 }
 
 # ── Trust helpers for third-party executables ────────────────────────────────
-# Splits an X.500 distinguished name (the text form of a certificate subject)
-# into its attributes: one { Type; Value; Rdn } object each. Handles the
-# Windows form (comma separated, values with special characters in double
-# quotes, quote doubled) and the RFC 4514 form (backslash escapes, \XX bytes,
-# '+' for several attributes in one RDN). Returns $null for anything it does
-# not fully understand, so callers fail closed.
+# Splits the text form of a certificate subject (as .NET and Windows write it:
+# comma separated, a value with special characters in double quotes with the
+# quote doubled) into its attributes: one { Type; Value; Rdn } object each;
+# '+' joins attributes of one RDN. Returns $null for anything it does not fully
+# understand, so callers fail closed. Neither Windows nor .NET writes backslash
+# escapes into a subject, so a backslash anywhere is refused rather than
+# decoded: decoding would let a literal "\6E" in a name read as the letter n.
 function ConvertFrom-X500DistinguishedName {
     param([AllowNull()][AllowEmptyString()][string]$Subject)
 
-    if ([string]::IsNullOrWhiteSpace($Subject)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($Subject) -or $Subject.Contains('\')) { return $null }
     $attributes = New-Object System.Collections.Generic.List[object]
     $length = $Subject.Length
     $i = 0
@@ -348,7 +349,7 @@ function ConvertFrom-X500DistinguishedName {
         while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
         $typeStart = $i
         while ($i -lt $length -and $Subject[$i] -ne '=') {
-            if (',;+"\'.Contains([string]$Subject[$i])) { return $null }
+            if (',;+"'.Contains([string]$Subject[$i])) { return $null }
             $i++
         }
         if ($i -ge $length) { return $null }
@@ -369,7 +370,6 @@ function ConvertFrom-X500DistinguishedName {
                     $closed = $true
                     break
                 }
-                if ($c -eq '\' -and $i + 1 -lt $length) { $i++; $c = $Subject[$i] }
                 [void]$value.Append($c)
                 $i++
             }
@@ -378,32 +378,14 @@ function ConvertFrom-X500DistinguishedName {
             if ($i -lt $length -and -not ',;+'.Contains([string]$Subject[$i])) { return $null }
         }
         else {
-            $keep = 0
-            $pending = New-Object System.Collections.Generic.List[byte]
             while ($i -lt $length) {
                 $c = $Subject[$i]
                 if (',;+'.Contains([string]$c)) { break }
                 if ($c -eq '"') { return $null }
-                if ($c -eq '\') {
-                    if ($i + 1 -ge $length) { return $null }
-                    if ($i + 2 -lt $length -and $Subject.Substring($i + 1, 2) -match '^[0-9A-Fa-f]{2}$') {
-                        $pending.Add([Convert]::ToByte($Subject.Substring($i + 1, 2), 16))
-                        $i += 3
-                        continue
-                    }
-                    if ($pending.Count) { [void]$value.Append([Text.Encoding]::UTF8.GetString($pending.ToArray())); $pending.Clear() }
-                    [void]$value.Append($Subject[$i + 1])
-                    $i += 2
-                    $keep = $value.Length
-                    continue
-                }
-                if ($pending.Count) { [void]$value.Append([Text.Encoding]::UTF8.GetString($pending.ToArray())); $pending.Clear(); $keep = $value.Length }
                 [void]$value.Append($c)
-                if ($c -ne ' ') { $keep = $value.Length }
                 $i++
             }
-            if ($pending.Count) { [void]$value.Append([Text.Encoding]::UTF8.GetString($pending.ToArray())); $keep = $value.Length }
-            $value.Length = $keep
+            $value.Length = $value.ToString().TrimEnd(' ').Length
         }
 
         $attributes.Add([pscustomobject]@{ Type = $type; Value = $value.ToString(); Rdn = $rdn })
@@ -441,9 +423,10 @@ function Test-X500SubjectCommonName {
 # network path, a reparse point other than a junction or symbolic link, or
 # anything unreadable. A junction or symbolic link is followed: its target and
 # the target's parents must pass the same check. Creating a NEW entry in a
-# directory more than one level above the file cannot swap an existing item,
-# so those create-only rights are ignored there; they still count for the
-# file's own directory (a planted library or settings file).
+# directory cannot swap an existing item, so create-only rights are ignored on
+# directories three or more levels above the file, and creating a folder is
+# ignored two levels up; creating a file still counts there and in the file's
+# own directory (a planted library, or a pyvenv.cfg that redirects Python).
 function Test-PathWritableOnlyByTrustedPrincipals {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -478,10 +461,14 @@ function Test-PathWritableOnlyByTrustedPrincipals {
             $acl = Get-Acl -LiteralPath $current -ErrorAction Stop
             $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
             if ($null -eq $owner -or $owner.Value -notin $trusted) { return $false }
-            $mask = if ($depth -gt 1) { $ancestorMask } else { $replaceMask }
+            # depth 0 = the file, 1 = its folder, 2 = that folder's parent (Python also reads
+            # pyvenv.cfg there, so creating a FILE still counts), 3 and up = other ancestors.
+            $mask = if ($depth -le 1) { $replaceMask } elseif ($depth -eq 2) { $replaceMask -band (-bnot 0x4) } else { $ancestorMask }
             foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
                 if ($rule.AccessControlType -ne 'Allow') { continue }
-                if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+                # An inherit-only entry does not apply to the folder itself, but for the file's own
+                # folder it describes what its existing children inherited, so it still counts there.
+                if ($depth -gt 1 -and ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
                 if ($rule.IdentityReference.Value -in $trusted) { continue }
                 if ([int]$rule.FileSystemRights -band $mask) { return $false }
             }

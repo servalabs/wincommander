@@ -23,7 +23,8 @@ $APP_PACKAGES = 'S-1-15-2-1'
 $STANDARD_USER = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
 $rights = [System.Security.AccessControl.FileSystemRights]
 function New-AclRule([string]$Sid, $Rights, [string]$Inherit = 'None', [string]$Prop = 'None', [string]$Type = 'Allow') {
-    return @{ sid = $Sid; rights = $Rights; inherit = $Inherit; prop = $Prop; type = $Type }
+    # An integer is a raw access mask (generic bits cannot be built into a real rule object).
+    return @{ sid = $Sid; rights = $Rights; inherit = $Inherit; prop = $Prop; type = $Type; raw = ($Rights -is [int]) }
 }
 
 $script:fs = @{}
@@ -55,6 +56,20 @@ function Get-Acl {
     $entry = $script:fs[(Get-Key $LiteralPath)]
     if ($null -eq $entry) { throw "Cannot find path '$LiteralPath'." }
     if ($entry.aclFails) { throw 'simulated ACL read failure' }
+    if (@($entry.rules | Where-Object { $_.raw }).Count) {
+        # Plain objects stand in for the rules, because the real classes refuse generic bits.
+        $stored = @($entry.rules)
+        $owner = New-Object System.Security.Principal.SecurityIdentifier($entry.owner)
+        $custom = [pscustomobject]@{ Rules = $stored; Owner = $owner }
+        $custom | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { param($type) return $this.Owner }
+        $custom | Add-Member -MemberType ScriptMethod -Name GetAccessRules -Value {
+            param($explicit, $inherited, $type)
+            return @($this.Rules | ForEach-Object {
+                [pscustomobject]@{ AccessControlType = [System.Security.AccessControl.AccessControlType]$_.type; PropagationFlags = [System.Security.AccessControl.PropagationFlags]$_.prop; IdentityReference = (New-Object System.Security.Principal.SecurityIdentifier($_.sid)); FileSystemRights = [int]([System.Security.AccessControl.FileSystemRights]0 -bor $(if ($_.raw) { $_.rights } else { [int][System.Security.AccessControl.FileSystemRights]$_.rights })) }
+            })
+        }
+        return $custom
+    }
     $acl = if ($entry.kind -eq 'File') { New-Object System.Security.AccessControl.FileSecurity } else { New-Object System.Security.AccessControl.DirectorySecurity }
     $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($entry.owner)))
     $acl.SetAccessRuleProtection($true, $false)
@@ -148,6 +163,11 @@ try {
         @{ label = 'Authenticated Users create files in its folder (library planting)'; path = $programDir; rule = (New-AclRule $AUTH 'CreateFiles') },
         @{ label = 'Users modify its folder'; path = $programDir; rule = (New-AclRule $USERS 'Modify') },
         @{ label = 'Users delete children of its folder'; path = $programDir; rule = (New-AclRule $USERS 'DeleteSubdirectoriesAndFiles') },
+        @{ label = 'Users create files two levels up (a planted pyvenv.cfg redirects Python)'; path = (Split-Path $programDir -Parent); rule = (New-AclRule $USERS 'CreateFiles') },
+        @{ label = 'inherit-only write for Users on the install folder (what its files inherited)'; path = $programDir; rule = (New-AclRule $USERS 'Modify' 'ContainerInherit, ObjectInherit' 'InheritOnly') },
+        @{ label = 'inherit-only GenericAll for Users on the install folder'; path = $programDir; rule = (New-AclRule $USERS 268435456 'ContainerInherit, ObjectInherit' 'InheritOnly') },
+        @{ label = 'raw GenericAll bit for Users on the file'; path = $program; rule = (New-AclRule $USERS 268435456) },
+        @{ label = 'raw GenericWrite bit for Users on the file'; path = $program; rule = (New-AclRule $USERS 1073741824) },
         @{ label = 'Users delete children of the Program Files folder'; path = (Split-Path $programDir -Parent); rule = (New-AclRule $USERS 'DeleteSubdirectoriesAndFiles') },
         @{ label = 'Users delete children of the drive root'; path = $cRoot; rule = (New-AclRule $USERS 'DeleteSubdirectoriesAndFiles') },
         @{ label = 'Users change permissions on the drive root'; path = $cRoot; rule = (New-AclRule $USERS 'ChangePermissions') },
@@ -162,9 +182,11 @@ try {
 
     # 4. Things that must NOT disqualify a normal install.
     $good = @(
-        @{ label = 'Users create files and folders in the Program Files folder (a new entry cannot swap an existing one)'; path = (Split-Path $programDir -Parent); rule = (New-AclRule $USERS 'CreateFiles, CreateDirectories') },
+        @{ label = 'Users create folders in the Program Files folder (two levels up; a new folder cannot swap an existing one)'; path = (Split-Path $programDir -Parent); rule = (New-AclRule $USERS 'CreateDirectories') },
+        @{ label = 'Users create files and folders in the drive root (three levels up)'; path = $cRoot; rule = (New-AclRule $USERS 'CreateFiles, CreateDirectories') },
         @{ label = 'Users create folders in the drive root'; path = $cRoot; rule = (New-AclRule $USERS 'CreateDirectories' 'ContainerInherit') },
-        @{ label = 'inherit-only write for Users on the folder (applies to children only)'; path = $programDir; rule = (New-AclRule $USERS 'Modify' 'ContainerInherit, ObjectInherit' 'InheritOnly') },
+        @{ label = 'inherit-only write for Users on the Program Files folder (applies to its children only)'; path = (Split-Path $programDir -Parent); rule = (New-AclRule $USERS 'Modify' 'ContainerInherit, ObjectInherit' 'InheritOnly') },
+        @{ label = 'inherit-only read for Users on the install folder'; path = $programDir; rule = (New-AclRule $USERS 'ReadAndExecute' 'ContainerInherit, ObjectInherit' 'InheritOnly') },
         @{ label = 'Users read and execute on the file'; path = $program; rule = (New-AclRule $USERS 'ReadAndExecute, Synchronize') },
         @{ label = 'a Deny entry for Users'; path = $program; rule = (New-AclRule $USERS 'Write' 'None' 'None' 'Deny') },
         @{ label = 'TrustedInstaller full control'; path = $programDir; rule = (New-AclRule $TRUSTED_INSTALLER 'FullControl') }
@@ -233,6 +255,16 @@ try {
         Add-Rule $subPath (New-AclRule $USERS 'CreateFiles')
         Expect-Found "Users can add modules to $sub" $null
     }
+    # 6d. Runtime libraries next to the interpreter are checked too.
+    foreach ($dllName in @('python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+        Reset-World; Add-Tree $program
+        $dllPath = Join-Path $programDir $dllName
+        Add-Tree $dllPath
+        Expect-Found "protected $dllName" $program
+        Add-Rule $dllPath (New-AclRule $USERS 'Write')
+        Expect-Found "$dllName writable by Users" $null
+    }
+
     # 7. Unreadable ACL, missing parent, network and device paths all fail closed.
     Reset-World; Add-Tree $program
     $script:fs[(Get-Key $programDir)].aclFails = $true
@@ -250,13 +282,16 @@ try {
     }
     $subjects = @(
         'CN=Python Software Foundation Fake, O=Python Software Foundation, C=US',
-        'CN=Evil Software, O=Python Software Foundation, C=US',
-        'CN=Evil Software, OU=Python Software Foundation',
+        'CN=Example Software, O=Python Software Foundation, C=US',
+        'CN=Example Software, OU=Python Software Foundation',
         'CN="Evil, CN=Python Software Foundation", C=US',
-        'OU="x, CN=Python Software Foundation, y", CN=Evil Software',
-        'O=Example\, CN=Python Software Foundation, CN=Evil Software',
-        'CN=Python Software Foundation, CN=Evil Software',
+        'OU="x, CN=Python Software Foundation, y", CN=Example Software',
+        'O=Example\, CN=Python Software Foundation, CN=Example Software',
+        'CN=Python Software Foundation, CN=Example Software',
         'CN=python software foundation, O=Python Software Foundation',
+        'CN=Python Software Foundatio\6E, O=Python Software Foundation',
+        'CN=Python\ Software Foundation, C=US',
+        'CN="Python Software\ Foundation", C=US',
         'CN=Python Software Foundation Ltd',
         'CN=Python Software Foundatio',
         ''
@@ -293,7 +328,7 @@ try {
     Add-Rule (Split-Path $pathExe -Parent) (New-AclRule $USERS 'Modify')
     Expect-Found 'writable PATH folder' $null
     if ($script:probed.Count) { throw 'An untrusted PATH interpreter was executed.' }
-    Reset-World; Add-Tree $pathExe -Version 'Python 3.12.8' -Subject 'CN=Evil Software, C=US'
+    Reset-World; Add-Tree $pathExe -Version 'Python 3.12.8' -Subject 'CN=Example Software, C=US'
     Expect-Found 'wrong signer on PATH' $null
     if ($script:probed.Count) { throw 'A PATH interpreter with the wrong signer was executed.' }
 

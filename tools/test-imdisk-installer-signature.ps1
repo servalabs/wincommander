@@ -61,16 +61,21 @@ Assert-Rejected 'malformed subject' (New-Signature 'Valid' "CN$publisher")
 Assert-Rejected 'unparseable bytes value' (New-Signature 'Valid' 'CN=#0C0141, C=SE')
 Assert-Rejected 'empty subject' (New-Signature 'Valid' '')
 
+# A backslash is never decoded: a literal backslash sequence must not read as another letter.
+Assert-Rejected 'hex escape for the accents' (New-Signature 'Valid' 'CN=LAGERKVIST TEKNISK R\C3\85DGIVNING I BOR\C3\85S HB, C=SE')
+Assert-Rejected 'escaped space' (New-Signature 'Valid' "CN=LAGERKVIST\ TEKNISK R${a}DGIVNING I BOR${a}S HB, C=SE")
+Assert-Rejected 'backslash in a quoted CN' (New-Signature 'Valid' "CN=`"\$publisher`", C=SE")
+
 # Other valid spellings of the same CN are accepted.
 Assert-Accepted 'quoted CN' (New-Signature 'Valid' "CN=`"$publisher`", C=SE")
-Assert-Accepted 'escaped hex bytes' (New-Signature 'Valid' 'CN=LAGERKVIST TEKNISK R\C3\85DGIVNING I BOR\C3\85S HB, C=SE')
 Assert-Accepted 'semicolon separated' (New-Signature 'Valid' "O=Example; CN=$publisher; C=SE")
 Assert-Accepted 'no spaces after commas' (New-Signature 'Valid' "O=Example,CN=$publisher,C=SE")
 Assert-Accepted 'decomposed accents' (New-Signature 'Valid' ("CN=" + $publisher.Replace([string][char]0x00C5, "A$([char]0x030A)") + ', C=SE'))
 
 # The parser itself.
-$parsed = ConvertFrom-X500DistinguishedName 'CN="A, B", O=C\, D+OU=E, C=SE'
+$parsed = ConvertFrom-X500DistinguishedName 'CN="A, B", O="C, D"+OU=E, C=SE'
 if ($parsed.Count -ne 4 -or $parsed[0].Value -ne 'A, B' -or $parsed[1].Value -ne 'C, D' -or $parsed[2].Type -ne 'OU' -or $parsed[1].Rdn -ne $parsed[2].Rdn -or $parsed[3].Rdn -ne ($parsed[2].Rdn + 1)) { throw 'Subject parsing is wrong.' }
+if ($null -ne (ConvertFrom-X500DistinguishedName 'CN=a\6E, C=SE')) { throw 'A backslash must be rejected.' }
 if ($null -ne (ConvertFrom-X500DistinguishedName 'CN=a,')) { throw 'A trailing comma must be rejected.' }
 if ($null -ne (ConvertFrom-X500DistinguishedName $null)) { throw 'A null subject must be rejected.' }
 Assert-Rejected 'no signer certificate' (New-Signature 'Valid' $null)

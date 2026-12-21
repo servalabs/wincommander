@@ -326,6 +326,11 @@ function Test-TrustedPythonExe {
             if ((Test-Path -LiteralPath $dir -PathType Container -ErrorAction SilentlyContinue) -and
                 -not (Test-PathWritableOnlyByTrustedPrincipals -Path $dir -StartDepth 1)) { return $false }
         }
+        foreach ($name in @('python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            $dll = Join-Path $installDir $name
+            if ((Test-Path -LiteralPath $dll -PathType Leaf -ErrorAction SilentlyContinue) -and
+                -not (Test-PathWritableOnlyByTrustedPrincipals -Path $dll)) { return $false }
+        }
         $signature = Get-AuthenticodeSignature -FilePath $Exe -ErrorAction Stop
         if ($null -eq $signature -or $signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { return $false }
         return [bool](Test-X500SubjectCommonName -Subject $signature.SignerCertificate.Subject -ExpectedCommonName 'Python Software Foundation')
@@ -369,6 +374,7 @@ function Find-Python312Exe {
     foreach ($dir in ($env:Path -split ';')) {
         if ([string]::IsNullOrWhiteSpace($dir)) { continue }
         if ($dir -match 'WindowsApps') { continue }
+        if (-not [IO.Path]::IsPathRooted($dir)) { continue }
         $candidate = Join-Path $dir 'python.exe'
         if (Test-IsPython312 $candidate) { return $candidate }
     }
