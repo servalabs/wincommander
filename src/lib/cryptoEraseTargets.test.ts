@@ -156,13 +156,15 @@ describe("eraseConsequences", () => {
 
   it("adds the escrow revocation consequence when a recovery key is backed up", () => {
     const [t] = buildTargets([], [bl({ recoveryPasswordPresent: true })], "C:");
-    expect(eraseConsequences(t).some((c) => c.includes("escrowed"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("until you revoke it"))).toBe(true);
+    const [none] = buildTargets([], [bl({})], "C:");
+    expect(eraseConsequences(none).some((c) => c.includes("until you revoke it"))).toBe(false);
   });
 
   it("states the data is unreadable only while no other copy of the key exists, and names the copies that still work", () => {
     const [t] = buildTargets([], [bl({})], "C:");
-    expect(eraseConsequences(t).some((c) => c.includes("unreadable only as long as"))).toBe(true);
-    expect(eraseConsequences(t).some((c) => c.includes("still unlocks the drive"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("unreadable only while"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("may still unlock the drive"))).toBe(true);
     expect(eraseConsequences(t).some((c) => c.includes("permanently unreadable"))).toBe(false);
     expect(eraseConsequences(t).some((c) => c.includes("does not help"))).toBe(false);
   });
