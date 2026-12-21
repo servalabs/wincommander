@@ -69,6 +69,16 @@ describe("USB policy block switch", () => {
     expect(describeUsbPolicyBlock({ ...off, status: null }).offerLift).toBe(false);
   });
 
+  test("offers to retry when Windows still blocks with the setting off", () => {
+    const still = (mine: boolean | null) => describeUsbPolicyBlock({
+      ...off,
+      status: { policyBlock: false, windows: { ok: true, active: true, detail: { set_by_wincommander: mine } } },
+    }).offerLift;
+    expect(still(true)).toBe(true);
+    expect(still(null)).toBe(true);
+    expect(still(false)).toBe(false);
+  });
+
   test("shows what Windows reports, not what was asked for", () => {
     const state = (input: UsbPolicyBlockInput) => describeUsbPolicyBlock(input);
     expect(state(on).tone).toBe("success");

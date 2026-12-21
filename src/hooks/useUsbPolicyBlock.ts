@@ -14,7 +14,10 @@ import useVisiblePolling from "./useVisiblePolling";
 const message = (reason: unknown) => String(reason).replace(/^Error:\s*/i, "");
 
 const liftFailed = (reason: unknown) => {
-  showWarning(`Windows policy blocking of removable disks may still be on. Turn it off under USB Protection, with WinCommander running as administrator. Reason: ${message(reason).slice(0, 160)}`, 12_000);
+  const advice = message(reason).includes("PRO_NOT_INSTALLED")
+    ? "Install WinCommander Pro to lift it."
+    : `Turn it off under USB Protection, with WinCommander running as administrator. Reason: ${message(reason).slice(0, 160)}`;
+  showWarning(`Windows policy blocking of removable disks may still be on. ${advice}`, 12_000);
 };
 
 /** Turn the block off through the licence-exempt command and say so if it fails. */

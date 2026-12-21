@@ -62,7 +62,7 @@ export interface UsbPolicyBlockView {
   /** Why the switch cannot be turned on, or `null` when it can. */
   cannotTurnOn: string | null;
   cannotTurnOff: string | null;
-  /** The setting cannot be read, so offer to lift a block that may be in place. */
+  /** The switch reads off but a block may be in place, so offer to lift it. */
   offerLift: boolean;
 }
 
@@ -107,12 +107,16 @@ export function describeUsbPolicyBlock(input: UsbPolicyBlockInput): UsbPolicyBlo
     : input.adminRefusesOff && input.hasPaid
       ? "Managed by your administrator."
       : null;
+  const unreadable = !input.status && (!input.hasPaid || input.readError !== null);
+  // A turn-off that could not restore leaves Windows blocking with the setting off.
+  const leftBehind = input.status?.windows?.active === true
+    && input.status.windows.detail?.set_by_wincommander !== false;
   return {
     on,
     ...windowsState(input, on),
     cannotTurnOn: turnOnRefusal(input),
     cannotTurnOff,
-    offerLift: input.proInstalled && !on && !input.status && (!input.hasPaid || input.readError !== null),
+    offerLift: !on && cannotTurnOff === null && (unreadable || leftBehind),
   };
 }
 
