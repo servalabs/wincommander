@@ -36,7 +36,7 @@ fn needs_follow_enabled_rule_conditions_only() {
         rule("time", true, json!([{ "type": "TimeCondition" }])),
     ];
     assert_eq!(
-        world_needs(&rules),
+        world_needs(&rules, None),
         WorldNeeds {
             battery: false,
             ssid: false,
@@ -47,9 +47,9 @@ fn needs_follow_enabled_rule_conditions_only() {
 
 #[test]
 fn network_any_mode_needs_no_probe_but_named_modes_do() {
-    assert!(!world_needs(&[network_rule("any")]).ssid);
-    assert!(world_needs(&[network_rule("connected-to")]).ssid);
-    assert!(world_needs(&[network_rule("not-connected-to")]).ssid);
+    assert!(!world_needs(&[network_rule("any")], None).ssid);
+    assert!(world_needs(&[network_rule("connected-to")], None).ssid);
+    assert!(world_needs(&[network_rule("not-connected-to")], None).ssid);
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn malformed_rules_need_nothing() {
         json!({ "enabled": true }),
         json!({ "enabled": true, "conditions": 3 }),
     ];
-    assert_eq!(world_needs(&rules), WorldNeeds::default());
+    assert_eq!(world_needs(&rules, None), WorldNeeds::default());
 }
 
 #[test]
@@ -150,4 +150,32 @@ fn held_back_rules_leave_disabled_rules_and_any_mode_alone() {
     let (kept, held) = rules_for_world(vec![disabled, network_rule("any")], &inputs);
     assert!(held.is_empty());
     assert_eq!(kept[1]["enabled"], true);
+}
+
+#[test]
+fn needs_are_scoped_to_rules_that_can_match_the_event() {
+    let mut gaze_usb = usb_rule();
+    gaze_usb["triggers"] = json!([{ "type": "GazeTrigger" }]);
+    let mut usb_usb = usb_rule();
+    usb_usb["triggers"] = json!([{ "type": "USBTrigger", "mode": "insert" }]);
+    let rules = [gaze_usb, usb_usb];
+    assert!(world_needs(&rules, Some("Gaze")).usb);
+    assert!(world_needs(&rules[1..], Some("Gaze")) == WorldNeeds::default());
+    assert!(world_needs(&rules[1..], Some("Usb")).usb);
+    assert!(
+        world_needs(&rules[1..], Some("SomethingNew")).usb,
+        "unknown events keep every rule"
+    );
+    assert!(world_needs(&rules[1..], None).usb);
+}
+
+#[test]
+fn an_unreadable_battery_holds_back_the_rule_that_reads_it() {
+    let inputs = WorldInputs {
+        battery_percent: Reading::Unavailable,
+        ..WorldInputs::default()
+    };
+    let (kept, held) = rules_for_world(vec![battery_rule(true)], &inputs);
+    assert_eq!(held, ["battery"]);
+    assert_eq!(kept[0]["enabled"], false);
 }

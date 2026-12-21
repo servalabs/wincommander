@@ -92,7 +92,9 @@ fn an_empty_pnp_result_means_no_devices_not_unknown() {
 }
 
 #[test]
-fn a_cached_reading_is_shared_only_while_fresh_and_only_for_inputs_it_holds() {
+fn a_reading_is_shared_only_if_it_started_after_the_request_and_is_fresh() {
+    let base = Instant::now();
+    let at = |ms: u64| base + Duration::from_millis(ms);
     let usb = WorldNeeds {
         usb: true,
         ..WorldNeeds::default()
@@ -102,12 +104,39 @@ fn a_cached_reading_is_shared_only_while_fresh_and_only_for_inputs_it_holds() {
         ssid: true,
         battery: false,
     };
-    let soon = Duration::from_millis(200);
-    assert!(cache_covers(soon, both, usb));
-    assert!(cache_covers(soon, usb, usb));
+    // Request made at 100ms; the reading started at 150ms and is read at 400ms.
+    assert!(cache_covers(at(150), at(100), at(400), both, usb));
     assert!(
-        !cache_covers(soon, usb, both),
+        !cache_covers(at(150), at(100), at(400), usb, both),
         "an input that was never read"
     );
-    assert!(!cache_covers(Duration::from_secs(2), both, usb), "stale");
+    assert!(
+        !cache_covers(at(50), at(100), at(120), both, usb),
+        "a reading that began before the event cannot describe it"
+    );
+    assert!(
+        !cache_covers(at(150), at(100), at(1_300), both, usb),
+        "stale"
+    );
+}
+
+#[test]
+fn netsh_names_that_cannot_be_compared_reliably_are_unknown() {
+    let with = |ssid: &str| format!("Name : Wi-Fi\nState : connected\nSSID : {ssid}\n");
+    assert_eq!(parse_netsh_ssid(&with("Caf\u{e9}")), None, "non-ASCII");
+    assert_eq!(
+        parse_netsh_ssid(&with("????")),
+        None,
+        "unmappable characters become ?"
+    );
+    assert_eq!(
+        parse_netsh_ssid(&with("Office")),
+        Some(Some("Office".into()))
+    );
+}
+
+#[test]
+fn an_access_point_without_a_network_name_is_unknown_not_disconnected() {
+    let odd = "Name : Wi-Fi\nState : connected\nBSSID : aa:bb:cc:dd:ee:ff\n";
+    assert_eq!(parse_netsh_ssid(odd), None);
 }

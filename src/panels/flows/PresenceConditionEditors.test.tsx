@@ -44,4 +44,18 @@ describe("flow presence condition editors", () => {
     expect(inputs).toHaveLength(2);
     for (const input of inputs) expect(input).toMatch(/\sdisabled=""/);
   });
+
+  test("a managed rule's Wi-Fi editor and every dropdown are disabled too", () => {
+    const network = renderToStaticMarkup(
+      <NetworkConditionFields condition={defaultNetworkCondition()} disabled onChange={noop} />,
+    );
+    const usb = renderToStaticMarkup(
+      <UsbPresenceConditionFields condition={defaultUsbPresenceCondition()} disabled onChange={noop} />,
+    );
+    for (const markup of [network, usb]) {
+      const controls = markup.match(/<(?:input|button)[^>]*>/g) ?? [];
+      expect(controls.length).toBeGreaterThan(1);
+      for (const control of controls) expect(control).toMatch(/\sdisabled=""/);
+    }
+  });
 });

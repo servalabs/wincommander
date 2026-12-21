@@ -33,11 +33,14 @@ pub fn battery_percent_from_status(battery_flag: u8, life_percent: u8) -> Option
 
 /// Parse `netsh wlan show interfaces`. `Some(Some(ssid))` when associated,
 /// `Some(None)` when the interface table printed but no network is joined,
-/// `None` (unknown) when the output is not an interface table, a name did not
-/// decode, or several adapters report different networks.
+/// `None` (unknown) when the output is not an interface table, a name is not
+/// plain ASCII (netsh writes the OEM code page, which cannot be decoded or
+/// compared reliably), several adapters report different networks, or an
+/// adapter shows an access point (BSSID) but no network name.
 pub fn parse_netsh_ssid(stdout: &str) -> Option<Option<String>> {
     let mut table_rows = 0;
     let mut ssids: Vec<String> = Vec::new();
+    let mut access_point_rows = 0;
     for line in stdout.lines() {
         let trimmed = line.trim();
         let Some((key, value)) = trimmed
@@ -50,15 +53,17 @@ pub fn parse_netsh_ssid(stdout: &str) -> Option<Option<String>> {
         let value = value.trim();
         if key.trim().eq_ignore_ascii_case("ssid") && !value.is_empty() {
             ssids.push(value.to_string());
+        } else if key.trim().eq_ignore_ascii_case("bssid") && !value.is_empty() {
+            access_point_rows += 1;
         }
     }
-    if ssids.iter().any(|s| s.contains('\u{FFFD}')) {
+    if ssids.iter().any(|s| !s.is_ascii() || s.contains('?')) {
         return None;
     }
     ssids.sort();
     ssids.dedup();
     match ssids.len() {
-        0 => (table_rows >= 3).then_some(None),
+        0 => (table_rows >= 3 && access_point_rows == 0).then_some(None),
         1 => Some(ssids.pop()),
         _ => None,
     }
@@ -85,9 +90,18 @@ pub fn usb_present_from_pnp(value: &Value) -> Option<Vec<UsbPresent>> {
     }
 }
 
-/// Whether a cached reading set can answer a request made `age` later.
-pub fn cache_covers(age: Duration, cached: WorldNeeds, wanted: WorldNeeds) -> bool {
-    age < CACHE_TTL
+/// Whether a cached reading can answer a request. It must have STARTED after
+/// the request was made (so it cannot predate the event being evaluated), be
+/// younger than the share window, and hold every input wanted.
+pub fn cache_covers(
+    started: Instant,
+    asked: Instant,
+    now: Instant,
+    cached: WorldNeeds,
+    wanted: WorldNeeds,
+) -> bool {
+    started >= asked
+        && now.saturating_duration_since(started) < CACHE_TTL
         && (!wanted.battery || cached.battery)
         && (!wanted.ssid || cached.ssid)
         && (!wanted.usb || cached.usb)
@@ -98,18 +112,16 @@ fn system_exe(relative: &str) -> PathBuf {
     PathBuf::from(root).join("System32").join(relative)
 }
 
-/// Run a fixed command and return its stdout; the child is killed if the
+/// Run a fixed command and return its raw stdout; the child is killed if the
 /// timeout drops the future.
-async fn run_for_stdout(exe: &str, args: &[&str]) -> Option<String> {
+async fn run_for_stdout(exe: &str, args: &[&str]) -> Option<Vec<u8>> {
     let probe = tokio::process::Command::new(system_exe(exe))
         .args(args)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .kill_on_drop(true)
         .output();
     match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
-        Ok(Ok(out)) if out.status.success() => {
-            Some(String::from_utf8_lossy(&out.stdout).into_owned())
-        }
+        Ok(Ok(out)) if out.status.success() => Some(out.stdout),
         _ => None,
     }
 }
@@ -136,14 +148,16 @@ fn read_battery() -> Reading<Option<u32>> {
 async fn read_ssid() -> Reading<Option<String>> {
     run_for_stdout("netsh.exe", &["wlan", "show", "interfaces"])
         .await
-        .and_then(|stdout| parse_netsh_ssid(&stdout))
+        .and_then(|stdout| parse_netsh_ssid(&String::from_utf8_lossy(&stdout)))
         .map_or(Reading::Unavailable, Reading::Known)
 }
 
 // Every present device on the USB bus, with no class or status filter, so a
 // phone, camera, serial adapter or device in a problem state still counts as
-// plugged in. `-InputObject` keeps zero or one result an array.
-const USB_PRESENT_SCRIPT: &str = "$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\*' -or $_.InstanceId -like 'USBSTOR\\*' } | Select-Object InstanceId, FriendlyName)";
+// plugged in (only the hub controllers themselves are left out). `-InputObject`
+// keeps zero or one result an array, and the output is forced to UTF-8 so a
+// non-ASCII device name survives intact (it is decoded strictly).
+const USB_PRESENT_SCRIPT: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; ConvertTo-Json -Compress -InputObject @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\*' -or $_.InstanceId -like 'USBSTOR\\*' } | Where-Object { $_.InstanceId -notlike 'USB\\ROOT_HUB*' } | Select-Object InstanceId, FriendlyName)";
 
 async fn read_usb() -> Reading<Vec<UsbPresent>> {
     let args = [
@@ -154,7 +168,10 @@ async fn read_usb() -> Reading<Vec<UsbPresent>> {
     ];
     run_for_stdout("WindowsPowerShell\\v1.0\\powershell.exe", &args)
         .await
-        .and_then(|stdout| serde_json::from_str::<Value>(stdout.trim()).ok())
+        .and_then(|stdout| String::from_utf8(stdout).ok())
+        .and_then(|text| {
+            serde_json::from_str::<Value>(text.trim().trim_start_matches('\u{feff}')).ok()
+        })
         .and_then(|value| usb_present_from_pnp(&value))
         .map_or(Reading::Unavailable, Reading::Known)
 }
@@ -175,7 +192,7 @@ async fn read_inputs(needs: WorldNeeds) -> WorldInputs {
 }
 
 struct Cached {
-    at: Instant,
+    started: Instant,
     needs: WorldNeeds,
     inputs: WorldInputs,
 }
@@ -190,16 +207,18 @@ pub async fn read_world_inputs(needs: WorldNeeds, fresh: bool) -> WorldInputs {
     if needs == WorldNeeds::default() {
         return WorldInputs::default();
     }
+    let asked = Instant::now();
     let mut cache = CACHE.lock().await;
     if let Some(hit) = cache
         .as_ref()
-        .filter(|c| !fresh && cache_covers(c.at.elapsed(), c.needs, needs))
+        .filter(|c| !fresh && cache_covers(c.started, asked, Instant::now(), c.needs, needs))
     {
         return hit.inputs.clone();
     }
+    let started = Instant::now();
     let inputs = read_inputs(needs).await;
     *cache = Some(Cached {
-        at: Instant::now(),
+        started,
         needs,
         inputs: inputs.clone(),
     });

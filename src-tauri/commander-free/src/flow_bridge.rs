@@ -211,7 +211,18 @@ pub async fn flow_fire_now(app: AppHandle, rule_id: String) -> Result<Value, Str
         .find(|f| f.get("id").and_then(Value::as_str) == Some(rule_id.as_str()))
         .ok_or_else(|| format!("no rule with id '{rule_id}'"))?;
     flow_manual::manual_run_permitted(&rule, flows_locked_by_policy())?;
-    let view = snapshot_for(flow_manual::manual_rules(&rule), true).await;
+    let event_type = flow_manual::manual_event(&rule).ok().and_then(|event| {
+        event
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let view = snapshot_for(
+        flow_manual::manual_rules(&rule),
+        true,
+        event_type.as_deref(),
+    )
+    .await;
     let catalog = json!(crate::backend::list_all_commands());
     let run = flow_manual::run_rule_now(&LiveManualRun { app }, &rule, view, catalog).await?;
     Ok(json!({ "started": true, "ruleName": run.rule_name, "actionCount": run.action_count }))
@@ -554,8 +565,13 @@ async fn finish_command(
 /// The world snapshot (settings, clock, and the battery / Wi-Fi / USB state
 /// that enabled rules actually read) together with the rule set to evaluate
 /// against it. See `flow_world`.
-async fn current_world() -> WorldView {
-    snapshot_for(read_pro_flows().unwrap_or_default(), false).await
+async fn current_world(event_type: &str) -> WorldView {
+    snapshot_for(
+        read_pro_flows().unwrap_or_default(),
+        false,
+        Some(event_type),
+    )
+    .await
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -658,7 +674,7 @@ pub fn forward_setting_changes(changes: Vec<SettingChange>) {
         ),
     );
     tauri::async_runtime::spawn(async move {
-        let view = current_world().await;
+        let view = current_world("SettingChanged").await;
         for change in changes {
             let event = json!({
                 "type": "SettingChanged",
@@ -722,7 +738,7 @@ pub fn forward_event(app: &AppHandle, event: Value) {
     );
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let view = current_world().await;
+        let view = current_world(&event_type).await;
         ingest_and_execute(&app, event, &view).await;
     });
 }

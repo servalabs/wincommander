@@ -93,11 +93,38 @@ fn rule_needs(rule: &Value) -> WorldNeeds {
     })
 }
 
-/// Inputs the enabled rules need, so only those get probed.
-pub fn world_needs(rules: &[Value]) -> WorldNeeds {
+/// The trigger type that an engine event of `event_type` can match.
+fn trigger_type_for_event(event_type: &str) -> Option<&'static str> {
+    Some(match event_type {
+        "SettingChanged" => "SettingChangedTrigger",
+        "Gaze" => "GazeTrigger",
+        "Usb" => "USBTrigger",
+        "RansomwareMonitor" => "RansomwareMonitorTrigger",
+        "PasteMonitor" => "PasteMonitorTrigger",
+        "DecoyMonitor" => "DecoyMonitorTrigger",
+        "WifiGuard" => "WifiGuardTrigger",
+        _ => return None,
+    })
+}
+
+fn listens_to(rule: &Value, trigger_type: &str) -> bool {
+    rule.get("triggers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|t| t.get("type").and_then(Value::as_str) == Some(trigger_type))
+}
+
+/// Inputs the enabled rules need, so only those get probed. With an
+/// `event_type`, only rules that have a trigger this event can match count: the
+/// others cannot fire for it, so reading the machine for them would only delay
+/// the event. An unknown event type keeps every rule (the safe direction).
+pub fn world_needs(rules: &[Value], event_type: Option<&str>) -> WorldNeeds {
+    let trigger = event_type.and_then(trigger_type_for_event);
     rules
         .iter()
         .filter(|r| rule_is_enabled(r))
+        .filter(|r| trigger.is_none_or(|t| listens_to(r, t)))
         .fold(WorldNeeds::default(), |acc, rule| {
             let n = rule_needs(rule);
             WorldNeeds {
@@ -168,10 +195,10 @@ pub struct WorldView {
 
 /// Probe what `rules` need, then build the snapshot and the rule set that is
 /// safe to evaluate against it. `fresh` forces a new reading (see `flow_probe`).
-pub async fn snapshot_for(rules: Vec<Value>, fresh: bool) -> WorldView {
+pub async fn snapshot_for(rules: Vec<Value>, fresh: bool, event_type: Option<&str>) -> WorldView {
     use chrono::Timelike;
 
-    let inputs = crate::flow_probe::read_world_inputs(world_needs(&rules), fresh).await;
+    let inputs = crate::flow_probe::read_world_inputs(world_needs(&rules, event_type), fresh).await;
     let (rules, held_back) = rules_for_world(rules, &inputs);
     if !held_back.is_empty() {
         crate::log_message_src(
