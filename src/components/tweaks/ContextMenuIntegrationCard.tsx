@@ -179,7 +179,7 @@ export default function ContextMenuIntegrationCard({
                 {showShred && (
                     <UniversalToggle
                         label="Secure Delete"
-                        description="Add a separate secure-shred action to right-click on selected files and folders. It permanently deletes the selected items; Windows' normal Delete remains unchanged."
+                        description="Add a separate secure-shred action to right-click on selected files and folders. It overwrites and deletes the selected items, which cannot be undone; on SSDs the old data may remain in remapped blocks. Windows' normal Delete remains unchanged."
                         icon="trash"
                         checked={contextMenuEnabled}
                         onChange={handleShredToggle}

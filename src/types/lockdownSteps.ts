@@ -169,7 +169,7 @@ export const DESTRUCT_STEPS: readonly DestructStepDef[] = [
   { id: "configured_folders", label: "Configured Folder Shred", command: "__configured_folders__", group: "privacyClean", defaultEnabled: false },
 
   // Feature 5 — real crypto-erase (IRREVERSIBLE; default OFF — explicit opt-in required).
-  // These steps destroy the encryption master key; the drive becomes permanently unreadable.
+  // These steps destroy the encryption master key; the drive is unreadable without a key protector or recovery key.
   // NOT included in any preset. Must be enabled individually in self-destruct settings.
   { id: "bitlocker_erase",         label: "BitLocker Key Erase",      command: "Clear-BitLockerKeyProtectors",  group: "privacyClean", defaultEnabled: false },
   { id: "veracrypt_header_destroy", label: "Encrypted Container Header Destroy",  command: "Destroy-VeraCryptHeader",       group: "privacyClean", defaultEnabled: false },
@@ -213,7 +213,7 @@ export const DESTRUCT_STEP_DESCRIPTIONS: Record<string, string> = {
   srum:                "System Resource Usage Monitor — per-app CPU + network history.",
   event_logs:          "Windows Application + System + Security event logs.",
   ntfs_journals:       "NTFS USN journal — file-change history per drive.",
-  recyclebin_overwrite: "Permanently overwrites deleted user files in every Recycle Bin before removal.",
+  recyclebin_overwrite: "Overwrites deleted user files in every Recycle Bin before removing them (best effort on SSDs).",
   logfile_clear:        "Best-effort resize of NTFS $LogFile (redo/undo log) to its minimum via chkdsk /L. The system volume (C:) is deferred to next boot; a live mounted volume cannot be fully zeroed without offline dismount.",
   wifi_profiles:       "Saved Wi-Fi networks and their stored passwords.",
   bluetooth:           "Paired Bluetooth devices and pairing history.",
@@ -263,10 +263,10 @@ export const DESTRUCT_STEP_DESCRIPTIONS: Record<string, string> = {
   trace_all_services: "Stops and deletes every Windows service Windows permits. This can leave Windows or installed apps unusable and may require recovery or reinstallation. Use only for an intentional burn-down.",
   trace_all_wireless_profiles: "Deletes every saved Wi-Fi profile and its stored password. You will need to reconnect and enter credentials again.",
   trace_all_vpn_connections: "Deletes both your own and shared Windows VPN connections. You will need to recreate their server and authentication settings before reconnecting.",
-  trace_all_chrome_extensions: "Securely removes extensions from every real Chrome profile while refusing links to other locations. Close Chrome first; installed extension functionality will be disabled.",
-  trace_all_crypto_provider_data: "Securely removes current-user RSA provider state while refusing links to other locations. It can invalidate private-key-backed certificates, sign-in, mail, VPN, and encryption workflows.",
-  trace_windows_update_log: "Securely deletes Windows Update's ReportingEvents log. It does not remove installed updates, but it erases their local event history.",
-  trace_push_notifications: "Securely removes local Windows notification files. Apps can recreate them, but existing notification history will be gone.",
+  trace_all_chrome_extensions: "Removes extensions from every real Chrome profile while refusing links to other locations. Close Chrome first; installed extension functionality will be disabled.",
+  trace_all_crypto_provider_data: "Removes current-user RSA provider state while refusing links to other locations. It can invalidate private-key-backed certificates, sign-in, mail, VPN, and encryption workflows.",
+  trace_windows_update_log: "Deletes Windows Update's ReportingEvents log. It does not remove installed updates, but it erases their local event history.",
+  trace_push_notifications: "Removes local Windows notification files. Apps can recreate them, but existing notification history will be gone.",
   app_launch_history: "BAM per-user timestamps for launched programs.",
   office_mru: "Office recent-document, recent-location, and trusted-document records.",
   embedded_web_cache: "Removes entire WebView2 data directories used by desktop apps, including persistent app state.",
@@ -276,10 +276,10 @@ export const DESTRUCT_STEP_DESCRIPTIONS: Record<string, string> = {
   search_personalization: "Per-app search tracking and learned inking/typing data.",
 
   // Privacy Clean deep erasers (slow / destructive)
-  unallocated_erase: "Overwrites unused disk space so deleted files cannot be recovered. May take 30+ minutes on large drives.",
+  unallocated_erase: "Overwrites unused disk space to make deleted files harder to recover. Best effort on SSDs and flash (wear levelling can keep copies); it does not reach backups or shadow copies. May take 30+ minutes on large drives.",
   ssd_trim:         "Optimize-Volume -ReTrim — TRIMs unmapped SSD blocks. Irreversible.",
   virtual_memory:   "Changes hibernation and pagefile settings and schedules virtual-memory data for removal.",
-  configured_folders: "Securely erases every user-selected folder on each lockdown trigger.",
+  configured_folders: "Overwrites and deletes every user-selected folder on each lockdown trigger (best effort on SSDs).",
 
   // Feature 5 — real crypto-erase (IRREVERSIBLE)
   bitlocker_erase:
@@ -290,12 +290,12 @@ export const DESTRUCT_STEP_DESCRIPTIONS: Record<string, string> = {
     "Always inspect the 'escrow_warning' field in the result before claiming crypto-erase succeeded.",
   veracrypt_header_destroy:
     "IRREVERSIBLE. Overwrites the first and last 131 072 bytes of the container file with " +
-    "cryptographic-RNG data, destroying the primary header, backup header, and both hidden-volume " +
-    "header regions simultaneously. No rescue disk or backup header survives. " +
+    "cryptographic-RNG data, overwriting the primary header, the embedded backup header and both hidden-volume " +
+    "header regions of this container. Rescue-disk or header backups saved elsewhere, and earlier copies of the container, are not affected. " +
     "Requires the container path to be supplied in the step args.",
   remove_users:
-    "IRREVERSIBLE. For each account selected above: securely overwrites its " +
-    "user-profile folder (single durable RNG-overwrite pass), then deletes the profile and the local " +
+    "IRREVERSIBLE. For each account selected above: overwrites the files in its " +
+    "user-profile folder once with random bytes (best effort on SSDs; backups, shadow copies and cloud copies are not touched), then deletes the profile and the local " +
     "account. Built-in Windows accounts, the current account, and any account " +
     "currently signed in are always skipped. No accounts selected by default.",
 
