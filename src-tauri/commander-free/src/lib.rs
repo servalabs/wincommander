@@ -113,6 +113,7 @@ mod flow_capabilities;
 mod flow_engine;
 mod flow_health;
 mod flow_manual;
+mod flow_probe;
 mod flow_world;
 mod glasses_detector;
 mod gpo_policy;

@@ -2,9 +2,10 @@
 // refused, finished) is reported in the flow's activity line, not here.
 
 import { useState } from "react";
+import { useAppConfirm } from "@/components/shared/AppConfirmDialog";
 import { Icon } from "@/components/ui/icon";
 import type { Rule } from "./rules";
-import { runNowConfirmation } from "./runNow";
+import { runRuleNow } from "./runNow";
 
 export default function RunNowButton({
   rule,
@@ -14,13 +15,12 @@ export default function RunNowButton({
   onRun: (ruleId: string) => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
+  const confirm = useAppConfirm();
 
   const run = async () => {
-    const prompt = runNowConfirmation(rule);
-    if (prompt !== null && !window.confirm(prompt)) return;
     setBusy(true);
     try {
-      await onRun(rule.id);
+      await runRuleNow(rule, confirm, onRun);
     } finally {
       setBusy(false);
     }

@@ -42,6 +42,6 @@ describe("flow presence condition editors", () => {
     );
     const inputs = markup.match(/<input[^>]*>/g) ?? [];
     expect(inputs).toHaveLength(2);
-    for (const input of inputs) expect(input).toContain("disabled");
+    for (const input of inputs) expect(input).toMatch(/\sdisabled=""/);
   });
 });

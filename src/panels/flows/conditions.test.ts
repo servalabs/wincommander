@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { emptyRule } from "./rules";
 import {
   defaultNetworkCondition,
   defaultUsbPresenceCondition,
   withNetworkMode,
   withSsidName,
   withUsbDeviceField,
+  trimPresenceFields,
   withUsbPresenceMode,
 } from "./conditions";
 
@@ -52,5 +54,22 @@ describe("flow network and USB presence conditions", () => {
     });
     expect(withUsbDeviceField(usb, "deviceName", "").deviceName).toBeNull();
     expect(withUsbDeviceField(usb, "deviceName", "").deviceInstanceId).toBe("USB\\VID_0781");
+  });
+
+  test("surrounding spaces are removed from names when the flow is saved, and only then", () => {
+    const rule = {
+      ...emptyRule(),
+      conditions: [
+        { ...defaultNetworkCondition(), ssidName: "  Home " },
+        { ...defaultUsbPresenceCondition(), deviceName: " Key ", deviceInstanceId: "   " },
+        { type: "TimeCondition" as const, startHour: 1, endHour: 2 },
+      ],
+    };
+    expect(trimPresenceFields(rule).conditions).toEqual([
+      { type: "NetworkCondition", mode: "connected-to", ssidName: "Home" },
+      { type: "USBPresenceCondition", mode: "present", deviceName: "Key", deviceInstanceId: null },
+      { type: "TimeCondition", startHour: 1, endHour: 2 },
+    ]);
+    expect(rule.conditions[0]).toMatchObject({ ssidName: "  Home " });
   });
 });

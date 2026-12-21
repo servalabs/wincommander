@@ -193,10 +193,7 @@ async fn unmet_conditions_are_reported_not_acknowledged() {
     let error = run_rule_now(&stub, &flow, view_for(&flow), json!([]))
         .await
         .unwrap_err();
-    assert!(
-        error.contains("conditions for 'Flow one' are not met"),
-        "{error}"
-    );
+    assert!(error.contains("did not admit 'Flow one'"), "{error}");
     assert!(stub.started.lock().unwrap().is_empty());
 }
 
@@ -220,7 +217,7 @@ async fn an_unreachable_engine_is_an_error() {
         .await
         .unwrap_err();
     assert!(
-        error.contains("could not be reached") && error.contains("pipe closed"),
+        error.contains("could not run this flow") && error.contains("pipe closed"),
         "{error}"
     );
     assert!(stub.started.lock().unwrap().is_empty());
@@ -247,4 +244,20 @@ async fn a_flow_without_a_runnable_trigger_never_reaches_the_engine() {
         .await
         .is_err());
     assert!(stub.ingested.lock().unwrap().is_empty());
+}
+
+#[test]
+fn run_now_cannot_start_a_flow_an_administrator_paused() {
+    let paused = json!({ "id": "r1", "enabled": false, "locked": true });
+    let policy_paused = json!({ "id": "r1", "enabled": false });
+    let managed_running = json!({ "id": "r1", "enabled": true, "locked": true });
+    let local_paused = json!({ "id": "r1", "enabled": false });
+    assert!(manual_run_permitted(&paused, false).is_err());
+    assert!(manual_run_permitted(&policy_paused, true).is_err());
+    assert!(manual_run_permitted(&managed_running, false).is_ok());
+    assert!(manual_run_permitted(&managed_running, true).is_ok());
+    assert!(
+        manual_run_permitted(&local_paused, false).is_ok(),
+        "a person may try their own paused flow"
+    );
 }

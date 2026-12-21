@@ -210,7 +210,8 @@ pub async fn flow_fire_now(app: AppHandle, rule_id: String) -> Result<Value, Str
         .into_iter()
         .find(|f| f.get("id").and_then(Value::as_str) == Some(rule_id.as_str()))
         .ok_or_else(|| format!("no rule with id '{rule_id}'"))?;
-    let view = crate::flow_world::snapshot_for(flow_manual::manual_rules(&rule)).await;
+    flow_manual::manual_run_permitted(&rule, flows_locked_by_policy())?;
+    let view = snapshot_for(flow_manual::manual_rules(&rule), true).await;
     let catalog = json!(crate::backend::list_all_commands());
     let run = flow_manual::run_rule_now(&LiveManualRun { app }, &rule, view, catalog).await?;
     Ok(json!({ "started": true, "ruleName": run.rule_name, "actionCount": run.action_count }))
@@ -554,7 +555,7 @@ async fn finish_command(
 /// that enabled rules actually read) together with the rule set to evaluate
 /// against it. See `flow_world`.
 async fn current_world() -> WorldView {
-    snapshot_for(read_pro_flows().unwrap_or_default()).await
+    snapshot_for(read_pro_flows().unwrap_or_default(), false).await
 }
 
 // ═══════════════════════════════════════════════════════════════════════

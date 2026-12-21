@@ -2,7 +2,7 @@
 // conditions of a flow rule. Field names match flow-core's `Condition` schema;
 // empty text is stored as null so the engine reads it as "no filter".
 
-import type { Condition, NetworkMode, UsbPresenceMode } from "./rules";
+import type { Condition, NetworkMode, Rule, UsbPresenceMode } from "./rules";
 
 export type NetworkCondition = Extract<Condition, { type: "NetworkCondition" }>;
 export type UsbPresenceCondition = Extract<Condition, { type: "USBPresenceCondition" }>;
@@ -50,4 +50,28 @@ export function withUsbDeviceField(
   text: string,
 ): UsbPresenceCondition {
   return { ...condition, [field]: textOrNull(text) };
+}
+
+const trimmedOrNull = (text?: string | null): string | null => textOrNull(text ?? "")?.trim() ?? null;
+
+/**
+ * Names are kept verbatim while they are typed (see `textOrNull`), but the
+ * engine compares them to the machine's own text exactly, so surrounding
+ * spaces are removed once, when the flow is saved.
+ */
+export function trimPresenceFields(rule: Rule): Rule {
+  return {
+    ...rule,
+    conditions: rule.conditions.map((condition): Condition => {
+      if (condition.type === "NetworkCondition") return { ...condition, ssidName: trimmedOrNull(condition.ssidName) };
+      if (condition.type === "USBPresenceCondition") {
+        return {
+          ...condition,
+          deviceName: trimmedOrNull(condition.deviceName),
+          deviceInstanceId: trimmedOrNull(condition.deviceInstanceId),
+        };
+      }
+      return condition;
+    }),
+  };
 }

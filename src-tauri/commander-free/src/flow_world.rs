@@ -13,8 +13,8 @@
 //     `rules_for_world` therefore removes (for that evaluation only) every
 //     rule whose condition depends on an input that could not be read.
 //
-// Everything here except `read_inputs` is pure and unit-tested with injected
-// readings.
+// Everything here except `snapshot_for` is pure and unit-tested with injected
+// readings; the OS-facing probes live in `flow_probe`.
 
 use serde_json::{json, Map, Value};
 
@@ -160,122 +160,6 @@ pub fn rules_for_world(rules: Vec<Value>, inputs: &WorldInputs) -> (Vec<Value>, 
     (kept, held_back)
 }
 
-/// `GetSystemPowerStatus` fields to a percentage: `None` when there is no
-/// system battery or the level is unknown.
-pub fn battery_percent_from_status(battery_flag: u8, life_percent: u8) -> Option<u32> {
-    const NO_SYSTEM_BATTERY: u8 = 128;
-    const UNKNOWN_STATUS: u8 = 255;
-    if battery_flag == UNKNOWN_STATUS || battery_flag & NO_SYSTEM_BATTERY != 0 || life_percent > 100
-    {
-        None
-    } else {
-        Some(u32::from(life_percent))
-    }
-}
-
-/// Parse `netsh wlan show interfaces`. `Some(Some(ssid))` when associated,
-/// `Some(None)` when the interface table printed but no network is joined,
-/// `None` when the output is not an interface table at all (no adapter, or
-/// Windows withheld WLAN data), which callers must treat as unknown.
-pub fn parse_netsh_ssid(stdout: &str) -> Option<Option<String>> {
-    let mut table_rows = 0;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        let Some((key, value)) = trimmed
-            .split_once(" : ")
-            .or_else(|| trimmed.split_once(": "))
-        else {
-            continue;
-        };
-        table_rows += 1;
-        if key.trim().eq_ignore_ascii_case("ssid") {
-            let value = value.trim();
-            return Some((!value.is_empty()).then(|| value.to_string()));
-        }
-    }
-    (table_rows >= 3).then_some(None)
-}
-
-/// Present USB devices from the `Get-PnpDevice ... | ConvertTo-Json` value
-/// (an array, or a bare object when exactly one device matched).
-pub fn usb_present_from_pnp(value: &Value) -> Option<Vec<UsbPresent>> {
-    let text = |device: &Value, key: &str| {
-        device
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    let entry = |device: &Value| UsbPresent {
-        instance_id: text(device, "InstanceId"),
-        name: text(device, "FriendlyName"),
-    };
-    match value {
-        Value::Array(items) => Some(items.iter().map(entry).collect()),
-        Value::Object(_) => Some(vec![entry(value)]),
-        _ => None,
-    }
-}
-
-const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
-
-#[cfg(windows)]
-fn read_battery() -> Reading<Option<u32>> {
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    // SAFETY: GetSystemPowerStatus only writes into the struct it is handed.
-    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
-        return Reading::Unavailable;
-    }
-    Reading::Known(battery_percent_from_status(
-        status.BatteryFlag,
-        status.BatteryLifePercent,
-    ))
-}
-
-#[cfg(not(windows))]
-fn read_battery() -> Reading<Option<u32>> {
-    Reading::Unavailable
-}
-
-async fn read_ssid() -> Reading<Option<String>> {
-    let probe = tokio::process::Command::new("netsh.exe")
-        .args(["wlan", "show", "interfaces"])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output();
-    match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
-        Ok(Ok(out)) if out.status.success() => {
-            match parse_netsh_ssid(&String::from_utf8_lossy(&out.stdout)) {
-                Some(ssid) => Reading::Known(ssid),
-                None => Reading::Unavailable,
-            }
-        }
-        _ => Reading::Unavailable,
-    }
-}
-
-async fn read_usb() -> Reading<Vec<UsbPresent>> {
-    match tokio::time::timeout(PROBE_TIMEOUT, crate::flow_engine::list_usb_devices()).await {
-        Ok(Ok(value)) => usb_present_from_pnp(&value).map_or(Reading::Unavailable, Reading::Known),
-        _ => Reading::Unavailable,
-    }
-}
-
-/// Probe exactly the inputs in `needs`; the rest stay `NotNeeded`.
-pub async fn read_inputs(needs: WorldNeeds) -> WorldInputs {
-    let mut inputs = WorldInputs::default();
-    if needs.battery {
-        inputs.battery_percent = read_battery();
-    }
-    if needs.ssid {
-        inputs.ssid = read_ssid().await;
-    }
-    if needs.usb {
-        inputs.usb = read_usb().await;
-    }
-    inputs
-}
-
 /// The world snapshot plus the rule set to evaluate against it.
 pub struct WorldView {
     pub world: Value,
@@ -283,11 +167,11 @@ pub struct WorldView {
 }
 
 /// Probe what `rules` need, then build the snapshot and the rule set that is
-/// safe to evaluate against it.
-pub async fn snapshot_for(rules: Vec<Value>) -> WorldView {
+/// safe to evaluate against it. `fresh` forces a new reading (see `flow_probe`).
+pub async fn snapshot_for(rules: Vec<Value>, fresh: bool) -> WorldView {
     use chrono::Timelike;
 
-    let inputs = read_inputs(world_needs(&rules)).await;
+    let inputs = crate::flow_probe::read_world_inputs(world_needs(&rules), fresh).await;
     let (rules, held_back) = rules_for_world(rules, &inputs);
     if !held_back.is_empty() {
         crate::log_message_src(

@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Sel } from "./Sel";
 import { NetworkConditionFields, UsbPresenceConditionFields } from "./PresenceConditionEditors";
-import { defaultNetworkCondition, defaultUsbPresenceCondition } from "./conditions";
+import { defaultNetworkCondition, defaultUsbPresenceCondition, trimPresenceFields } from "./conditions";
 import {
   ACTION_LABELS,
   GAZE_KIND_LABELS,
@@ -62,7 +62,7 @@ export default function RuleEditor({ rule, commands, settingOptions, onSave, onC
     setSaving(true);
     setError(null);
     try {
-      await onSave(draft);
+      await onSave(trimPresenceFields(draft));
       onClose();
     } catch (e) {
       setError(String(e));
