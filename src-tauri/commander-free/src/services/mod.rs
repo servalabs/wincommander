@@ -11,8 +11,8 @@
 // Current modules:
 //
 //   - `keyboard_hook` — single WH_KEYBOARD_LL hook shared by
-//     coercion-phrase (phrase matching) and any other keystroke
-//     subscriber. Replaces the per-module duplicate that lived in
+//     coercion-phrase (phrase matching) and the contingency key.
+//     Replaces the per-module duplicate that lived in
 //     `coercion_phrase.rs`.
 //
 //   - `fs_watcher` — single `notify::RecommendedWatcher` per parent

@@ -531,10 +531,10 @@ pub struct AppPreferences {
     pub first_run: FirstRunSettings,
     #[serde(default)]
     pub shortcuts: std::collections::HashMap<String, String>,
-    /// Rules saved by the retired built-in flow engine. Nothing reads or runs
-    /// them any more; the field stays as opaque JSON so existing settings
-    /// files round-trip unchanged. Only the one-line startup notice, the
-    /// reset path and the secret split touch it.
+    /// Rules saved by the retired built-in flow engine, kept as opaque JSON so
+    /// existing settings files round-trip unchanged. Only the `contingency`
+    /// entry is still honoured (see `contingency_key`); otherwise just the
+    /// startup notice, the reset path and the secret split touch this.
     #[serde(default)]
     pub flows: Vec<serde_json::Value>,
     /// Pro-engine rule store (raw JSON — the flow_core::Rule wire shape).

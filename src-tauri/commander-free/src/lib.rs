@@ -71,6 +71,7 @@ mod context_menu_shred;
 mod context_scrub_failure;
 mod context_scrub_notification;
 mod context_scrub_outcome;
+mod contingency_key;
 mod contingency_settings;
 mod datastore;
 #[cfg(all(windows, feature = "experimental-settings-generation"))]
@@ -2697,6 +2698,9 @@ pub fn run() {
 
             // Re-arm the VPN-drop kill switch if it was armed before restart.
             vpn_kill_switch::init_if_armed(app.handle());
+
+            // Arm the contingency key (F12 pressed three times).
+            contingency_key::init(app.handle());
 
             // Initialize the v2 flows bridge (Pro-backed engine): subscribe the
             // Free-side event sources (settings-changed, gaze, monitors) and

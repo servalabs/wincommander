@@ -689,13 +689,19 @@ pub fn forward_event(app: &AppHandle, event: Value) {
 }
 
 /// Log one neutral line per launch when rules saved by the retired built-in
-/// flow engine are still stored in `settings.app.flows`. They are never read as
-/// rules, so they cannot fire; nothing is written to the settings file.
+/// flow engine are still stored in `settings.app.flows`. Apart from the
+/// contingency rule (see `contingency_key`) they are never read as rules, so
+/// they cannot fire; nothing is written to the settings file.
 fn note_retired_flows() {
     let Ok(settings) = crate::settings::read_settings() else {
         return;
     };
-    let count = settings.app.flows.len();
+    let count = settings
+        .app
+        .flows
+        .iter()
+        .filter(|rule| rule["id"] != "contingency")
+        .count();
     if count > 0 {
         crate::log_message_src(
             "info",
