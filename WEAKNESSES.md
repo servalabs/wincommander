@@ -145,12 +145,17 @@ Components fetched on demand are not all pinned or verified by WinCommander
 
 - ImDisk installer: downloaded over HTTPS from a third-party host and
   Authenticode-checked before it runs (`core/utils.ps1`,
-  `Test-ImDiskInstallerSignature`). The signature must be valid and name the
-  expected publisher subject; there is no certificate-thumbprint or hash pin.
+  `Test-ImDiskInstallerSignature`). The signature must be valid and the signer
+  must have the expected publisher name; there is no certificate-thumbprint or
+  hash pin.
 - The ransomware monitor counts write events only; the pure entropy helpers
   in `wincmd-shared/src/entropy.rs` are not yet used by it.
 - Privacy Shield Python packages (`pip` itself, mediapipe, numpy, protobuf and
-  related) are installed by `dependencies.ps1` without version or hash pins.
+  related): on `main`, `dependencies.ps1` installs them at exact versions with
+  SHA-256 hashes, for 64-bit Python 3.12 only. Released builds up to 3.6.9
+  install them without pins. Python itself is not pinned: the installer uses an
+  existing 3.12 that passes its signature and folder-permission checks, or
+  installs one with winget.
 - Privacy Shield detector models are fetched from Google's public model
   storage; only a minimum-size check was found, no hash pinning.
 - Firefox extensions are installed by add-on slug through Firefox policy;

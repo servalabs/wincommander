@@ -121,9 +121,12 @@ Free contacts the network for these reasons:
   search tool, the Pro installer, and Privacy Shield detector models. Some
   features also use winget, the Scoop installer or Firefox add-ons when you
   switch them on. Privacy Shield also installs Python packages (from the
-  Python Package Index; Python itself comes from winget). After 3.7.0 these
-  are installed at exact versions that pip checks against SHA-256 hashes kept
-  in the source, and only for 64-bit Python 3.12.
+  Python Package Index; Python itself is a 3.12 already on the PC or comes
+  from winget). After 3.7.0 the packages are installed at exact versions that
+  pip checks against SHA-256 hashes kept in the source, and only for 64-bit
+  Python 3.12. The installer then uses an existing Python only if it is signed
+  by the Python Software Foundation and only administrators and Windows itself
+  can change it.
 - **Fleet.** Only after the device is enrolled, or while it is being enrolled
   (section 3). Traffic goes to the Fleet server your organization runs, not to
   ServaLabs.
