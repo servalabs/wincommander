@@ -166,12 +166,20 @@ pub fn write_scoped_wipe_token_to_usb(
     })
 }
 
-/// Write to `<path>.tmp`, then rename over `path`.
+/// Write to `<path>.tmp`, flush it to the device, then rename over `path`.
+/// The caller may restart the machine soon after, so the data is flushed
+/// before the rename.
 fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp = PathBuf::from(tmp_name);
-    let result = std::fs::write(&tmp, bytes)
+    let result = std::fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
         .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| format!("write '{}': {e}", path.display()));
     if result.is_err() {
@@ -409,6 +417,54 @@ mod tests {
             Some(MANIFEST)
         )
         .is_ok());
+    }
+
+    #[test]
+    fn scoped_write_replaces_earlier_files_and_a_refusal_keeps_them() {
+        let dir = TempDir::new().unwrap();
+        let (sk, vk) = generate_provisioning_keypair();
+        let first =
+            issue_wipe_token_scoped(&host(), &WipeScope::for_scope_json(MANIFEST), TTL, NOW, &sk)
+                .unwrap();
+        write_scoped_wipe_token_to_usb(dir.path(), &first, &vk, &host(), NOW, Some(MANIFEST))
+            .unwrap();
+
+        // A second, valid write replaces all three files.
+        let other_manifest: &[u8] = b"{\"mode\":\"selective\"}";
+        let second = issue_wipe_token_scoped(
+            &host(),
+            &WipeScope::for_scope_json(other_manifest),
+            TTL,
+            NOW,
+            &sk,
+        )
+        .unwrap();
+        let paths = write_scoped_wipe_token_to_usb(
+            dir.path(),
+            &second,
+            &vk,
+            &host(),
+            NOW,
+            Some(other_manifest),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&paths.token_path).unwrap(), second);
+        let scope_path = paths.scope_path.clone().unwrap();
+        assert_eq!(std::fs::read(&scope_path).unwrap(), other_manifest);
+
+        // A refused write changes none of them.
+        assert!(write_scoped_wipe_token_to_usb(
+            dir.path(),
+            &first,
+            &vk,
+            &host(),
+            NOW,
+            Some(other_manifest)
+        )
+        .is_err());
+        assert_eq!(std::fs::read_to_string(&paths.token_path).unwrap(), second);
+        assert_eq!(std::fs::read(&scope_path).unwrap(), other_manifest);
+        assert_eq!(std::fs::read(&paths.pubkey_path).unwrap(), vk.to_bytes());
     }
 
     #[test]

@@ -121,7 +121,7 @@ impl std::fmt::Display for WipeTokenError {
                 f.write_str("token is not yet valid (issued_at in future)")
             }
             WipeTokenError::WrongVersion => f.write_str("unsupported token version"),
-            WipeTokenError::WrongAction => f.write_str("token action is not 'wipe'"),
+            WipeTokenError::WrongAction => f.write_str("token action is not an accepted form"),
         }
     }
 }
