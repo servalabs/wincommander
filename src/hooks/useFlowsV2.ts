@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type Event } from "@tauri-apps/api/event";
 import type { Rule } from "../panels/flows/rules";
+import { runNowFailure, runNowStarted, type RunNowResult } from "../panels/flows/runNow";
 import { newDiagnosticOperationId, recordDiagnostic } from "../lib/diagnostics";
 import { createAsyncListenerScope } from "../lib/asyncListeners";
 import { flowExecutionActivity, flowExecutionOutcome } from "../components/flowActivitySummary";
@@ -167,17 +168,22 @@ export function useFlowsV2(hasPaid: boolean) {
     [reload],
   );
 
-  const fireNow = useCallback(async (ruleId: string) => {
+  // Reports its outcome in the activity log; resolves false (never throws) when
+  // the engine did not admit the run, so nothing reads as started when it was not.
+  const fireNow = useCallback(async (ruleId: string): Promise<boolean> => {
     const operationId = newDiagnosticOperationId("flow");
     recordDiagnostic({ operationId, feature: "flow", action: "execute", stage: "request", lifecycle: "requested", outcome: "started", severity: "info", retryability: "automatic", suggestedNextAction: "await_result", privacyClass: "local_sensitive", context: { state: "requested" } });
     try {
-      await invoke("flow_fire_now", { ruleId });
+      const result = await withTimeout(invoke<RunNowResult>("flow_fire_now", { ruleId }), RULE_MUTATION_TIMEOUT_MS, "Run now");
       recordDiagnostic({ operationId, feature: "flow", action: "execute", stage: "delivery", lifecycle: "delivered", outcome: "progress", severity: "info", retryability: "automatic", suggestedNextAction: "await_result", privacyClass: "local_sensitive", context: { state: "delivered" } });
+      pushLog({ kind: "admit", ruleId, message: runNowStarted(result) });
+      return true;
     } catch (error) {
       recordDiagnostic({ operationId, feature: "flow", action: "execute", stage: "delivery", lifecycle: "delivered", outcome: "failed", errorCode: "FLW.ACTION.DISPATCH_FAILED", severity: "error", retryability: "manual", suggestedNextAction: "retry", privacyClass: "local_sensitive", context: { reason_category: "dispatch" } });
-      throw error;
+      pushLog({ kind: "refused", ruleId, message: runNowFailure(error) });
+      return false;
     }
-  }, []);
+  }, [pushLog]);
 
   return { ...state, reload, saveRule, deleteRule, setEnabled, fireNow };
 }
