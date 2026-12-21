@@ -64,6 +64,7 @@ import useRansomwareMonitor, {
 } from "./hooks/useRansomwareMonitor";
 import useRemoteAccessMonitor from "./hooks/useRemoteAccessMonitor";
 import useGlassesMonitor from "./hooks/useGlassesMonitor";
+import { useUsbPolicyBlockLapse } from "./hooks/useUsbPolicyBlock";
 import usePortGuardMonitor from "./hooks/usePortGuardMonitor";
 import { isWifiGuardWanted } from "./lib/wifiGuard";
 import useWifiGuardMonitor, {
@@ -778,6 +779,7 @@ function AppContent({ splashDone, onSplashComplete }: {
   const usbHidApprovalGateEnabled = usbSecurity?.hidApprovalGateEnabled === true;
   const usbHidApprovalTtlSecs = usbSecurity?.hidApprovalTtlSecs;
   const usbSecurityConfigured = usbSecurity !== undefined;
+  useUsbPolicyBlockLapse(entitlementLoading, hasPaid, usbSecurity?.policyBlockEnabled === true, patchAppSettings);
   const usbRearmFailureRef = useRef<string | null>(null);
   useEffect(() => {
     // A missing legacy setting must not leave a previously armed Pro monitor
