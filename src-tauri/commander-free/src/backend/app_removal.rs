@@ -12,6 +12,8 @@ use std::process::{Child, Stdio};
 
 const SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
+# Tells the app this host compiled the script and began it; the app waits for that.
+[void]([Threading.EventWaitHandle]::OpenExisting($env:WC_STARTED_EVENT).Set())
 $system32 = [Environment]::SystemDirectory
 # Modules load from System32 only: this may run elevated, and the default path starts in Documents.
 $env:PSModulePath = "$system32\WindowsPowerShell\v1.0\Modules"
@@ -73,7 +75,7 @@ function Remove-WcData {
 
 # ProgramData holds the licence cache, PIN hashes, encrypted settings and the Pro sidecar.
 $dataDirs = @($env:WC_DATA_DIRS -split '\|' | Where-Object {
-    [IO.Path]::IsPathRooted($_) -and [IO.Path]::GetFileName($_) -in @('WinCommander', 'com.servalabs.wincommander')
+    $_ -match '^[A-Za-z]:\\' -and [IO.Path]::GetFileName($_) -in @('WinCommander', 'com.servalabs.wincommander')
 })
 foreach ($dataDir in $dataDirs) { Remove-WcData -Path $dataDir }
 
@@ -82,7 +84,12 @@ foreach ($dataDir in $dataDirs) { Remove-WcData -Path $dataDir }
 & "$system32\sc.exe" stop WinCommanderSvc | Out-Null
 if ($LASTEXITCODE -eq 0) { (Get-Service -Name WinCommanderSvc).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }
 & "$system32\sc.exe" delete WinCommanderSvc | Out-Null
-foreach ($dataDir in $dataDirs) { Remove-WcData -Path $dataDir }
+# WebView2 helper processes can hold files for a moment after the app exits.
+for ($attempt = 0; $attempt -lt 5; $attempt++) {
+    foreach ($dataDir in $dataDirs) { Remove-WcData -Path $dataDir }
+    if (-not @($dataDirs | Where-Object { Test-Path -LiteralPath $_ })) { break }
+    Start-Sleep -Seconds 2
+}
 
 # Erase registry footprint (HKCU)
 # Context menu entries: use reg.exe because PowerShell's Remove-Item treats the
@@ -108,11 +115,12 @@ Get-ChildItem 'HKCU:\Software\Classes' | Where-Object { $_.Name -like '*WinComma
 Remove-Item -Path 'HKLM:\Software\WinCommander' -Recurse -Force
 Remove-Item -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinCommander' -Recurse -Force
 
-# Remove scheduled tasks created by the app. 'System Update Service' is a name
-# other software may use, so it goes only when it starts WinCommander.
+# Remove scheduled tasks created by the app. The older generic names are names
+# other software may use too, so they go only when the task starts WinCommander.
+$genericTaskNames = @('System Update Service', 'Sys Health Checker', 'SM-AS', 'SM-EL', 'SL-AS', 'SL-EL')
 Get-ScheduledTask | Where-Object {
     $_.TaskName -like '*WinCommander*' -or
-    ($_.TaskName -eq 'System Update Service' -and "$($_.Actions.Execute) $($_.Actions.Arguments)" -like '*wincommander*') -or
+    ($_.TaskName -in $genericTaskNames -and "$($_.Actions.Execute) $($_.Actions.Arguments)" -like '*wincommander*') -or
     $_.TaskName -like 'System_AutoErase_*' -or $_.TaskName -like 'System_SSDSanitize_*' -or $_.TaskName -like 'System_BtGet_*'
 } | Unregister-ScheduledTask -Confirm:$false
 
@@ -127,7 +135,7 @@ foreach ($rdpHost in @($env:WC_RDP_HOSTS -split '\|' | Where-Object { $_ })) {
 # What the app was installed or started from. No script file is written for this:
 # an elevated script in a temp folder could be rewritten before it ran.
 # Local disks only: an exe on a mapped share may be the copy other PCs run.
-if ($env:WC_REMOVE -and [IO.Path]::IsPathRooted($env:WC_REMOVE) -and [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:WC_REMOVE)).DriveType -in @('Fixed', 'Removable')) {
+if ($env:WC_REMOVE -match '^[A-Za-z]:\\' -and [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:WC_REMOVE)).DriveType -in @('Fixed', 'Removable')) {
     Remove-WcData -Path $env:WC_REMOVE -NoOverwrite
 }
 if ($env:WC_SHUTDOWN -eq '1') { & "$system32\shutdown.exe" /s /t 5 }
@@ -264,7 +272,7 @@ fn is_local_disk(path: &Path) -> bool {
 }
 
 /// Every variable the script reads, always set, so an inherited one cannot steer it.
-fn environment(removal: &Removal, folders: &Folders) -> [(&'static str, OsString); 6] {
+fn environment(removal: &Removal, folders: &Folders) -> [(&'static str, OsString); 7] {
     let data_dirs: Vec<OsString> = folders.data_dirs().into_iter().map(Into::into).collect();
     let remove = leftover(&removal.exe, folders, is_local_disk).unwrap_or_default();
     [
@@ -277,7 +285,15 @@ fn environment(removal: &Removal, folders: &Folders) -> [(&'static str, OsString
             "WC_SHUTDOWN",
             if removal.shutdown { "1" } else { "0" }.into(),
         ),
+        (
+            "WC_STARTED_EVENT",
+            started_event_name(removal.app_pid).into(),
+        ),
     ]
+}
+
+fn started_event_name(app_pid: u32) -> String {
+    format!(r"Local\WinCommanderRemoval-{app_pid}")
 }
 /// Start `script` in a host that keeps running after this process exits. The block
 /// host compiles the whole script before running any of it. A `-Command -` host
@@ -298,61 +314,148 @@ fn start(script: &str, env: &[(&str, OsString)], folder: &Path) -> Result<Child,
     let mut child = command
         .spawn()
         .map_err(|e| format!("Failed to spawn PowerShell ({exe}): {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("PowerShell has no input pipe")?
-        .write_all(script.as_bytes())
-        .map_err(|e| format!("Failed to write lockdown script: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("PowerShell has no input pipe")?;
+    let bytes = script.as_bytes().to_vec();
+    // A host that never reads must not hang the caller: it is judged by the start signal.
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&bytes);
+    });
     Ok(child)
 }
 
-/// How long a refused script has to show itself. A host that cannot compile the
-/// script exits within moments, while a working one waits for this app to exit.
-const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_millis(2500);
+/// The script sets this named event as its first act, so the app knows the host
+/// compiled and began it. A host that was refused or crashed never sets it.
+#[cfg(windows)]
+struct StartedEvent(windows_sys::Win32::Foundation::HANDLE);
 
-/// Fire and forget: the caller exits the app, and the script waits for that.
-/// When the script cannot start the PC still shuts down if that was asked for.
-pub(super) async fn launch(removal: Removal) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        launch_with(&removal, REFUSAL_WINDOW, shut_down_now)
+#[cfg(windows)]
+impl StartedEvent {
+    fn create(name: &str) -> Result<Self, String> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; no security attributes.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
+        if handle.is_null() {
+            return Err("Could not create the removal start signal".to_string());
+        }
+        Ok(Self(handle))
+    }
+
+    fn is_set(&self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: the handle is open for the life of `self`.
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StartedEvent {
+    fn drop(&mut self) {
+        // SAFETY: the handle is owned by `self` and closed once.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(not(windows))]
+struct StartedEvent;
+
+#[cfg(not(windows))]
+impl StartedEvent {
+    fn create(_: &str) -> Result<Self, String> {
+        Err("Lockdown app removal is only supported on Windows".to_string())
+    }
+
+    fn is_set(&self) -> bool {
+        false
+    }
+}
+
+/// Generous: a cold host plus an antimalware scan can take seconds on a busy PC.
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Fire and forget: the caller exits the app, and the script waits for that. If the
+/// script cannot start, or the exe cannot be found, the PC still shuts down when
+/// that was asked for.
+pub(super) async fn launch(rdp_hosts: Vec<String>, shutdown: bool) -> Result<(), String> {
+    let outcome = tauri::async_runtime::spawn_blocking(move || match std::env::current_exe() {
+        Ok(exe) => launch_with(
+            &Removal {
+                app_pid: std::process::id(),
+                exe,
+                rdp_hosts,
+                shutdown,
+            },
+            START_TIMEOUT,
+            shut_down_now,
+        ),
+        Err(e) => {
+            if shutdown {
+                shut_down_now();
+            }
+            Err(format!("Could not get exe path: {e}"))
+        }
     })
-    .await
-    .map_err(|e| format!("Removal launcher failed: {e}"))?
+    .await;
+    outcome.unwrap_or_else(|e| {
+        if shutdown {
+            shut_down_now();
+        }
+        Err(format!("Removal launcher failed: {e}"))
+    })
 }
 
 fn launch_with(
     removal: &Removal,
-    window: std::time::Duration,
+    timeout: std::time::Duration,
     shut_down: impl FnOnce(),
 ) -> Result<(), String> {
-    let started = Folders::of_this_pc().and_then(|folders| {
+    let result = (|| {
+        let folders = Folders::of_this_pc()?;
         let system32 = crate::paths::system_directory()?;
-        start(SCRIPT, &environment(removal, &folders), &system32)
-    });
-    let result = started.and_then(|mut child| refused_within(&mut child, window));
+        let started = StartedEvent::create(&started_event_name(removal.app_pid))?;
+        let mut child = start(SCRIPT, &environment(removal, &folders), &system32)?;
+        wait_for_start(&mut child, &started, timeout)
+    })();
     if result.is_err() && removal.shutdown {
         shut_down();
     }
     result
 }
 
-/// Err when the host reports that it did not run the script (exit 222).
-fn refused_within(child: &mut Child, window: std::time::Duration) -> Result<(), String> {
+/// Ok once the script has signalled. Err if the host exits first or stays silent
+/// for `timeout`; a silent host is stopped so that Err means nothing was removed.
+fn wait_for_start(
+    child: &mut Child,
+    started: &StartedEvent,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
     let began = std::time::Instant::now();
-    while began.elapsed() < window {
-        match child.try_wait() {
-            Ok(Some(status)) if status.code() == Some(super::POWERSHELL_BLOCK_NOT_STARTED_EXIT) => {
-                return Err("PowerShell refused to run the removal script".to_string());
-            }
-            Ok(Some(_)) | Err(_) => return Ok(()),
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+    loop {
+        if started.is_set() {
+            return Ok(());
         }
+        match child.try_wait() {
+            Ok(Some(_)) if started.is_set() => return Ok(()),
+
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "PowerShell exited ({status}) before it began the removal script"
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => return Err(format!("PowerShell could not be watched: {e}")),
+        }
+        if began.elapsed() >= timeout {
+            let _ = child.kill();
+            return Err("PowerShell did not begin the removal script in time".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    Ok(())
 }
 
-#[cfg(windows)]
+/// Never in a test build: a test that reached it would power the dev PC off.
+#[cfg(all(windows, not(test)))]
 fn shut_down_now() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -364,7 +467,7 @@ fn shut_down_now() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn shut_down_now() {}
 #[cfg(all(test, windows))]
 #[path = "app_removal_tests.rs"]

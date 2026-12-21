@@ -133,10 +133,14 @@ fn removal_script_parses_and_assigns_no_automatic_variable() {
     for name in &assigned {
         assert!(!AUTOMATIC.contains(&name.as_str()), "assigns ${name}");
     }
+    // Writes the assignment walk cannot see.
+    for banned in ["Set-Variable", "New-Variable", "[ref]", "Clear-Variable"] {
+        assert!(!SCRIPT.contains(banned), "{banned}");
+    }
 }
 
 #[test]
-fn delivery_runs_a_script_that_ends_in_an_unclosed_multiline_block() {
+fn delivery_runs_a_script_whose_last_block_has_no_blank_line_after_it() {
     let folder = tempfile::tempdir().expect("fixture folder");
     let marker = folder.path().join("marker.txt");
     // Harmless, and shaped like the case `-Command -` silently skips.
@@ -305,26 +309,55 @@ fn exits_with(code: i32) -> Child {
         .expect("start harmless child")
 }
 
-#[test]
-fn a_host_that_refuses_the_script_is_reported() {
-    let window = Duration::from_secs(30);
-    assert!(refused_within(&mut exits_with(222), window).is_err());
-    assert!(refused_within(&mut exits_with(0), window).is_ok());
-    assert!(refused_within(&mut exits_with(1), window).is_ok());
-}
-
-#[test]
-fn a_host_that_keeps_running_is_not_a_refusal() {
-    let mut child = std::process::Command::new(pc_system32().join("ping.exe"))
+fn long_running_child() -> Child {
+    std::process::Command::new(pc_system32().join("ping.exe"))
         .args(["-n", "6", "127.0.0.1"])
         .stdout(Stdio::null())
         .spawn()
-        .expect("start harmless child");
-    assert!(refused_within(&mut child, Duration::from_millis(300)).is_ok());
-    let _ = child.kill();
-    let _ = child.wait();
+        .expect("start harmless child")
 }
 
+fn unique_event(label: &str) -> StartedEvent {
+    let name = format!(
+        r"Local\WinCommanderRemovalTest-{}-{label}",
+        std::process::id()
+    );
+    StartedEvent::create(&name).expect("create event")
+}
+
+#[test]
+fn a_host_that_exits_before_it_signals_is_reported() {
+    for code in [0, 1, 222] {
+        let started = unique_event(&format!("exit{code}"));
+        let error = wait_for_start(&mut exits_with(code), &started, Duration::from_secs(30))
+            .expect_err("an exit without the signal is a failure");
+        assert!(error.contains("before it began"), "{error}");
+    }
+}
+
+#[test]
+fn a_host_that_signals_has_started() {
+    use windows_sys::Win32::System::Threading::SetEvent;
+    let started = unique_event("signal");
+    // SAFETY: the handle is open for the life of `started`.
+    assert_ne!(unsafe { SetEvent(started.0) }, 0);
+    let mut child = long_running_child();
+    let result = wait_for_start(&mut child, &started, Duration::from_secs(30));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn a_silent_host_times_out_and_is_stopped() {
+    let started = unique_event("silent");
+    let mut child = long_running_child();
+    let error = wait_for_start(&mut child, &started, Duration::from_millis(300))
+        .expect_err("no signal is a failure");
+    assert!(error.contains("in time"), "{error}");
+    assert!(child.wait().is_ok());
+    assert!(child.try_wait().unwrap().is_some());
+}
 /// Test builds refuse to start the removal script, so `launch_with` takes its
 /// failure path here without running anything.
 #[test]
@@ -336,4 +369,12 @@ fn a_script_that_cannot_start_still_shuts_the_pc_down_when_asked() {
     request.shutdown = true;
     assert!(launch_with(&request, Duration::from_millis(10), || shut_downs.set(1)).is_err());
     assert_eq!(shut_downs.get(), 1);
+}
+
+#[test]
+fn the_script_signals_the_app_before_it_waits_for_it_or_removes_anything() {
+    let signal = SCRIPT.find("WC_STARTED_EVENT").expect("signals");
+    for later in ["Get-Process", "Remove-WcData -Path", "sc.exe"] {
+        assert!(signal < SCRIPT.find(later).expect(later), "{later}");
+    }
 }

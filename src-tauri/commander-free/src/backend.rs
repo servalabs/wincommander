@@ -10164,9 +10164,13 @@ async fn lockdown_impl_with_config(
     // already ran it before delegating here for app removal — re-running would
     // double-execute every cleaner (slow + duplicate progress events).
     // The saved hosts are the only RDP credentials the removal script may delete.
-    let rdp_hosts = settings::read_settings()
-        .map(|s| app_removal::credential_hosts(&s.app.rdp_nodes))
-        .unwrap_or_default();
+    let rdp_hosts = match settings::read_settings() {
+        Ok(s) => app_removal::credential_hosts(&s.app.rdp_nodes),
+        Err(e) => {
+            crate::log_message("warn", &format!("[Lockdown] saved RDP hosts unreadable, their logins stay: {e}"));
+            Vec::new()
+        }
+    };
 
     if run_destruct_steps {
         crate::log_message(
@@ -10185,16 +10189,11 @@ async fn lockdown_impl_with_config(
         let _ = crate::license::deactivate_license_internal().await;
     }
 
-    app_removal::launch(app_removal::Removal {
-        app_pid: std::process::id(),
-        exe: std::env::current_exe().map_err(|e| format!("Could not get exe path: {}", e))?,
-        rdp_hosts,
-        shutdown: shutdown_system,
-    })
-    .await
-    .inspect_err(|e| {
-        crate::log_message("error", &format!("[Lockdown] app removal not started: {e}"));
-    })?;
+    app_removal::launch(rdp_hosts, shutdown_system)
+        .await
+        .inspect_err(|e| {
+            crate::log_message("error", &format!("[Lockdown] app removal not started: {e}"));
+        })?;
     app.exit(0);
     Ok(())
 }
