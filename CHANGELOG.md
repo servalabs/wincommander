@@ -31,7 +31,19 @@ Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
   same files. The set covers 64-bit Python 3.12 only; other setups fail instead
   of installing unpinned packages. Installing one package now installs the whole
   set, which can change versions already in that Python (for example NumPy 2.x
-  to 1.26.4). Python itself still comes from winget.
+  to 1.26.4). Python itself is not pinned (next entry).
+- Privacy Shield runtime install: an existing Python 3.12 is used only if the
+  interpreter, the folders above it, its library folders and the libraries
+  beside it can be changed only by SYSTEM, Administrators or TrustedInstaller,
+  and the interpreter has a valid Python Software Foundation signature.
+  Otherwise the installer installs Python machine-wide with winget. A per-user
+  Python install is not used by this step.
+- RAM-disk engine installer: it now runs only if the signer's common name is
+  exactly the expected publisher name, and the signature is valid.
+- Wording only, no behaviour change: secure delete, crypto-erase, lockdown and
+  cleanup texts no longer promise that data can never be recovered. They say
+  that overwriting is best effort on SSDs, and that backups, shadow copies or a
+  saved recovery key may still hold or unlock the data.
 - Reboot-to-USB wipe trigger: the targets and the arming flags are read once
   when the trigger fires, and the stages run on a blocking thread.
 - Duplicate finder: a new scan removes workspaces left by interrupted scans. A
@@ -58,8 +70,9 @@ Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
   or that was interrupted, can still be restored or cancelled. The reason text
   is not yet shown in the interface.
 - Release and tests (no product code): the release check now expects the 3.7.0
-  scheduled task names; new fixture tests cover the RAM-disk installer signer check, the
-  update-restart policy and the Privacy Shield package lock.
+  scheduled task names; new fixture tests cover the RAM-disk installer signer
+  check, the Python trust check, the update-restart policy and the Privacy
+  Shield package lock. Three unused GitHub workflow files were deleted.
 - Documentation updated before 3.7.0 (managed deployment, policy, links).
 
 ## 3.7.0 (not yet released)
