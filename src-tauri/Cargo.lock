@@ -948,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "commander-free"
-version = "3.6.9"
+version = "3.7.0"
 dependencies = [
  "aes-gcm",
  "argon2 0.5.3",
@@ -1009,7 +1009,9 @@ dependencies = [
  "webview2-com",
  "wincmd-clip-rules",
  "wincmd-filetype",
+ "wincmd-netpolicy",
  "wincmd-pq-experiment",
+ "wincmd-rollout",
  "wincmd-search",
  "wincmd-service-auth",
  "wincmd-shared",
@@ -1046,6 +1048,7 @@ dependencies = [
  "uuid",
  "wincmd-clip-rules",
  "wincmd-fileindex",
+ "wincmd-netpolicy",
  "wincmd-pq-experiment",
  "wincmd-shared",
  "wincmd-volume",
@@ -7839,6 +7842,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wincmd-netpolicy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wincmd-rollout",
+]
+
+[[package]]
 name = "wincmd-pq-experiment"
 version = "0.1.0"
 dependencies = [
@@ -7851,6 +7863,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "zeroize",
+]
+
+[[package]]
+name = "wincmd-rollout"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

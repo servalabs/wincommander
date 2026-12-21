@@ -1,4 +1,6 @@
 import type { ToggleDef } from "../../types/toggles";
+import type { PolicySource } from "../../types/rollout";
+import { lockTooltip, MANAGED_BY_ORG_LABEL } from "../../lib/rolloutPolicy";
 
 export type ToggleRiskFlags = {
   needsAdmin: boolean;
@@ -14,6 +16,8 @@ export interface ToggleRowInputs {
   checked: boolean;
   pending: boolean;
   orgLocked: boolean;
+  /** Who locked it, when Group Policy or Fleet did; unset for the older admin-config lock. */
+  lockSource?: PolicySource;
   needsElevation: boolean;
   extraDisabled: boolean;
   isAdmin: boolean;
@@ -61,6 +65,7 @@ export function deriveToggleRowProps(input: ToggleRowInputs) {
     loading: input.pending,
     disabled: input.pending || input.orgLocked || input.needsElevation || input.extraDisabled,
     managedByOrg: input.orgLocked,
+    managedTooltip: input.orgLocked ? (input.lockSource ? lockTooltip(input.lockSource) : MANAGED_BY_ORG_LABEL) : undefined,
     riskLevel: (toggle.irreversible || toggle.reducesSecurity || toggle.proOnly ? "high" : "low") as "high" | "low",
     riskFlags: internRiskFlags({
       needsAdmin: toggle.needsAdmin,

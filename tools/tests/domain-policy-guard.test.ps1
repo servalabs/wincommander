@@ -99,6 +99,20 @@ Assert-Refused { Invoke-7Erase -Path $testKey -Type Registry } 'erase of a paren
 Assert-WCNotDomainPolicy -Path "$testKey\ChildSibling" -Subtree
 Write-Output 'PASS: value, key, parent-key and silenced erases are refused'
 
+# Spellings only the registry normaliser understands must be refused too.
+Reset-Fixture -UserRows @(New-PolicyRow $rsopKey 'Owned')
+Assert-Refused { Invoke-7Erase -Path "HKCU:Software\Policies\WinCommanderGuardFixture" -Type RegistryProperty -Name 'Owned' } 'HKCU: with no backslash after the colon'
+Assert-Refused { Invoke-7Erase -Path "HKCU:Software\Policies\WinCommanderGuardFixture" -Type Registry } 'key erase with no backslash after the colon'
+Assert-Refused { Invoke-7Erase -Path "Registry::HKCU\Software\Policies\WinCommanderGuardFixture" -Type RegistryProperty -Name 'Owned' } 'Registry:: with the short HKCU root'
+Assert-Refused { Remove-ItemSecure -Path "HKCU:Software\Policies\WinCommanderGuardFixture" -Name 'Owned' -ErrorAction SilentlyContinue } 'silenced erase with no backslash after the colon'
+Reset-Fixture -OtherRows @(New-PolicyRow $rsopKey 'Owned')
+Assert-Refused { Invoke-7Erase -Path "HKU:\$otherSid\$rsopKey" -Type RegistryProperty -Name 'Owned' } 'HKU: drive spelling of another account' 'Workstation Baseline'
+Assert-Refused { Invoke-7Erase -Path "HKU:$otherSid\$rsopKey" -Type Registry } 'HKU: with no backslash after the colon' 'Workstation Baseline'
+Reset-Fixture -ComputerRows @(New-PolicyRow 'SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry')
+Assert-Refused { Invoke-7Erase -Path 'Registry::HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Type RegistryProperty -Name 'AllowTelemetry' } 'Registry:: with the short HKLM root'
+Assert-Refused { Invoke-7Erase -Path 'HKLM:SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Type RegistryProperty -Name 'AllowTelemetry' } 'HKLM: with no backslash after the colon'
+Write-Output 'PASS: HKU:, short-root and no-backslash spellings are refused like the canonical ones'
+
 # A row without a value name means the GPO manages the whole key.
 Reset-Fixture -UserRows @(New-PolicyRow $rsopKey '')
 Assert-Refused { Set-RegistryValueSafe -Path $testKey -Name 'AnyValue' -Value 1 } 'write under a GPO-managed key'

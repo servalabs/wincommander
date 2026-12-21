@@ -1535,7 +1535,7 @@ const legacyActionCategories: LegacyCleanupCategory[] = [
   {
     id: 'unallocatedErase',
     label: 'Free Space Cleanup',
-    description: 'Select drives to overwrite — SSD gets cipher + TRIM, HDD gets DoD 3-pass',
+    description: 'Select drives to overwrite — SSD gets cipher + TRIM, HDD gets a 3-pass overwrite (cipher /w)',
     icon: 'delete',
     color: '#b91c1c',
     severity: 'danger',

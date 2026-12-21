@@ -143,14 +143,22 @@ function Invoke-RemoveEdge {
     }
 }
 
+# Stops the uninstaller from deleting the user's synced folder while it runs.
+# -Remove lifts it with /remove:d; /grant would leave the deny entry in place.
+function Set-OneDriveDeleteGuard {
+    param([string]$Path, [switch]$Remove)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+    $administrators = '*S-1-5-32-544'
+    if ($Remove) { icacls $Path /remove:d $administrators | Out-Null }
+    else { icacls $Path /deny "${administrators}:(D,DC)" | Out-Null }
+}
+
 # Surgical Removal of Microsoft OneDrive
 function Invoke-RemoveOneDrive {
     Assert-IsAdmin
     try {
-        # 1. icacls trick to ensure we can delete it
-        if (Test-Path $Env:OneDrive) {
-            icacls $Env:OneDrive /deny "Administrators:(D,DC)" | Out-Null
-        }
+        # 1. Protect the synced folder from the uninstaller
+        Set-OneDriveDeleteGuard -Path $Env:OneDrive
 
         Write-Host "Uninstalling OneDrive..."
         $oneDriveSetup = @(
@@ -179,11 +187,6 @@ function Invoke-RemoveOneDrive {
         # 4. Remove sidebar icon (CLSID)
         $clsidPath = "HKCU:\Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}"
         if (Test-Path $clsidPath) { Invoke-7Erase -Path $clsidPath -Type Registry }
-        
-        # 5. Restore permissions if folder still exists
-        if (Test-Path $Env:OneDrive) {
-            icacls $Env:OneDrive /grant "Administrators:(D,DC)" | Out-Null
-        }
 
         Restart-Explorer -AllUsers | Out-Null
         @{ status = 'removed' }
@@ -191,6 +194,10 @@ function Invoke-RemoveOneDrive {
     catch {
         Restart-Explorer -AllUsers | Out-Null
         @{ error = $true; message = "Failed to remove OneDrive: $($_.Exception.Message)" }
+    }
+    finally {
+        # 5. Lift the guard from step 1 on every exit path.
+        Set-OneDriveDeleteGuard -Path $Env:OneDrive -Remove
     }
 }
 

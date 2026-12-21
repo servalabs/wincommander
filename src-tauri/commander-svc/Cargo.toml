@@ -36,6 +36,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("experimen
 
 [dependencies]
 wincmd-shared = { path = "../wincmd-shared" }
+wincmd-netpolicy = { path = "../wincmd-netpolicy" }
 wincmd-pq-experiment = { path = "../wincmd-pq-experiment", optional = true }
 fleet-proto = { path = "../fleet-proto", features = ["windows-v2-hybrid"] }
 fleet-agent-core = { path = "../fleet-agent-core", default-features = false, features = ["types", "required-hybrid-tls"] }
@@ -76,6 +77,9 @@ windows-service = "0.8"
 # Low-level Windows APIs: security, pipes, tokens.
 # Match the MAJOR version already in Cargo.lock (0.61.x) so no duplicate.
 windows-sys = { version = "0.61", features = [
+  # NtOpenFile: the caller's folder-listing check for file-name search.
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
   "Win32_System_Registry",
   "Win32_Foundation",
   "Win32_System_Time",

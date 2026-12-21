@@ -23,7 +23,9 @@ import { invoke } from "@tauri-apps/api/core";
 export interface ManagedPolicy {
   managed: boolean;
   source: string;
-  values: Record<string, boolean | string>;
+  values: Record<string, boolean | string | number>;
+  /** Recognised names set with the wrong type or out of range: not enforced, never in `values`. */
+  invalid?: string[];
 }
 
 // ── LOCK_MAP ─────────────────────────────────────────────────────────────────
@@ -49,7 +51,7 @@ export const LOCK_MAP: Record<string, string> = {
  * Passing an empty `values` object (the no-policy default) always returns false.
  */
 export function isToggleLocked(
-  values: Record<string, boolean | string>,
+  values: Record<string, boolean | string | number>,
   toggleId: string,
 ): boolean {
   for (const [policyKey, mappedToggleId] of Object.entries(LOCK_MAP)) {

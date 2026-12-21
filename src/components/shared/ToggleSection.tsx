@@ -18,9 +18,12 @@ import { resolveToggleText } from "../../types/toggles";
 import { ALL_TOGGLES } from "../../registry";
 import { resolveToggleIcon } from "../../registry/toggleIcons";
 import { useManagedPolicy, isToggleLocked } from "../../hooks/useManagedPolicy";
+import { getRolloutAccess, useRolloutAccess } from "../../lib/rolloutStore";
+import { LOCKED_WRITE_MESSAGE, toggleLockInfo } from "../../lib/rolloutPolicy";
 import { isToggleApplicable } from "../../lib/toggleAudience";
 import { isPrivilegedWriteBlocked, MACHINE_SCOPE_ELEVATION_MESSAGE } from "../../lib/machineScopeElevation";
 import type { ExperienceLevel } from "../../types/settings";
+import type { PolicySource } from "../../types/rollout";
 import type { ToggleDef, SectionDef } from "../../types/toggles";
 
 interface ToggleSectionProps {
@@ -72,6 +75,7 @@ interface ToggleRowProps {
   checked: boolean;
   pending: boolean;
   orgLocked: boolean;
+  lockSource?: PolicySource;
   needsElevation: boolean;
   extraDisabled: boolean;
   isAdmin: boolean;
@@ -147,6 +151,9 @@ export default function ToggleSection({
     (toggleId: string) => isToggleLocked(managedPolicy.values, toggleId),
     [managedPolicy.values],
   );
+
+  // ── 3.7.0 rollout: Group Policy / Fleet locks, with the source for the tooltip.
+  const rolloutAccess = useRolloutAccess();
 
   // ── Pending state: toggles currently being applied ───────────────
   const [pendingMap, setPendingMap] = useState<Record<string, boolean>>({});
@@ -234,6 +241,11 @@ export default function ToggleSection({
         void showError(visible);
         return false;
       };
+      // The backend refuses a locked write too; refusing here first gives the person a clear
+      // message even for paths that reach this function without going through the tile.
+      if (toggleLockInfo(getRolloutAccess().policy, toggle.id).locked) {
+        return fail(LOCKED_WRITE_MESSAGE);
+      }
       if (isPrivilegedWriteBlocked(toggle.needsAdmin, systemInfo?.isAdmin)) {
         return fail(MACHINE_SCOPE_ELEVATION_MESSAGE);
       }
@@ -408,7 +420,8 @@ export default function ToggleSection({
           );
         }
 
-        const orgLocked = isLocked(toggle.settingsPath) || isPolicyLocked(toggle.id);
+        const policyLock = toggleLockInfo(rolloutAccess.policy, toggle.id);
+        const orgLocked = isLocked(toggle.settingsPath) || isPolicyLocked(toggle.id) || policyLock.locked;
         const needsElevation = isPrivilegedWriteBlocked(toggle.needsAdmin, systemInfo?.isAdmin);
 
         return (
@@ -420,6 +433,7 @@ export default function ToggleSection({
             checked={getChecked(toggle)}
             pending={Boolean(pendingMap[toggle.id])}
             orgLocked={orgLocked}
+            lockSource={policyLock.source}
             needsElevation={needsElevation}
             extraDisabled={resolveDisabled ? resolveDisabled(toggle) : false}
             isAdmin={systemInfo?.isAdmin === true}

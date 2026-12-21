@@ -860,6 +860,117 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Full uninstall only: registry state that belongs to a product that is going
+; away and that nothing will maintain afterwards.
+;
+;   * FleetPolicy: the values the Fleet machine agent delivered. With the agent
+;     task removed, a reinstall before re-enrolment would otherwise start with
+;     stale Fleet policy. Only this subkey goes. The Group Policy key
+;     (SOFTWARE\Policies\ServaLabs\WinCommander) belongs to the domain
+;     administrator and is never touched, and the parent
+;     SOFTWARE\ServaLabs\WinCommander keeps its licence and update anti-rollback
+;     anchors, which must outlive an uninstall just as the licence token does.
+;   * HiddenMode and CalculatorMode: write-only mode flags the app republishes at
+;     every start. Nothing reads them. SOFTWARE\WinCommander also holds the
+;     snapshots the app needs to revert the tweaks and device blocks it applied,
+;     so only these two values are removed and the key itself only if that left
+;     it empty (never a recursive delete).
+;
+; The app writes these in the native 64-bit view. NSIS is a 32-bit process, so the
+; view is pinned here and the previous one is restored for the generated section
+; that follows (its uninstall entry lives in the view SetContext chose).
+; Everything is a no-op when the key or value is absent. The hive and key names
+; are parameters only so a test can aim the real macro at a scratch key.
+!macro WC_CLEAR_MACHINE_REGISTRY_STATE hive fleetPolicyKey modeFlagsKey
+  SetRegView 64
+  DeleteRegKey ${hive} "${fleetPolicyKey}"
+  DeleteRegValue ${hive} "${modeFlagsKey}" "HiddenMode"
+  DeleteRegValue ${hive} "${modeFlagsKey}" "CalculatorMode"
+  DeleteRegKey /ifempty ${hive} "${modeFlagsKey}"
+  SetRegView lastused
+!macroend
+
+; The IShellLink target of a shortcut, left on the stack ("" when it cannot be
+; read). Same COM pattern and SLGP_RAWPATH flag as IsShortcutTarget, which cannot
+; return the path. A 32-bit process is still handed "C:\Program Files (x86)\..." for
+; a 64-bit Program Files target, so callers must treat both spellings alike.
+!macro WC_GET_SHORTCUT_TARGET shortcut
+  ; Clobbers $0-$3 like IsShortcutTarget does. The result is pushed.
+  StrCpy $3 ""
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  ${If} $0 P<> 0
+    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}", .r1)'
+    ${If} $1 P<> 0
+      ${IPersistFile::Load} $1 '("${shortcut}", ${STGM_READ})'
+      System::Alloc ${MAX_PATH}
+      Pop $2
+      ${IShellLink::GetPath} $0 '(.r2, ${MAX_PATH}, 0, ${SLGP_RAWPATH})'
+      StrCpy $3 $2
+      System::Free $2
+      ${IUnknown::Release} $1 ""
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+  Push $3
+!macroend
+
+; The app labels its shortcut by edition ("WinCommander Pro", "WinCommander Free";
+; see set_app_display_label, which renames per-user shortcuts, and 3.7.0 lab PC01
+; ended with a machine-wide "WinCommander Pro.lnk" left behind, origin not
+; established). The generated uninstall section only looks for the exact product
+; name, so such a file survived and pointed at nothing. Remove such a
+; shortcut only when it is ours: its target is inside this install folder, or no
+; longer exists anywhere (the stranded case). A shortcut with one of these names that
+; points at something that still exists is not ours and stays, as does one whose
+; target cannot be judged (no path, a UNC path, an unexpanded %VARIABLE%).
+; Uses $0-$3 and $R2, $R3, $R4, $R6.
+!macro WC_REMOVE_OWNED_EDITION_SHORTCUT shortcut
+  ${If} ${FileExists} "${shortcut}"
+    !insertmacro WC_GET_SHORTCUT_TARGET "${shortcut}"
+    Pop $R2
+    StrCpy $R4 $R2 2 1
+    ${If} $R4 == ":\"
+      ; $R6: the target as a 64-bit path. WOW64 spells C:\Program Files as
+      ; C:\Program Files (x86) for a 32-bit installer.
+      StrCpy $R6 $R2
+      StrLen $R4 "$PROGRAMFILES32\"
+      StrCpy $R3 $R2 $R4
+      ${If} $R3 == "$PROGRAMFILES32\"
+        StrCpy $R3 $R2 "" $R4
+        StrCpy $R6 "$PROGRAMFILES64\$R3"
+      ${EndIf}
+      StrCpy $R3 0
+      StrLen $R4 "$INSTDIR\"
+      StrCpy $R4 $R6 $R4
+      ${If} $R4 == "$INSTDIR\"
+        StrCpy $R3 1
+      ${Else}
+        ; A 32-bit installer would look for a System32 target in SysWOW64.
+        ${If} ${RunningX64}
+          ${DisableX64FSRedirection}
+        ${EndIf}
+        ${IfNot} ${FileExists} "$R2"
+        ${AndIfNot} ${FileExists} "$R6"
+          StrCpy $R3 1
+        ${EndIf}
+        ${If} ${RunningX64}
+          ${EnableX64FSRedirection}
+        ${EndIf}
+      ${EndIf}
+      ${If} $R3 = 1
+        !insertmacro UnpinShortcut "${shortcut}"
+        Delete "${shortcut}"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Both edition labels in one Start Menu / Desktop folder.
+!macro WC_REMOVE_OWNED_EDITION_SHORTCUTS folder
+  !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUT "${folder}\WinCommander Pro.lnk"
+  !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUT "${folder}\WinCommander Free.lnk"
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   ; Confirm the licence-seat release before anything is closed, stopped or
   ; deleted: an aborted uninstall must leave the app and service working.
@@ -907,6 +1018,9 @@ FunctionEnd
     Pop $0
     Pop $1
     !insertmacro WC_WRITE_LIFECYCLE_DIAGNOSTIC "uninstall-task-cleanup" "$0" "$1"
+    ; With the Fleet agent task gone nothing refreshes Fleet's policy values, and
+    ; the mode flags are the app's own. Never touches Group Policy's key.
+    !insertmacro WC_CLEAR_MACHINE_REGISTRY_STATE HKLM "SOFTWARE\ServaLabs\WinCommander\FleetPolicy" "SOFTWARE\WinCommander"
   ${EndIf}
 
   ; Tauri marks an in-place replacement with /UPDATE. An update must retain

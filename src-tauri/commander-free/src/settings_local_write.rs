@@ -76,7 +76,43 @@ pub(super) fn prepare(current: &AppSettings, mutation: Mutation) -> Result<AppSe
             imported
         }
     };
+    let candidate = restore_policy_echoes(current, candidate)?;
     validate(current, &candidate)?;
+    Ok(candidate)
+}
+
+/// A save that echoes a Group Policy / Fleet forced value over the user's own
+/// stored value keeps the stored value (locks are an overlay, never a rewrite).
+fn restore_policy_echoes(current: &AppSettings, candidate: AppSettings) -> Result<AppSettings, String> {
+    let corrected = crate::gpo_policy::restore_forced_echoes(|| {
+        Ok((
+            serde_json::to_value(current).map_err(|e| e.to_string())?,
+            serde_json::to_value(&candidate).map_err(|e| e.to_string())?,
+        ))
+    })?;
+    match corrected {
+        Some(after) => serde_json::from_value(after).map_err(|e| format!("Invalid settings format: {e}")),
+        None => Ok(candidate),
+    }
+}
+
+fn refuse_locked_policy_changes(current: &AppSettings, candidate: &AppSettings) -> Result<(), String> {
+    crate::gpo_policy::refuse_locked_changes(|| {
+        Ok((
+            serde_json::to_value(current).map_err(|e| e.to_string())?,
+            serde_json::to_value(candidate).map_err(|e| e.to_string())?,
+        ))
+    })
+}
+
+/// The policy-lock step for user-driven writers that do not go through `prepare` (the full-object
+/// `write_settings` and the calculator-lock toggle): put back an echoed forced value, then refuse
+/// any other change to a locked setting. Internal and Fleet writers (`patch_settings`, epochs,
+/// enrolment) are deliberately not routed here: a Fleet-mirrored value that policy also locks must
+/// not wedge Fleet's retry queue, and policy still wins when the value is read.
+pub(super) fn enforce_policy_locks(current: &AppSettings, candidate: AppSettings) -> Result<AppSettings, String> {
+    let candidate = restore_policy_echoes(current, candidate)?;
+    refuse_locked_policy_changes(current, &candidate)?;
     Ok(candidate)
 }
 
@@ -143,6 +179,8 @@ fn validate(current: &AppSettings, candidate: &AppSettings) -> Result<(), String
     if current.device_id != candidate.device_id || current.created_at != candidate.created_at {
         return Err("Device identity is owned by WinCommander, not settings input".into());
     }
+    // Group Policy / Fleet locks bind every local user, including administrators.
+    refuse_locked_policy_changes(current, candidate)?;
     if !managed(current) {
         return Ok(());
     }
@@ -197,3 +235,7 @@ fn validate(current: &AppSettings, candidate: &AppSettings) -> Result<(), String
 #[cfg(test)]
 #[path = "settings_local_write_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "settings_local_write_policy_tests.rs"]
+mod policy_tests;

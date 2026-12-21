@@ -480,12 +480,12 @@ jobs:
             throw "The Free setup did not create and start WinCommanderSvc."
           }
 
-          # The installer deliberately retires the old root-level task names.
-          # Validate the compact task pair in its owned folder instead.
-          $taskPath = "\System Maintenance\"
+          # Mirrors nsis/configure-elevated-launchers.ps1: the two launch tasks
+          # in the admin-only \WinCommander\ folder.
+          $taskPath = "\WinCommander\"
           $expectedTasks = @(
-            [pscustomobject]@{ Name = "SM-AS"; GroupSid = "S-1-5-32-545"; Arguments = "--autostart"; RequiresLogonTrigger = $true },
-            [pscustomobject]@{ Name = "SM-EL"; GroupSid = "S-1-5-32-544"; Arguments = "--elevated-relaunch `$(Arg0)"; RequiresLogonTrigger = $false }
+            [pscustomobject]@{ Name = "WinCommander Sign-in Startup"; GroupSid = "S-1-5-32-545"; Arguments = "--autostart"; RequiresLogonTrigger = $true },
+            [pscustomobject]@{ Name = "WinCommander Administrator Launcher"; GroupSid = "S-1-5-32-544"; Arguments = "--elevated-relaunch"; RequiresLogonTrigger = $false }
           )
           foreach ($expected in $expectedTasks) {
             $task = Get-ScheduledTask -TaskPath $taskPath -TaskName $expected.Name -ErrorAction Stop
@@ -495,7 +495,8 @@ jobs:
             }
             $triggers = @($task.Triggers | Where-Object { $null -ne $_ })
             $hasExpectedTrigger = if ($expected.RequiresLogonTrigger) {
-              $triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq "MSFT_TaskLogonTrigger" -and $triggers[0].Enabled -and [string]::IsNullOrWhiteSpace($triggers[0].UserId)
+              $triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq "MSFT_TaskLogonTrigger" -and $triggers[0].Enabled -and [string]::IsNullOrWhiteSpace($triggers[0].UserId) -and
+                ($null -eq $triggers[0].Repetition -or [string]::IsNullOrWhiteSpace([string]$triggers[0].Repetition.Interval))
             } else {
               $triggers.Count -eq 0
             }
@@ -506,6 +507,14 @@ jobs:
                 -not $hasExpectedTrigger) {
               throw "The installer did not configure the required per-session launch route: $taskPath$($expected.Name)."
             }
+          }
+          # Standard users may read the task folder but not add tasks to it.
+          # Windows adds the AI control flag when it reads the descriptor back.
+          $taskService = New-Object -ComObject Schedule.Service
+          $taskService.Connect()
+          $folderSddl = $taskService.GetFolder("\WinCommander").GetSecurityDescriptor(4) -replace '^D:PAI', 'D:P'
+          if ($folderSddl -ne 'D:P(A;CI;FA;;;BA)(A;OI;0x1f019f;;;BA)(A;CI;FA;;;SY)(A;OI;0x1f019f;;;SY)(A;OICI;FR;;;AU)(A;OICIIO;FA;;;CO)') {
+            throw "The installer did not protect the \WinCommander task folder: $folderSddl"
           }
           # Exercise the packaged WebView/IPC/settings path, not merely EXE existence.
           # Capture privately: settings must never be printed into CI logs.
@@ -580,6 +589,17 @@ jobs:
             if ($null -ne (Get-ScheduledTask -TaskPath $taskPath -TaskName $expected.Name -ErrorAction SilentlyContinue)) {
               throw "The NSIS uninstaller did not remove the WinCommander launch route: $taskPath$($expected.Name)."
             }
+          }
+          # On a clean runner a full uninstall leaves no task folder, program
+          # folder, shortcut or Apps and Features entry.
+          $taskFolderLeft = try { $null = $taskService.GetFolder("\WinCommander"); $true } catch { $false }
+          if ($taskFolderLeft) { throw "The NSIS uninstaller did not remove the \WinCommander task folder." }
+          foreach ($leftover in $startShortcut, $desktopShortcut, $setupKey) {
+            if (Test-Path -LiteralPath $leftover) { throw "The NSIS uninstaller left $leftover behind." }
+          }
+          if (Test-Path -LiteralPath $installRoot) {
+            $remaining = @(Get-ChildItem -LiteralPath $installRoot -Recurse -Force).FullName -join ", "
+            throw "The NSIS uninstaller left $installRoot behind: $remaining"
           }
       - name: Verify bundled shared media
         shell: pwsh

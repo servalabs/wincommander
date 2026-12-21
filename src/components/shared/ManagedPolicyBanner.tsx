@@ -18,46 +18,87 @@
 //   This banner is purely informational.  See gpo_policy.rs for the
 //   phase-2 plan.
 
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import useVisiblePolling from "../../hooks/useVisiblePolling";
+import { useRolloutAccess } from "../../lib/rolloutStore";
+import type { EffectivePolicy } from "../../types/rollout";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-interface ManagedPolicy {
+export interface ManagedPolicy {
   managed: boolean;
   source: string;
-  values: Record<string, boolean | string>;
+  values: Record<string, boolean | string | number>;
+  /** Recognised names set with the wrong type or out of range: not enforced, but they still block Fleet. */
+  invalid?: string[];
 }
 
 // Human-readable labels for the recognised policy keys.
 const POLICY_LABELS: Record<string, string> = {
-  LockTelemetryOff: "Telemetry settings locked off",
-  ForceSecureDNS: "Secure DNS enforced",
-  DisableSelfDestruct: "Self-destruct / panic disabled",
+  LockTelemetryOff: "Telemetry setting locked",
+  ForceSecureDNS: "DNS settings managed by your organisation",
+  DisableSelfDestruct: "Self-destruct / panic setting locked",
   RequireStartupPin: "Startup PIN required",
+  EnforceWifiGuard: "Wi-Fi Guard kept on",
+  UpdatesManagedByIT: "Updates managed by IT",
   ManagedBannerText: undefined as unknown as string, // shown separately
 };
 
+/** The lines under the banner. A value the engine rejects is never shown as if it were enforced. */
+export function describeActivePolicies(policy: ManagedPolicy): string[] {
+  const lines = Object.entries(policy.values)
+    .filter(([key]) => key !== "ManagedBannerText" && POLICY_LABELS[key])
+    .map(([key, value]) => {
+      const label = POLICY_LABELS[key];
+      if (typeof value === "boolean") {
+        return value ? label : `${label} (off)`;
+      }
+      return `${label}: ${String(value)}`;
+    });
+  for (const key of policy.invalid ?? []) {
+    if (key === "ManagedBannerText") continue;
+    lines.push(`${POLICY_LABELS[key] ?? key}: invalid value, not enforced (blocks Fleet)`);
+  }
+  return lines;
+}
+
+/**
+ * What the banner shows: every policy name Group Policy or Fleet defines (Group Policy wins, the engine
+ * already merged them), plus the names Group Policy wrote badly, which only the registry read knows.
+ */
+export function bannerPolicy(effective: EffectivePolicy, invalid: readonly string[] = []): ManagedPolicy {
+  const values: ManagedPolicy["values"] = {};
+  for (const [name, entry] of Object.entries(effective.values)) {
+    if (typeof entry.value === "boolean" || typeof entry.value === "string" || typeof entry.value === "number") values[name] = entry.value;
+  }
+  const sources = new Set(Object.values(effective.values).map((entry) => entry.source));
+  const managed = Object.keys(values).length > 0 || invalid.length > 0;
+  const source = !managed ? "" : sources.has("fleet") && sources.has("group") ? "Group Policy and Fleet" : sources.has("fleet") ? "Fleet" : "Group Policy";
+  return { managed, source, values, invalid: [...invalid] };
+}
+
 // ── Component ────────────────────────────────────────────────────────────────
 
-export default function ManagedPolicyBanner() {
-  const [policy, setPolicy] = useState<ManagedPolicy | null>(null);
+export default function ManagedPolicyBanner({ style }: { style?: CSSProperties } = {}) {
+  const [invalid, setInvalid] = useState<string[]>([]);
+  const { policy: effective } = useRolloutAccess();
+  const policy = bannerPolicy(effective, invalid);
 
   async function fetchPolicy() {
     try {
       const result = await invoke<ManagedPolicy>("get_managed_policy");
-      setPolicy(result);
+      setInvalid(result.invalid ?? []);
     } catch {
-      // Best-effort — if the command fails (e.g. very old build), hide silently.
-      setPolicy(null);
+      // Best-effort: a failed read only loses the "invalid value" lines.
+      setInvalid([]);
     }
   }
 
   // Re-poll every 60 s so a live gpupdate is reflected promptly.
   useVisiblePolling(fetchPolicy, 60_000);
 
-  if (!policy?.managed) return null;
+  if (!policy.managed) return null;
 
   // Derive the banner message: prefer the admin-supplied ManagedBannerText,
   // fall back to the built-in default.
@@ -69,16 +110,7 @@ export default function ManagedPolicyBanner() {
 
   const bannerMessage = customText ?? "Some settings are managed by your organisation.";
 
-  // Collect human-readable active policy lines (skip ManagedBannerText itself).
-  const activeLines = Object.entries(policy.values)
-    .filter(([key]) => key !== "ManagedBannerText" && POLICY_LABELS[key])
-    .map(([key, value]) => {
-      const label = POLICY_LABELS[key];
-      if (typeof value === "boolean") {
-        return value ? label : `${label} (off)`;
-      }
-      return `${label}: ${String(value)}`;
-    });
+  const activeLines = describeActivePolicies(policy);
 
   return (
     <div
@@ -96,6 +128,7 @@ export default function ManagedPolicyBanner() {
         fontSize: "0.8125rem",
         lineHeight: "1.4",
         color: "var(--wc-text-secondary, #94a3b8)",
+        ...style,
       }}
     >
       <div

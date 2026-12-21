@@ -28,6 +28,10 @@ import DependencyGate from "./components/DependencyGate";
 import SplashScreen from "./components/SplashScreen";
 import { shouldSkipStartupSplash } from "./lib/startupMode";
 import AppShell from "./components/AppShell";
+import RolloutBridge from "./components/RolloutBridge";
+import AdminModeBanner from "./components/AdminModeBanner";
+import { areUpdatesManagedByIt, isFeatureShown, isPanelHiddenByPolicy } from "./lib/rolloutPolicy";
+import { getRolloutAccess, useRolloutAccess } from "./lib/rolloutStore";
 import { SearchProvider } from "./context/SearchContext";
 import BackgroundPollers from "./components/BackgroundPollers";
 import DiagnosticEventBridge from "./components/DiagnosticEventBridge";
@@ -61,6 +65,7 @@ import useRansomwareMonitor, {
 import useRemoteAccessMonitor from "./hooks/useRemoteAccessMonitor";
 import useGlassesMonitor from "./hooks/useGlassesMonitor";
 import usePortGuardMonitor from "./hooks/usePortGuardMonitor";
+import { isWifiGuardWanted } from "./lib/wifiGuard";
 import useWifiGuardMonitor, {
   DEFAULT_WIFI_GUARD_ALERT_DEBOUNCE_SECS,
   DEFAULT_WIFI_GUARD_LEARNING_WINDOW_SECS,
@@ -280,13 +285,16 @@ function AppContent({ splashDone, onSplashComplete }: {
   // that are used directly in this component. Declared here (before
   // lockHiddenPanels) so the borrowed-panel redirect can read lockedPanelIds.
   const appState = useAppState();
+  const rolloutAccess = useRolloutAccess();
   const { productivityStatus, appSettings, patchAppSettings, startupComplete, startupError, retryStartup, startupDataState, runStartupJob, systemInfo } = appState;
   // Navigation handlers read the latest values through this ref. Depending on
   // them directly gave the handlers a new identity on every context change,
   // which re-registered every listener that takes one.
   const navigationStateRef = useRef({ appState, activePanel, canUseDevTools, isIdlePaused: false });
   const panelPrefetchRef = useRef<PanelPrefetchQueue | null>(null);
-  const automaticUpdatesEnabled = appSettings?.app?.autoUpdate ?? true;
+  // On a managed PC IT delivers updates: staff get no update prompts and no background update flow.
+  const updatesManagedByIt = areUpdatesManagedByIt(rolloutAccess);
+  const automaticUpdatesEnabled = (appSettings?.app?.autoUpdate ?? true) && !updatesManagedByIt;
   const [processElevated, setProcessElevated] = useState<boolean | null>(null);
   useEffect(() => {
     void invoke<boolean>("is_current_process_elevated")
@@ -346,6 +354,8 @@ function AppContent({ splashDone, onSplashComplete }: {
   // files and folders in one selection.
   useEffect(() => {
     const handler = () => {
+      // HideShred: the backend refuses too; this keeps the dialog from opening at all.
+      if (!isFeatureShown(getRolloutAccess(), "shred")) return;
       setShredPaths([]);
       setIsShredDialogOpen(true);
     };
@@ -454,6 +464,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     (licenseStatus.licensed && licenseStatus.valid) || licenseStatus.trial_active === true
   );
   const shouldProbeProPrompt =
+    !updatesManagedByIt &&
     !automaticUpdatesEnabled &&
     licenseChecked &&
     hasStartupProEntitlement &&
@@ -475,6 +486,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     // only stages the signed update and opens this visible flow, so the person
     // can explicitly approve the UAC prompt before installation starts.
     if (processElevated === null) return;
+    if (updatesManagedByIt) return;
     if (automaticUpdatesEnabled && processElevated) return;
     // Free side: the background scheduler has something to do. This has its OWN
     // guard (checked ABOVE the Pro guard) because the Rust updater has a ~30s
@@ -610,6 +622,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     lastAnnouncedUpdateVersion,
     patchAppSettings,
     automaticUpdatesEnabled,
+    updatesManagedByIt,
     processElevated,
   ]);
 
@@ -860,7 +873,8 @@ function AppContent({ splashDone, onSplashComplete }: {
   // baseline never travels in a Fleet event.
   const wifiGuard = appSettings?.ideal?.network?.wifiGuard;
   usePortGuardMonitor(hasPaid);
-  const wifiGuardEnabled = wifiGuard?.enabled ?? false;
+  // EnforceWifiGuard overlays the stored switch: the settings file is never rewritten by policy.
+  const wifiGuardEnabled = isWifiGuardWanted(wifiGuard?.enabled, rolloutAccess.wifiGuardEnforced);
   const wifiGuardLearningWindowSecs = wifiGuard?.learningWindowSecs
     ?? DEFAULT_WIFI_GUARD_LEARNING_WINDOW_SECS;
   const wifiGuardLearningUntil = wifiGuard?.learningUntil ?? null;
@@ -884,6 +898,7 @@ function AppContent({ splashDone, onSplashComplete }: {
     persistWifiGuardBaseline,
     hasPaid && wifiGuardEnabled ? reportStartupProtectionRearm : undefined,
     hasPaid,
+    rolloutAccess.wifiGuardEnforced,
   );
 
   const authAnomaly = appSettings?.ideal?.privacy?.authAnomalyMonitor;
@@ -1238,6 +1253,12 @@ function AppContent({ splashDone, onSplashComplete }: {
     }
   }, [activePanel, systemInfo]);
 
+  // Saved Sites, Flows, Productivity, Dev Tools and Secret Settings are hidden from staff by policy; a
+  // deep link, a saved last panel or an administrator session ending must not leave one open.
+  useEffect(() => {
+    if (isPanelHiddenByPolicy(activePanel, rolloutAccess)) setActivePanel("dashboard");
+  }, [activePanel, rolloutAccess]);
+
   // Global custom event listener for navigating via search dropdowns
   useEffect(() => {
     const handleNavigation = (e: CustomEvent<PanelId>) => {
@@ -1362,6 +1383,7 @@ function AppContent({ splashDone, onSplashComplete }: {
         aria-busy={startupDataState === 'loading' || startupDataState === 'refreshing'}
         style={{ display: isLoading ? 'none' : 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden' }}
       >
+        <AdminModeBanner />
         <AppShell
           activePanel={activePanel}
           onPanelChange={handlePanelChange}
@@ -1456,6 +1478,8 @@ function AppContent({ splashDone, onSplashComplete }: {
       <AppToaster />
       {/* Flow/automation activity → DevTools console (detectors + engine decisions). */}
       <FlowActivityLogger />
+      {/* 3.7.0 rollout: policy locks + administrator session state for every screen. */}
+      <RolloutBridge />
       {/* In-app guide: first-launch setup + spotlight tour (sole help/onboarding surface). */}
       <Suspense fallback={null}>
         <GuideHost />

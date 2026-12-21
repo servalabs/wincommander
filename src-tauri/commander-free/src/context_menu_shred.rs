@@ -5,10 +5,15 @@
 use tauri::AppHandle;
 
 pub(crate) fn execute_cli(raw_paths: Vec<String>) -> Result<(), String> {
+    // The `--context-shred` Explorer verb comes straight here: a verb installed before policy hid
+    // Shred must not work for staff. (An administrator uses the in-app Shred instead.)
+    crate::rollout_admin::require_feature_allowed(crate::rollout_admin::HiddenFeature::Shred)?;
     commander_context_shred::execute_cli(raw_paths)
 }
 
 pub(crate) async fn execute(_app: AppHandle, raw_paths: Vec<String>) -> Result<(), String> {
+    // The Explorer entry is hidden by HideShred; an entry that was installed earlier is refused too.
+    crate::rollout_admin::require_feature_allowed(crate::rollout_admin::HiddenFeature::Shred)?;
     tokio::task::spawn_blocking(move || execute_cli(raw_paths))
         .await
         .map_err(|error| format!("secure erase worker failed: {error}"))?
@@ -19,6 +24,7 @@ pub(crate) async fn secure_shred(
     path: String,
     capability_token: Option<String>,
 ) -> Result<(), String> {
+    crate::rollout_admin::require_feature_allowed(crate::rollout_admin::HiddenFeature::Shred)?;
     // Keep the original path until the erase library has checked and pinned
     // its namespace. Canonicalizing first could hide a linked ancestor.
     let prepared = commander_context_shred::prepare(vec![path.clone()])?;

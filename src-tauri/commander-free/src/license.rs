@@ -21,6 +21,10 @@ mod hybrid_history;
 #[path = "licence_release_guard.rs"]
 mod licence_release_guard;
 
+// Key-file activation, paid-licence test and removal marker for the AD rollout (Lane 2).
+#[path = "license_provision.rs"]
+pub(crate) mod provision;
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -1618,6 +1622,7 @@ pub async fn activate_license(license_key: String) -> Result<serde_json::Value, 
         if !matches!(response, Ok(value) if value == serde_json::json!({"activated": true})) {
             return Err("Secure activation could not be confirmed. Keep WinCommander installed and retry.".into());
         }
+        provision::clear_licence_removed();
         get_license_status().await
     }
     #[cfg(not(all(windows, feature = "experimental-pq-licence")))]
@@ -1692,6 +1697,7 @@ pub async fn activate_license(license_key: String) -> Result<serde_json::Value, 
         seat_limit: payload.seat_limit,
     };
     save_cached_license(&cached).await?;
+    provision::clear_licence_removed();
 
     #[cfg(feature = "experimental-pq-licence")]
     {
@@ -1857,8 +1863,18 @@ pub async fn refresh_license() -> Result<serde_json::Value, String> {
     }
 }
 
+/// A paid licence removed by an administrator here stays removed: `--provision` honours the marker.
 #[tauri::command]
 pub async fn clear_license_cache() -> Result<(), String> {
+    let was_paid = provision::holds_paid_licence();
+    let outcome = clear_license_cache_inner().await;
+    if outcome.is_ok() && was_paid {
+        provision::record_licence_removed();
+    }
+    outcome
+}
+
+async fn clear_license_cache_inner() -> Result<(), String> {
     #[cfg(all(windows, feature = "experimental-pq-licence"))]
     {
         require_license_removal_administrator()?;
@@ -2266,7 +2282,12 @@ pub async fn release_license_seat_if_present() -> Result<bool, ReleaseFailure> {
 
 #[tauri::command]
 pub async fn deactivate_license() -> Result<(), String> {
-    deactivate_license_internal().await
+    let was_paid = provision::holds_paid_licence();
+    deactivate_license_internal().await?;
+    if was_paid {
+        provision::record_licence_removed();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

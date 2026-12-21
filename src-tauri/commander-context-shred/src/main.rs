@@ -10,6 +10,11 @@ fn main() {
     if arguments.next().as_deref() != Some("--context-shred") {
         std::process::exit(1);
     }
+    // 3.7.0 rollout: an Explorer entry installed before policy hid Shred must stop working.
+    if let Err(refusal) = commander_context_shred::policy::refuse_if_hidden() {
+        commander_context_shred::log_result(refusal);
+        std::process::exit(1);
+    }
     let paths = arguments.collect();
     let exit_code = match commander_context_shred::execute_cli(paths) {
         Ok(()) => 0,
