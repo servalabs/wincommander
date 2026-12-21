@@ -16,6 +16,39 @@ under "After 3.7.0" and first ship in the release after 3.7.0.
 Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
 3.7.0. None of them has been run in a released build.
 
+- **Removed: the old built-in flow engine. Rules saved in it stop working.**
+  This covers its hotkey, schedule, file, webhook, network, camera, signal and
+  monitor rules, including any you made yourself. They are not converted. They
+  stay in the settings file, nothing runs them, and the log notes once per
+  launch that they are there. Its local webhook server, flow bundle export and
+  import, and its commands (also in the CLI) are gone. No current screen shows
+  these rules; rules made on the current Flows page are not affected. To keep an old
+  rule, make it again there (Pro). That page has no hotkey, time-schedule, file
+  or webhook trigger. WinCommander no longer changes the Windows lid-close
+  setting; a value set by an earlier version is left as it is.
+- F12 pressed three times still runs the built-in contingency steps, now from a
+  small listener of its own. A saved change to that rule is still read (switched
+  off, another key or count, other steps). A shell-script or HTTP step now stops
+  the run at that step, and a rule moved to another trigger or given conditions
+  is left off. The Ctrl+Shift+Q panic hotkey is unchanged.
+- Flows (Pro): battery, Wi-Fi network and USB device conditions now read the
+  state of the PC, and there are editors for the Wi-Fi and USB ones. A rule
+  whose condition cannot be read does not run, and a warning is logged.
+  **Run now** works: it runs one rule through the same conditions and safety
+  checks as its trigger, and asks first if the rule changes the PC. A saved
+  camera trigger is turned into the matching Privacy Shield trigger; unknown
+  camera events are refused. Wi-Fi names with non-ASCII characters or `?` count
+  as unreadable, and "any USB device" also matches built-in USB devices. Not yet
+  tried on real devices.
+- Privacy Shield: the detector now asks the runtime installer's Python lookup
+  first. When the app runs elevated, it starts only a Python that passes the
+  installer's trust check. A PC whose only Python 3.12 is a per-user install
+  then reports the AI runtime as unavailable; installing or repairing the AI
+  runtime sets up a machine-wide Python. If a machine-wide and a per-user Python
+  both exist, the machine-wide one is used and may need a runtime repair.
+- USB wipe approval (library code only, no behaviour change): the shared library
+  can now issue and check a token that names the wipe scope, and has a device id
+  type derived from the firmware system UUID. Nothing in the app calls it yet.
 - Local service: connections that have not yet sent Hello are now counted per
   account, before a global slot is taken. The caps are the ones that apply
   after Hello (8 connections, 16 for an elevated or SYSTEM account). The global

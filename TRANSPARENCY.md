@@ -126,7 +126,8 @@ Free contacts the network for these reasons:
   pip checks against SHA-256 hashes kept in the source, and only for 64-bit
   Python 3.12. The installer then uses an existing Python only if it is signed
   by the Python Software Foundation and only administrators and Windows itself
-  can change it.
+  can change it. The Privacy Shield detector asks the same lookup first, and
+  when the app runs elevated it starts only a Python that passes that check.
 - **Fleet.** Only after the device is enrolled, or while it is being enrolled
   (section 3). Traffic goes to the Fleet server your organization runs, not to
   ServaLabs.
@@ -326,9 +327,10 @@ A managed device checks in regularly and sends:
 - We found no command that takes a screenshot or captures the screen on
   request.
 - We found no code that records or sends the keys you type. Keyboard hooks
-  exist for local features (distress phrases and Flows). Pro's USB guard also
-  uses a keyboard hook, but only to send the time keystrokes arrive, to spot
-  a USB device that types by itself. It discards which key was pressed.
+  exist for local features: distress phrases and the contingency key (F12
+  pressed three times, on by default). Pro's USB guard also uses a keyboard
+  hook, but only to send the time keystrokes arrive, to spot a USB device that
+  types by itself. It discards which key was pressed.
 - We found no remote commands for arbitrary registry edits, service control
   (other than the mesh VPN service), killing processes, installing or
   uninstalling software, or changing local user accounts. The file-write
@@ -372,14 +374,18 @@ an unattended rollout can create it too ("machine mode"), only when
 ## 4. Anti-coercion features
 
 These features are for people who may be forced to unlock or hand over a
-device: for example people facing theft, extortion, or abuse. Each one needs
-you to set it up. None does anything on a fresh install.
+device: for example people facing theft, extortion, or abuse. All but one need
+you to set them up and do nothing on a fresh install. The exception is the
+Contingency key, F12 pressed three times within a second, which is on by
+default: it sends a contingency signal to administrators, disconnects the PC's
+Remote Desktop sessions and starts the contingency sequence.
 
 | Feature | What it does | Default |
 | :-- | :-- | :-- |
 | Hide WinCommander | Removes the app from the taskbar, tray, Start and installed apps. A hotkey brings it back. | Off |
 | Calculator cover | Shows a working calculator until the right PIN is typed. | Off. Needs a PIN you set. |
 | Decoy mode | A second PIN opens the app as if freshly installed, with fake data. | Off. Needs a decoy PIN you set. |
+| Contingency key (F12 pressed three times) | Signals administrators, disconnects Remote Desktop sessions and starts the contingency sequence. | On |
 | Panic hotkey (default Ctrl+Shift+Q) | Starts Lockdown. | The key is registered. Lockdown is refused while Self-Destruct is off. |
 | Distress phrase | Typing a phrase you chose starts Lockdown. | Off. No phrases until you add them. |
 | Destroy PIN | A third PIN at the calculator or startup PIN gate. Entering it starts Lockdown and shows no message. | Off. Needs a Real PIN, and a Destroy PIN you set. |
