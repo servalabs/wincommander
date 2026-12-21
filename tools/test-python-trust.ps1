@@ -267,7 +267,7 @@ try {
         Expect-Found "Users can add packages to $sub" $null
     }
     # 6d. Every library and startup/config file beside the interpreter is checked too.
-    foreach ($extra in @('python3.dll', 'python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'unexpected.dll', '_ctypes.pyd', 'python312._pth', 'pyvenv.cfg')) {
+    foreach ($extra in @('python3.dll', 'python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'unexpected.dll', '_ctypes.pyd', 'python312.zip', 'python312._pth', 'pyvenv.cfg')) {
         Reset-World; Add-Tree $program
         $extraPath = Join-Path $programDir $extra
         Add-Tree $extraPath
@@ -307,7 +307,7 @@ try {
         Expect-Found "signature status $status" $null
     }
     $subjects = @(
-        'CN=Python Software Foundation Fake, O=Python Software Foundation, C=US',
+        'CN=Python Software Foundation Example, O=Python Software Foundation, C=US',
         'CN=Example Software, O=Python Software Foundation, C=US',
         'CN=Example Software, OU=Python Software Foundation',
         'CN="Example, CN=Python Software Foundation", C=US',
