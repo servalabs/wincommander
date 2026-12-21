@@ -56,6 +56,16 @@
 //! openssl pkey -pubin -in pubkey.pem -verify -signature <(echo "$sig_b64" | base64 -d) <<< "$payload_bytes"
 //! ```
 //!
+//! # Scoped tokens
+//!
+//! The signed `action` string is `wipe`, optionally followed by one suffix that
+//! states the extent of the wipe: `;scope=full`, or `;scope_sha256=<64 lowercase
+//! hex>` which binds the exact scope manifest. See [`WipeScope`]. The layout
+//! above does not change. [`issue_wipe_token_scoped`] and
+//! [`verify_wipe_token_scoped`] use these forms and name the device with a
+//! [`HostDeviceId`] derived from the host firmware (see `wipe_host_id`);
+//! [`verify_wipe_token`] still accepts only the plain `wipe` action.
+//!
 //! # Public key format (USB provisioning)
 //!
 //! The verifying key is stored on the USB as 32 raw bytes (Ed25519 compressed point).
@@ -73,6 +83,9 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use sha2::{Digest, Sha256};
+
+use crate::wipe_host_id::HostDeviceId;
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -92,7 +105,8 @@ pub enum WipeTokenError {
     NotYetValid,
     /// `version != 1`.
     WrongVersion,
-    /// `action != "wipe"`.
+    /// The action is not an accepted form (`wipe` only, for the plain
+    /// verifier; `wipe` plus one scope suffix, for the scoped one).
     WrongAction,
 }
 
@@ -128,6 +142,119 @@ pub struct VerifiedToken {
     pub issued_at: i64,
     pub expires_at: i64,
     pub action: String,
+}
+
+// ── Scope ──────────────────────────────────────────────────────────────────
+
+/// What a token says about the extent of the wipe, carried in the signed
+/// `action` string after the base word `wipe`:
+///
+/// | action                          | scope                         |
+/// |---------------------------------|-------------------------------|
+/// | `wipe`                          | [`WipeScope::Legacy`]         |
+/// | `wipe;scope=full`               | [`WipeScope::Full`]           |
+/// | `wipe;scope_sha256=<64 hex>`    | [`WipeScope::Sha256`]         |
+///
+/// The hex is lowercase and is the SHA-256 of the exact scope manifest bytes.
+/// Any other form is rejected. `Legacy` carries no authority over the extent:
+/// the USB side needs a separate, signed manifest and refuses without one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WipeScope {
+    /// The plain `wipe` action.
+    Legacy,
+    /// The token itself authorizes a full wipe.
+    Full,
+    /// The token binds exactly one scope manifest, by its SHA-256.
+    Sha256([u8; 32]),
+}
+
+const ACTION_BASE: &str = "wipe";
+const ACTION_FULL: &str = "wipe;scope=full";
+const ACTION_SHA_PREFIX: &str = "wipe;scope_sha256=";
+
+impl WipeScope {
+    /// Bind the exact bytes of a scope manifest. The hash is computed here, so
+    /// callers cannot supply one that differs from the bytes they ship.
+    pub fn for_scope_json(bytes: &[u8]) -> Self {
+        WipeScope::Sha256(Sha256::digest(bytes).into())
+    }
+
+    /// The `action` string this scope is signed as.
+    pub fn action_string(&self) -> String {
+        match self {
+            WipeScope::Legacy => ACTION_BASE.to_string(),
+            WipeScope::Full => ACTION_FULL.to_string(),
+            WipeScope::Sha256(hash) => {
+                let mut out = String::from(ACTION_SHA_PREFIX);
+                for byte in hash {
+                    out.push_str(&format!("{byte:02x}"));
+                }
+                out
+            }
+        }
+    }
+
+    /// Parse a signed `action` string. Anything outside the table is
+    /// [`WipeTokenError::WrongAction`].
+    pub fn parse_action(action: &str) -> Result<Self, WipeTokenError> {
+        if action == ACTION_BASE {
+            return Ok(WipeScope::Legacy);
+        }
+        if action == ACTION_FULL {
+            return Ok(WipeScope::Full);
+        }
+        let hex = action
+            .strip_prefix(ACTION_SHA_PREFIX)
+            .ok_or(WipeTokenError::WrongAction)?;
+        let digits = hex.as_bytes();
+        if digits.len() != 64 {
+            return Err(WipeTokenError::WrongAction);
+        }
+        let mut hash = [0u8; 32];
+        for (i, byte) in hash.iter_mut().enumerate() {
+            let hi = lower_hex_digit(digits[2 * i]).ok_or(WipeTokenError::WrongAction)?;
+            let lo = lower_hex_digit(digits[2 * i + 1]).ok_or(WipeTokenError::WrongAction)?;
+            *byte = (hi << 4) | lo;
+        }
+        Ok(WipeScope::Sha256(hash))
+    }
+
+    /// `true` only when the token itself authorizes a full wipe.
+    pub fn authorizes_full_wipe(&self) -> bool {
+        matches!(self, WipeScope::Full)
+    }
+
+    /// Whether the scope manifest on the USB (or its absence) is acceptable
+    /// for this token. This mirrors the USB side: a plain token needs a
+    /// manifest; a full token works with or without one; a bound token needs
+    /// exactly the manifest it names. A present manifest must still carry a
+    /// valid signature, which is checked where it is consumed.
+    pub fn permits_scope_json(&self, scope_json: Option<&[u8]>) -> bool {
+        match (self, scope_json) {
+            (WipeScope::Legacy, Some(_)) => true,
+            (WipeScope::Legacy, None) => false,
+            (WipeScope::Full, _) => true,
+            (WipeScope::Sha256(hash), Some(bytes)) => {
+                Sha256::digest(bytes).as_slice() == hash.as_slice()
+            }
+            (WipeScope::Sha256(_), None) => false,
+        }
+    }
+}
+
+fn lower_hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// A token that passed [`verify_wipe_token_scoped`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedVerifiedToken {
+    pub token: VerifiedToken,
+    pub scope: WipeScope,
 }
 
 // ── Canonical serialization ────────────────────────────────────────────────
@@ -302,7 +429,57 @@ pub fn issue_wipe_token(
     let issued_at = now_unix;
     let expires_at = now_unix + ttl_secs;
 
-    let payload = canonical_payload_bytes(1, device_id, &nonce, issued_at, expires_at, "wipe");
+    sign_token(
+        device_id,
+        &nonce,
+        issued_at,
+        expires_at,
+        ACTION_BASE,
+        signing_key,
+    )
+}
+
+/// Issue a token that carries a [`WipeScope`] and names the host the way the
+/// host reports itself.
+///
+/// The device is a [`HostDeviceId`], which can only be built from firmware
+/// data, so a stored or typed identifier cannot be used here. `ttl_secs` must
+/// be positive and `now_unix + ttl_secs` must not overflow; otherwise the
+/// call fails with [`WipeTokenError::BadFormat`] and signs nothing.
+pub fn issue_wipe_token_scoped(
+    host: &HostDeviceId,
+    scope: &WipeScope,
+    ttl_secs: i64,
+    now_unix: i64,
+    signing_key: &SigningKey,
+) -> Result<String, WipeTokenError> {
+    if ttl_secs <= 0 {
+        return Err(WipeTokenError::BadFormat);
+    }
+    let expires_at = now_unix
+        .checked_add(ttl_secs)
+        .ok_or(WipeTokenError::BadFormat)?;
+    let mut nonce = [0u8; 32];
+    getrandom::fill(&mut nonce).expect("OS RNG is available");
+    Ok(sign_token(
+        host.as_str(),
+        &nonce,
+        now_unix,
+        expires_at,
+        &scope.action_string(),
+        signing_key,
+    ))
+}
+
+fn sign_token(
+    device_id: &str,
+    nonce: &[u8; 32],
+    issued_at: i64,
+    expires_at: i64,
+    action: &str,
+    signing_key: &SigningKey,
+) -> String {
+    let payload = canonical_payload_bytes(1, device_id, nonce, issued_at, expires_at, action);
     let sig: Signature = signing_key.sign(&payload);
 
     format!(
@@ -339,6 +516,57 @@ pub fn verify_wipe_token(
     expected_device_id: &str,
     now_unix: i64,
 ) -> Result<VerifiedToken, WipeTokenError> {
+    verify_with_action(
+        token,
+        verifying_key,
+        expected_device_id,
+        now_unix,
+        |action| {
+            if action == ACTION_BASE {
+                Ok(WipeScope::Legacy)
+            } else {
+                Err(WipeTokenError::WrongAction)
+            }
+        },
+    )
+    .map(|(token, _)| token)
+}
+
+/// Verify a token that may carry a [`WipeScope`], for the host the caller is
+/// running on.
+///
+/// Same checks and order as [`verify_wipe_token`], except the action may be
+/// any form in [`WipeScope`], and the device must equal the identifier derived
+/// from the host's firmware. A token that names a stored or typed identifier
+/// (every token issued before the identifier was derived) fails with
+/// [`WipeTokenError::WrongDevice`]. A plain `wipe` token verifies as
+/// [`WipeScope::Legacy`], which authorizes nothing about the extent.
+///
+/// [`verify_wipe_token`] is unchanged and still accepts only the plain action,
+/// so approvals that rely on it cannot be satisfied by a scoped token.
+pub fn verify_wipe_token_scoped(
+    token: &str,
+    verifying_key: &VerifyingKey,
+    host: &HostDeviceId,
+    now_unix: i64,
+) -> Result<ScopedVerifiedToken, WipeTokenError> {
+    verify_with_action(
+        token,
+        verifying_key,
+        host.as_str(),
+        now_unix,
+        WipeScope::parse_action,
+    )
+    .map(|(token, scope)| ScopedVerifiedToken { token, scope })
+}
+
+fn verify_with_action(
+    token: &str,
+    verifying_key: &VerifyingKey,
+    expected_device_id: &str,
+    now_unix: i64,
+    parse_action: impl FnOnce(&str) -> Result<WipeScope, WipeTokenError>,
+) -> Result<(VerifiedToken, WipeScope), WipeTokenError> {
     // ── 1. Wire format ──
     let (payload_b64, sig_b64) = token.split_once('.').ok_or(WipeTokenError::BadFormat)?;
 
@@ -369,9 +597,7 @@ pub fn verify_wipe_token(
     if parsed.version != 1 {
         return Err(WipeTokenError::WrongVersion);
     }
-    if parsed.action != "wipe" {
-        return Err(WipeTokenError::WrongAction);
-    }
+    let scope = parse_action(&parsed.action)?;
     if parsed.device_id != expected_device_id {
         return Err(WipeTokenError::WrongDevice);
     }
@@ -382,7 +608,7 @@ pub fn verify_wipe_token(
         return Err(WipeTokenError::Expired);
     }
 
-    Ok(parsed)
+    Ok((parsed, scope))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
@@ -643,4 +869,302 @@ mod tests {
         assert_eq!(vt.expires_at, NOW + 300);
         assert_eq!(vt.action, "wipe");
     }
+
+    // ── Scoped tokens ────────────────────────────────────────────────────
+    //
+    // A token may carry the extent of the wipe it authorizes inside the signed
+    // `action` string (`wipe;scope=full` or `wipe;scope_sha256=<64 hex>`), and
+    // the device it names must be derived from the host, not typed in.
+
+    use crate::wipe_host_id::HostDeviceId;
+
+    const HOST_UUID: &str = "33221100-5544-7766-8899-aabbccddeeff";
+    const SCOPE_JSON: &[u8] = b"{}";
+    const SCOPE_JSON_SHA: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+
+    fn host() -> HostDeviceId {
+        HostDeviceId::from_smbios_uuid_text(HOST_UUID).unwrap()
+    }
+
+    /// Sign an arbitrary action string for the host, bypassing the issuer, so
+    /// grammar tests can present payloads the issuer would never produce.
+    fn sign_action(action: &str, device_id: &str) -> String {
+        let payload = canonical_payload_bytes(1, device_id, &[9; 32], NOW, NOW + 300, action);
+        let sig: Signature = test_signing_key().sign(&payload);
+        format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(&payload),
+            URL_SAFE_NO_PAD.encode(sig.to_bytes())
+        )
+    }
+
+    #[test]
+    fn full_scope_token_round_trips_and_authorizes_full() {
+        let token =
+            issue_wipe_token_scoped(&host(), &WipeScope::Full, 300, NOW, &test_signing_key())
+                .unwrap();
+        let got = verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW).unwrap();
+        assert_eq!(got.scope, WipeScope::Full);
+        assert_eq!(got.token.action, "wipe;scope=full");
+        assert_eq!(got.token.device_id, host().as_str());
+        assert!(got.scope.authorizes_full_wipe());
+    }
+
+    #[test]
+    fn sha256_scope_is_taken_from_the_bytes_and_binds_them() {
+        let scope = WipeScope::for_scope_json(SCOPE_JSON);
+        let token =
+            issue_wipe_token_scoped(&host(), &scope, 300, NOW, &test_signing_key()).unwrap();
+        let got = verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW).unwrap();
+        assert_eq!(
+            got.token.action,
+            format!("wipe;scope_sha256={SCOPE_JSON_SHA}")
+        );
+        assert_eq!(got.scope, scope);
+        assert!(!got.scope.authorizes_full_wipe());
+        assert!(got.scope.permits_scope_json(Some(SCOPE_JSON)));
+        assert!(!got.scope.permits_scope_json(Some(b"{ }")));
+        assert!(!got.scope.permits_scope_json(Some(b"")));
+        assert!(!got.scope.permits_scope_json(None));
+    }
+
+    #[test]
+    fn scope_json_rules_match_the_usb_side_table() {
+        // legacy: needs a scope manifest; full: works with or without one.
+        assert!(!WipeScope::Legacy.permits_scope_json(None));
+        assert!(WipeScope::Legacy.permits_scope_json(Some(SCOPE_JSON)));
+        assert!(WipeScope::Full.permits_scope_json(None));
+        assert!(WipeScope::Full.permits_scope_json(Some(SCOPE_JSON)));
+        assert!(!WipeScope::Legacy.authorizes_full_wipe());
+    }
+
+    #[test]
+    fn legacy_token_for_the_host_verifies_with_no_scope_authority() {
+        let token = issue_wipe_token(host().as_str(), 300, NOW, &test_signing_key());
+        let got = verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW).unwrap();
+        assert_eq!(got.scope, WipeScope::Legacy);
+        assert!(!got.scope.authorizes_full_wipe());
+    }
+
+    #[test]
+    fn a_token_naming_a_stored_device_id_fails_closed() {
+        // Tokens issued before the id was derived from the host name a stored
+        // identifier. They no longer verify, which is intended.
+        let token = issue_wipe_token(DEVICE, 300, NOW, &test_signing_key());
+        assert_eq!(
+            verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW),
+            Err(WipeTokenError::WrongDevice)
+        );
+        let full = sign_action("wipe;scope=full", DEVICE);
+        assert_eq!(
+            verify_wipe_token_scoped(&full, &test_vk(), &host(), NOW),
+            Err(WipeTokenError::WrongDevice)
+        );
+    }
+
+    #[test]
+    fn a_token_for_another_host_is_refused() {
+        let other =
+            HostDeviceId::from_smbios_uuid_text("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
+        let token =
+            issue_wipe_token_scoped(&other, &WipeScope::Full, 300, NOW, &test_signing_key())
+                .unwrap();
+        assert_eq!(
+            verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW),
+            Err(WipeTokenError::WrongDevice)
+        );
+    }
+
+    #[test]
+    fn the_plain_verifier_still_accepts_only_the_plain_action() {
+        // Other callers (sanitize and recovery plans) rely on this staying
+        // strict: a scoped token must not pass as a plain approval.
+        let scoped = [
+            "wipe;scope=full".to_string(),
+            format!("wipe;scope_sha256={SCOPE_JSON_SHA}"),
+        ];
+        for action in scoped {
+            let token = sign_action(&action, DEVICE);
+            assert_eq!(
+                verify_wipe_token(&token, &test_vk(), DEVICE, NOW),
+                Err(WipeTokenError::WrongAction),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn scope_grammar_is_exact() {
+        let sha = SCOPE_JSON_SHA;
+        let upper = sha.to_uppercase();
+        let cases = [
+            "wipe;".to_string(),
+            "wipe;scope".to_string(),
+            "wipe;scope=".to_string(),
+            "wipe;scope=Full".to_string(),
+            "wipe;scope=full ".to_string(),
+            "wipe;scope=full\n".to_string(),
+            " wipe;scope=full".to_string(),
+            "Wipe;scope=full".to_string(),
+            "wipe;scope=everything".to_string(),
+            "wipe;scope=full;scope=full".to_string(),
+            format!("wipe;scope=full;scope_sha256={sha}"),
+            format!("wipe;scope_sha256={sha};scope=full"),
+            format!("wipe;scope_sha256={sha};scope_sha256={sha}"),
+            format!("wipe;scope_sha256={upper}"),
+            format!("wipe;scope_sha256={}", &sha[..63]),
+            format!("wipe;scope_sha256={sha}0"),
+            format!("wipe;scope_sha256={sha} "),
+            format!("wipe;scope_sha256={sha}\n"),
+            "wipe;scope_sha256=".to_string(),
+            format!("wipe;scope_sha256=g{}", &sha[1..]),
+            format!("wipe;Scope_sha256={sha}"),
+            format!("wipe;scope_sha256 ={sha}"),
+            "wipeout;scope=full".to_string(),
+        ];
+        for action in cases {
+            let token = sign_action(&action, host().as_str());
+            assert_eq!(
+                verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW),
+                Err(WipeTokenError::WrongAction),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_verifier_keeps_the_other_checks() {
+        let sk = test_signing_key();
+        let token = issue_wipe_token_scoped(&host(), &WipeScope::Full, 300, NOW, &sk).unwrap();
+        let other_vk = SigningKey::from_bytes(&[0x99; 32]).verifying_key();
+        assert_eq!(
+            verify_wipe_token_scoped(&token, &other_vk, &host(), NOW),
+            Err(WipeTokenError::BadSignature)
+        );
+        assert_eq!(
+            verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW + 301),
+            Err(WipeTokenError::Expired)
+        );
+        assert_eq!(
+            verify_wipe_token_scoped(&token, &test_vk(), &host(), NOW - 1),
+            Err(WipeTokenError::NotYetValid)
+        );
+        assert_eq!(
+            verify_wipe_token_scoped("", &test_vk(), &host(), NOW),
+            Err(WipeTokenError::BadFormat)
+        );
+    }
+
+    #[test]
+    fn changing_the_scope_after_signing_breaks_the_signature() {
+        let sk = test_signing_key();
+        let full = issue_wipe_token_scoped(&host(), &WipeScope::Full, 300, NOW, &sk).unwrap();
+        let bound = issue_wipe_token_scoped(
+            &host(),
+            &WipeScope::for_scope_json(SCOPE_JSON),
+            300,
+            NOW,
+            &sk,
+        )
+        .unwrap();
+        // Same signature, payload swapped for the other token's payload.
+        let swapped = format!(
+            "{}.{}",
+            bound.split_once('.').unwrap().0,
+            full.split_once('.').unwrap().1
+        );
+        assert_eq!(
+            verify_wipe_token_scoped(&swapped, &test_vk(), &host(), NOW),
+            Err(WipeTokenError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn issuing_refuses_a_lifetime_that_is_not_positive_or_overflows() {
+        let sk = test_signing_key();
+        for ttl in [0, -1, i64::MIN] {
+            assert!(issue_wipe_token_scoped(&host(), &WipeScope::Full, ttl, NOW, &sk).is_err());
+        }
+        assert!(issue_wipe_token_scoped(&host(), &WipeScope::Full, i64::MAX, NOW, &sk).is_err());
+    }
+
+    #[test]
+    fn scoped_tokens_use_a_fresh_nonce() {
+        let sk = test_signing_key();
+        let a = issue_wipe_token_scoped(&host(), &WipeScope::Full, 300, NOW, &sk).unwrap();
+        let b = issue_wipe_token_scoped(&host(), &WipeScope::Full, 300, NOW, &sk).unwrap();
+        let na = verify_wipe_token_scoped(&a, &test_vk(), &host(), NOW).unwrap();
+        let nb = verify_wipe_token_scoped(&b, &test_vk(), &host(), NOW).unwrap();
+        assert_ne!(na.token.nonce, nb.token.nonce);
+    }
+
+    // Frozen vectors for the USB-side verifier (seed [0x42; 32], nonce
+    // 0x00..0x1f, device id `dev-0001`, as in the plain golden vector).
+    // The plain golden vector above is unchanged.
+    #[test]
+    fn golden_scoped_canonical_payloads() {
+        let nonce: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let full = canonical_payload_bytes(
+            1,
+            "dev-0001",
+            &nonce,
+            1_751_000_000,
+            1_751_000_300,
+            "wipe;scope=full",
+        );
+        let hex: String = full.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            concat!(
+                "01",
+                "0008",
+                "6465762d30303031",
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "00000000685e23c0",
+                "00000000685e24ec",
+                "000f",
+                "776970653b73636f70653d66756c6c"
+            )
+        );
+        let bound = canonical_payload_bytes(
+            1,
+            "dev-0001",
+            &nonce,
+            1_751_000_000,
+            1_751_000_300,
+            &format!("wipe;scope_sha256={SCOPE_JSON_SHA}"),
+        );
+        // 1 + (2 + 8) + 32 + 8 + 8 + (2 + len("wipe;scope_sha256=") + 64)
+        assert_eq!(bound.len(), 1 + 2 + 8 + 32 + 8 + 8 + 2 + 18 + 64);
+        assert!(bound.ends_with(SCOPE_JSON_SHA.as_bytes()));
+    }
+
+    /// Signed wire tokens for the USB-side shell tests (seed [0x42; 32],
+    /// nonce 0x00..0x1f, `dev-0001`, issued 1_751_000_000, 300 s). Ed25519
+    /// signatures are deterministic, so these are stable.
+    #[test]
+    fn golden_scoped_wire_tokens() {
+        let nonce: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let sk = test_signing_key();
+        let sign = |action: &str| {
+            sign_token(
+                "dev-0001",
+                &nonce,
+                1_751_000_000,
+                1_751_000_300,
+                action,
+                &sk,
+            )
+        };
+        assert_eq!(sign("wipe"), GOLDEN_PLAIN_WIRE);
+        assert_eq!(sign(&WipeScope::Full.action_string()), GOLDEN_FULL_WIRE);
+        assert_eq!(
+            sign(&WipeScope::for_scope_json(SCOPE_JSON).action_string()),
+            GOLDEN_BOUND_WIRE
+        );
+    }
+
+    const GOLDEN_PLAIN_WIRE: &str = "AQAIZGV2LTAwMDEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwAAAABoXiPAAAAAAGheJOwABHdpcGU.aM_FTB9cxeyIJgLpPLOjxRLsuoyAjKypuuYfHDt9S-YzntomHe5X1_AydQWRtzEApy1asiqa3xzj-78hphmEBQ";
+    const GOLDEN_FULL_WIRE: &str = "AQAIZGV2LTAwMDEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwAAAABoXiPAAAAAAGheJOwAD3dpcGU7c2NvcGU9ZnVsbA.p5tlQRQuIp1aw3-m4-wXoTyKSB1thJYup-pv7pLa7wbE1f2uiY6YOg97zdIfAQ50MsN5__U1cIAAAUZ4lvaUCQ";
+    const GOLDEN_BOUND_WIRE: &str = "AQAIZGV2LTAwMDEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwAAAABoXiPAAAAAAGheJOwAUndpcGU7c2NvcGVfc2hhMjU2PTQ0MTM2ZmEzNTViMzY3OGExMTQ2YWQxNmY3ZTg2NDllOTRmYjRmYzIxZmU3N2U4MzEwYzA2MGY2MWNhYWZmOGE.0gOtaaPNiHuJGAEiOGvn29tyLLGjvIsJ0wPCp2c1FkJ_AFz_TpdeeYYZ3pPCTP1mbneJxvuhuhwr2qfWxAQaAw";
 }
