@@ -21,7 +21,7 @@ marked "3.7.0".
 | :-- | :-- | :-- |
 | Free | Local Windows visibility, baseline privacy and hardening controls, alerts, maintenance, and search | Public AGPL source in this repository |
 | Pro | Advanced local automation, containment, secure cleanup, vault workflows, and premium safeguards | Proprietary; paid entitlement |
-| Investigator | Isolated forensic acquisition, analysis, verification, and reporting workflow | Proprietary; separate Investigator entitlement |
+| Investigator | Forensic acquisition, analysis, and reporting; not part of the WinCommander app | Proprietary; separate Investigator entitlement |
 | Fleet | Organization-managed policy, remote operations, reporting, integrations, and retention | Proprietary service entitlement |
 
 An on-screen lock is not the security boundary. Paid operations are checked by
@@ -375,12 +375,10 @@ supported Windows features, or explicit destructive confirmation.
 
 ## Investigator
 
-Investigator is a separate product boundary, not a hidden Pro panel.
+Investigator is a separate product boundary and is not part of the WinCommander
+desktop app.
 
-- Free may install and launch a signed Investigator artifact only when the
-  licence contains the Investigator entitlement.
-- The acquisition, analysis, case, evidence, and report workflow is private and
-  runs in the separate application.
+- Free does not download, install, update, or launch it.
 - A normal Pro entitlement or trial does not imply Investigator access.
 
 ## Fleet

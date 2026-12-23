@@ -1,10 +1,12 @@
 use base64::{engine::general_purpose, Engine as _};
 use minisign_verify::{PublicKey, Signature};
 
+// Pro releases without their own signed record are verified against the older
+// two-file manifest. Installed copies also keep that envelope on disk.
 const MANIFEST_PATH: &str = "/investigator/latest.json";
 pub(crate) const MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
-pub const INVESTIGATOR_BINARY_NAME: &str = "wincommander-investigator.exe";
+pub const LEGACY_APP_NAME: &str = "wincommander-investigator.exe";
 pub const PRO_SIDECAR_NAME: &str = "wincommander-pro.exe";
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -16,7 +18,7 @@ pub struct SignedManifestEnvelope {
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct InvestigatorArtifact {
+pub struct LegacyArtifact {
     pub name: String,
     pub url: String,
     pub sha256: String,
@@ -25,9 +27,9 @@ pub struct InvestigatorArtifact {
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct InvestigatorManifest {
+pub struct LegacyPairManifest {
     pub version: String,
-    pub artifacts: Vec<InvestigatorArtifact>,
+    pub artifacts: Vec<LegacyArtifact>,
 }
 
 #[cfg(any(test, not(feature = "experimental-pq-pro-release")))]
@@ -70,7 +72,7 @@ fn decode_base64(value: &str) -> Result<Vec<u8>, String> {
 fn verify_manifest_with_key(
     envelope: SignedManifestEnvelope,
     public_key_b64: &str,
-) -> Result<InvestigatorManifest, String> {
+) -> Result<LegacyPairManifest, String> {
     verify_signature_with_key(&envelope, public_key_b64)?;
     let manifest = serde_json::from_str(&envelope.payload)
         .map_err(|e| format!("parse:invalid signed manifest payload: {}", e))?;
@@ -96,7 +98,7 @@ fn verify_signature_with_key(
     Ok(())
 }
 
-pub fn verify_manifest(envelope: &SignedManifestEnvelope) -> Result<InvestigatorManifest, String> {
+pub fn verify_manifest(envelope: &SignedManifestEnvelope) -> Result<LegacyPairManifest, String> {
     verify_manifest_with_key(envelope.clone(), &manifest_public_key_b64()?)
 }
 
@@ -141,19 +143,19 @@ pub(crate) fn validate_signed_pro(release: &SignedProRelease) -> Result<(), Stri
     Ok(())
 }
 
-pub fn validate_manifest(manifest: &InvestigatorManifest) -> Result<(), String> {
+pub fn validate_manifest(manifest: &LegacyPairManifest) -> Result<(), String> {
     if manifest.version.trim().is_empty() || manifest.version.len() > 128 {
         return Err("validation:manifest version is invalid".to_string());
     }
     if manifest.artifacts.len() != 2 {
         return Err("validation:manifest must contain exactly two artifacts".to_string());
     }
-    if manifest.artifacts[0].name != INVESTIGATOR_BINARY_NAME
+    if manifest.artifacts[0].name != LEGACY_APP_NAME
         || manifest.artifacts[1].name != PRO_SIDECAR_NAME
     {
         return Err("validation:manifest artifact order is invalid".to_string());
     }
-    for expected_name in [INVESTIGATOR_BINARY_NAME, PRO_SIDECAR_NAME] {
+    for expected_name in [LEGACY_APP_NAME, PRO_SIDECAR_NAME] {
         if manifest
             .artifacts
             .iter()
@@ -201,18 +203,36 @@ pub fn validate_manifest(manifest: &InvestigatorManifest) -> Result<(), String> 
     Ok(())
 }
 
-pub async fn fetch_manifest() -> Result<(SignedManifestEnvelope, InvestigatorManifest), String> {
-    fetch_verified_manifest(None).await
-}
-
 /// Fetch the matching version first. Older published releases only have a
 /// latest pointer, which is usable only after the caller checks its version.
 #[cfg(any(test, not(feature = "experimental-pq-pro-release")))]
 pub(crate) async fn fetch_manifest_for_pro(
     version: &str,
-) -> Result<(SignedManifestEnvelope, InvestigatorManifest), String> {
+) -> Result<(SignedManifestEnvelope, LegacyPairManifest), String> {
     let url = versioned_manifest_url(version)?;
-    fetch_verified_manifest(Some(url)).await
+    let client = crate::net::required_hybrid_http_client(std::time::Duration::from_secs(15))
+        .map_err(|e| format!("network:{}", e))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("network:{}", e))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        response = client
+            .get(manifest_url())
+            .send()
+            .await
+            .map_err(|e| format!("network:{}", e))?;
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "network:manifest returned HTTP {}",
+            response.status()
+        ));
+    }
+    let envelope = read_signed_envelope(response).await?;
+    let manifest = verify_manifest(&envelope)?;
+    Ok((envelope, manifest))
 }
 
 #[cfg(any(test, not(feature = "experimental-pq-pro-release")))]
@@ -274,38 +294,6 @@ pub(crate) async fn fetch_signed_pro(
     Ok(Some(envelope))
 }
 
-async fn fetch_verified_manifest(
-    versioned_url: Option<String>,
-) -> Result<(SignedManifestEnvelope, InvestigatorManifest), String> {
-    let client = crate::net::required_hybrid_http_client(std::time::Duration::from_secs(15))
-        .map_err(|e| format!("network:{}", e))?;
-    let url = versioned_url.clone().unwrap_or_else(manifest_url);
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("network:{}", e))?;
-    let response = if versioned_url.is_some() && response.status() == reqwest::StatusCode::NOT_FOUND
-    {
-        client
-            .get(manifest_url())
-            .send()
-            .await
-            .map_err(|e| format!("network:{}", e))?
-    } else {
-        response
-    };
-    if !response.status().is_success() {
-        return Err(format!(
-            "network:manifest returned HTTP {}",
-            response.status()
-        ));
-    }
-    let envelope = read_signed_envelope(response).await?;
-    let manifest = verify_manifest(&envelope)?;
-    Ok((envelope, manifest))
-}
-
 async fn read_signed_envelope(
     mut response: reqwest::Response,
 ) -> Result<SignedManifestEnvelope, String> {
@@ -326,5 +314,5 @@ async fn read_signed_envelope(
 }
 
 #[cfg(test)]
-#[path = "manifest_tests.rs"]
+#[path = "release_proof_tests.rs"]
 mod tests;

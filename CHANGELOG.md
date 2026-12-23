@@ -22,6 +22,10 @@ Merged into `main` on 2026-12-21, after the commit (`92724465`) actually
 tagged and released as 3.7.0. They are not in 3.7.0. None of them has been run
 in a released build.
 
+- **Removed: the Investigator button.** WinCommander no longer downloads,
+  installs, updates or opens the separate Investigator application. A copy
+  installed by an earlier version is left on the PC; uninstalling WinCommander
+  removes it. Licences and Investigator mode are unchanged.
 - **Removed: the old built-in flow engine. Rules saved in it stop working.**
   This covers its hotkey, schedule, file, webhook, network, camera, signal and
   monitor rules, including any you made yourself. They are not converted. They
