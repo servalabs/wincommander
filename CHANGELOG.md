@@ -3,18 +3,24 @@
 Public release notes are published with each versioned
 [GitHub Release](https://github.com/servalabs/wincommander/releases).
 
-The latest published release is `v3.6.9` (2026-11-25). Notes for tagged
-versions are in the GitHub Releases, not here. 3.7.0 is not released yet. The
-`Unreleased` section below lists a selection of changes on `main` after
-`v3.6.7`: entries that were already in this file at the `v3.6.9` tag shipped
-in 3.6.8 or 3.6.9, and the entries added above them since then first ship in
-3.7.0. Changes merged after the 3.7.0 content (commit `67366f8b`) are listed
-under "After 3.7.0" and first ship in the release after 3.7.0.
+**3.7.0 was released 2026-12-21** (`gh release view v3.7.0`: published
+2026-12-21T23:42:27Z), tagged at commit `92724465` — 8 commits past the
+`67366f8b` content this file originally described as "3.7.0," none of them
+covered by the section below (see "3.7.0" heading further down for the exact
+8). The latest published release before it was `v3.6.9` (2026-11-25). Notes
+for tagged versions are in the GitHub Releases, not here. The `Unreleased`
+section below lists a selection of changes on `main` after `v3.6.7`: entries
+that were already in this file at the `v3.6.9` tag shipped in 3.6.8 or 3.6.9,
+and the entries added above them since then shipped in 3.7.0 at `67366f8b`,
+plus the 8 past it, listed below. Changes merged after that (listed under
+"After 3.7.0") are **not** in the released 3.7.0 and first ship in the next
+release.
 
-## After 3.7.0 (not yet released)
+## After 3.7.0 (not in the 2026-12-21 release)
 
-Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
-3.7.0. None of them has been run in a released build.
+Merged into `main` on 2026-12-21, after the commit (`92724465`) actually
+tagged and released as 3.7.0. They are not in 3.7.0. None of them has been run
+in a released build.
 
 - **Removed: the old built-in flow engine. Rules saved in it stop working.**
   This covers its hotkey, schedule, file, webhook, network, camera, signal and
@@ -124,10 +130,16 @@ Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
   Shield package lock. Three unused GitHub workflow files were deleted.
 - Documentation updated before 3.7.0 (managed deployment, policy, links).
 
-## 3.7.0 (not yet released)
+## 3.7.0 (released 2026-12-21)
 
-The main changes after `0739a9f9` (2026-12-08). Fixes that also appear under
-Unreleased below are described there in more detail.
+The main changes after `0739a9f9` (2026-12-08), through `67366f8b`. Fixes that
+also appear under Unreleased below are described there in more detail. The
+commit actually tagged and released as `v3.7.0` is `92724465`, 8 commits past
+`67366f8b` — Vault access repair, the System Cleaner install hash check,
+machine-state-lock access scope, duplicate-finder profile checks, Privacy
+Shield capture retention and the detector stop path, the pre-Hello
+pipe-connection limiter, and read-only-folder shred — not itemized separately
+below; Pro's compatibility check ran against `67366f8b`, not against these 8.
 
 - Active Directory rollout: `--provision` runs an unattended update, Pro
   install, licence activation and enrolment from a shared folder.
