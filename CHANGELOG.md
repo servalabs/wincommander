@@ -26,6 +26,9 @@ in a released build.
   installs, updates or opens the separate Investigator application. A copy
   installed by an earlier version is left on the PC; uninstalling WinCommander
   removes it. Licences and Investigator mode are unchanged.
+- Secure delete (Explorer menu and in-app): a read-only folder, or a folder
+  with a read-only subfolder, is now removed. Before, its files were erased,
+  the folder itself was left behind, and the Explorer menu showed no message.
 - **Removed: the old built-in flow engine. Rules saved in it stop working.**
   This covers its hotkey, schedule, file, webhook, network, camera, signal and
   monitor rules, including any you made yourself. They are not converted. They
