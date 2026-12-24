@@ -1,6 +1,6 @@
 [package]
 name = "commander-free"
-version = "3.6.9"
+version = "3.7.0"
 description = "WinCommander Free — open-source primary (AGPL-3.0-or-later)"
 authors = ["ServaLabs"]
 license = "AGPL-3.0-or-later"
@@ -116,21 +116,6 @@ zeroize = { version = "1", features = ["alloc"] }
 raw-window-handle = "0.6"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
-# Flows ScheduleTrigger — real cron parser (replaces the legacy
-# "*/N * * * *" interval-only string parsing). Supports standard 5-field
-# cron + the 6-field seconds variant; computes next-fire-time so the
-# listener sleeps exactly until the next match instead of fixed
-# intervals.
-cron = "0.17"
-# Flows WebhookTrigger — minimal hyper-only HTTP listener bound to the
-# Tailscale interface. Already present transitively via reqwest; pulled
-# in directly so we can drive `hyper::server::conn::http1::Builder`.
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
-# HMAC-SHA256 for signing webhook bodies (paired with subtle's
-# ConstantTimeEq for the verify side).
-hmac = "0.13"
 # KT: Explicit tokio dep for spawn_blocking + timeout in backend.rs.
 # Tauri uses tokio internally but doesn't re-export time/rt features.
 tokio = { version = "1", features = ["time", "rt", "process", "io-util", "sync", "net", "macros"] }
@@ -149,6 +134,8 @@ wincmd-clip-rules = { path = "../wincmd-clip-rules" }
 # Share Safely file-type table, shared with the Pro cleaner (one table, so the
 # report's reasons always match what Pro decided).
 wincmd-filetype = { path = "../wincmd-filetype" }
+wincmd-rollout = { path = "../wincmd-rollout" }
+wincmd-netpolicy = { path = "../wincmd-netpolicy" }
 # Clipboard Guard's per-user listener/read/engine/action/report library
 # (plan §4.2 Phase 1c re-point): paste_monitor.rs drives this crate's
 # event-driven listener + bounded read + wincmd-clip-rules matching/
@@ -221,10 +208,14 @@ windows-sys = { version = "0.61", features = [
   # GetTickCount — paired with GetLastInputInfo for the native idle probe
   # (get_system_idle_seconds) the RDP-idle hook polls once per second.
   "Win32_System_SystemInformation",
+  # SetDefaultDllDirectories for elevated launches.
+  "Win32_System_LibraryLoader",
   "Win32_Foundation",
   # SHGetKnownFolderPath returns a CoTaskMemAlloc'd string we must free.
   "Win32_System_Com",
   "Win32_System_Registry",
+  # flow_probe.rs — GetSystemPowerStatus for the battery level Flow conditions read.
+  "Win32_System_Power",
   "Win32_System_Services",
   "Win32_System_Threading",
   "Win32_System_Diagnostics_ToolHelp",

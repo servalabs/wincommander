@@ -15,6 +15,7 @@ import useEntitlements from "../../hooks/useEntitlements";
 import useVisibility from "../../hooks/useVisibility";
 import { useShieldQuotaQuery, useShieldQuotaTicker, useInvalidateShieldQuota } from "../../hooks/useShieldQuota";
 import PrivacyShieldIntro from "./PrivacyShieldIntro";
+import ShieldSensitivityControl from "./ShieldSensitivityControl";
 import SectionCard from "../../components/shared/SectionCard";
 import { fleetShieldDelayPolicyActive, fleetShieldDetectorPolicyActive, privacyShieldDetectorGaze, privacyShieldBlurTriggers, privacyShieldLookAwayDelay, resolvePrivacyShieldMode, type PrivacyShieldMode } from "../../lib/privacyShieldMode";
 import {
@@ -871,7 +872,7 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                             </p>
                             <p className="text-[10px] text-[var(--color-text-muted)] flex items-center gap-1.5">
                                 <Icon icon="lock" size={10} style={{ color: 'var(--color-success)' }} />
-                                100% on-device - no camera frames or data sent to the cloud.
+                                Detection runs on this device. Video and screenshots leave it only if you turn on &quot;Send incident captures to Fleet&quot;.
                             </p>
                         </div>
                         {localFleetControl.settingsLocked && (
@@ -935,6 +936,8 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                             <div><ShieldOption label={isAdvanced ? "Phone / camera" : "Camera Seen"} tooltip="Experimental: detects a phone or camera pointed at the screen." checked={privacyConfig.blurOnCamera} onChange={(v) => setPrivacyConfig(p => ({ ...p, blurOnCamera: v }))} disabled={privacyShieldRunning === true || localFleetControl.settingsLocked} /></div>
                         </div>
                     </div>
+
+                    <ShieldSensitivityControl running={privacyShieldRunning === true} fleetManaged={fleetEnabled} />
 
                     <div className="mt-4 pt-4 border-t border-[var(--shield-inner-border)]">
                         {/* Launch behaviour is deliberately not a model
@@ -1048,7 +1051,7 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[var(--shield-inner-border)]">
-                                    <ShieldSlider label={isAdvanced ? "Confidence" : "Sensitivity"} value={`${(privacyConfig.confidence * 100).toFixed(0)}%`} min={0.1} max={0.9} step={0.05} val={privacyConfig.confidence} onChange={(v) => setPrivacyConfig(p => ({ ...p, confidence: v }))} disabled={privacyShieldRunning === true} />
+                                    <ShieldSlider label="Phone detection confidence" value={`${(privacyConfig.confidence * 100).toFixed(0)}%`} min={0.1} max={0.9} step={0.05} val={privacyConfig.confidence} onChange={(v) => setPrivacyConfig(p => ({ ...p, confidence: v }))} disabled={privacyShieldRunning === true} />
                                     <ShieldSlider label={isAdvanced ? "Overlay opacity" : "Blur Strength"} value={`${((privacyConfig.overlayOpacity / 255) * 100).toFixed(0)}%`} min={50} max={255} step={5} val={privacyConfig.overlayOpacity} onChange={(v) => setPrivacyConfig(p => ({ ...p, overlayOpacity: v }))} disabled={privacyShieldRunning === true} />
                                     <ShieldSlider label={isAdvanced ? "Wake delay" : "Wake Delay"} value={`${privacyConfig.wakeDelayMs}ms`} min={50} max={1500} step={50} val={privacyConfig.wakeDelayMs} onChange={(v) => setPrivacyConfig(p => ({ ...p, wakeDelayMs: v }))} disabled={privacyShieldRunning === true} />
                                     <ShieldSlider label={isAdvanced ? "Device multiplier" : "Camera Strength"} value={`${privacyConfig.deviceWakeMultiplier}x`} min={1} max={20} step={1} val={privacyConfig.deviceWakeMultiplier} onChange={(v) => setPrivacyConfig(p => ({ ...p, deviceWakeMultiplier: v }))} disabled={privacyShieldRunning === true || !privacyConfig.blurOnCamera} />

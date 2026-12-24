@@ -73,8 +73,8 @@ await delayedPage.evaluate(() => {
  window.ringAnimation = shadow.querySelector('.sp-ring-outer').getAnimations()[0];
  window.pausedTime = window.ringAnimation.currentTime;
 });
-// Longer than the full nine-letter intro (2160ms scramble + 400ms hold).
-await delayedPage.waitForTimeout(3000);
+// Longer than the full intro (600ms scramble + 240ms hold).
+await delayedPage.waitForTimeout(1500);
 const hidden = await delayedPage.evaluate(() => ({
  completed:window.completed, paused:window.ringAnimation.playState==='paused',
  timeUnchanged:window.ringAnimation.currentTime===window.pausedTime,
@@ -98,7 +98,7 @@ const completion = await delayedPage.evaluate(() => ({
  count:window.completed, visibleDuration:window.completedAt-window.revealedAt,
 }));
 assert.equal(completion.count,1);
-assert.ok(completion.visibleDuration >= 2500,'The intro must run after the native window becomes visible');
+assert.ok(completion.visibleDuration >= 800,'The intro must run after the native window becomes visible');
 console.log(JSON.stringify({hidden,revealed,completion}));
 } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exit(1)});

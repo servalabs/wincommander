@@ -27,7 +27,18 @@ static SYS: Lazy<Mutex<Option<System>>> = Lazy::new(|| Mutex::new(None));
 // The 2s dashboard poll does NOT need fresh temp every tick, so the probe is
 // throttled and cached here — at most one (windowless) spawn per TEMP_REFRESH.
 const TEMP_REFRESH: Duration = Duration::from_secs(30);
+// Most machines expose no CPU sensor to WMI and will not grow one while the
+// app runs. Asking again every 30 seconds cost two PowerShell starts each time.
+const TEMP_ABSENT_REFRESH: Duration = Duration::from_secs(30 * 60);
 static TEMP_CACHE: Lazy<Probe<Option<f32>>> = Lazy::new(Probe::new);
+
+/// How long the last temperature observation stays current.
+fn temperature_refresh_interval(last: Option<Option<f32>>) -> Duration {
+    match last {
+        Some(None) => TEMP_ABSENT_REFRESH,
+        Some(Some(_)) | None => TEMP_REFRESH,
+    }
+}
 
 // Mount enumeration can block on disconnected network-backed volumes.
 const DISK_SNAPSHOT_REFRESH: Duration = Duration::from_secs(5);
@@ -690,10 +701,11 @@ $out | ConvertTo-Json -Depth 2 -Compress
 pub async fn get_live_metrics() -> Result<LiveMetrics, String> {
     CPU_SNAPSHOT.refresh(CPU_REFRESH, collect_cpu_metrics);
     DISK_SNAPSHOT.refresh(DISK_SNAPSHOT_REFRESH, collect_disk_metrics);
-    TEMP_CACHE.refresh(TEMP_REFRESH, get_cpu_temp_from_wmi);
+    let temp_refresh = temperature_refresh_interval(TEMP_CACHE.snapshot(TEMP_REFRESH).value);
+    TEMP_CACHE.refresh(temp_refresh, get_cpu_temp_from_wmi);
     let cpu = CPU_SNAPSHOT.wait(Duration::from_millis(500)).await?;
     let disks = DISK_SNAPSHOT.snapshot(DISK_SNAPSHOT_REFRESH);
-    let temperature = TEMP_CACHE.snapshot(TEMP_REFRESH);
+    let temperature = TEMP_CACHE.snapshot(temp_refresh);
     let cpu_temp = temperature.value.flatten();
     Ok(LiveMetrics {
         cpu_usage: cpu.cpu_usage,
@@ -736,4 +748,21 @@ fn collect_cpu_metrics() -> Result<CpuMetrics, String> {
     };
     *SYS.lock().unwrap_or_else(|e| e.into_inner()) = Some(sys);
     Ok(metrics)
+}
+
+#[cfg(test)]
+mod temperature_tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_without_a_sensor_is_asked_again_rarely() {
+        assert_eq!(temperature_refresh_interval(Some(None)), TEMP_ABSENT_REFRESH);
+        assert!(TEMP_ABSENT_REFRESH > TEMP_REFRESH);
+    }
+
+    #[test]
+    fn a_reading_or_no_answer_yet_keeps_the_normal_interval() {
+        assert_eq!(temperature_refresh_interval(Some(Some(54.0))), TEMP_REFRESH);
+        assert_eq!(temperature_refresh_interval(None), TEMP_REFRESH);
+    }
 }

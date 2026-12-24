@@ -14,6 +14,8 @@ stricter rule when instructions conflict.
 - [FEATURES.md](FEATURES.md) — user-visible Free/Pro/Fleet/Investigator boundary
 - [ARCHITECTURE.md](ARCHITECTURE.md) — public architecture and source map
 - [SECURITY.md](SECURITY.md) — disclosure policy, threat model, and public limits
+- [TRANSPARENCY.md](TRANSPARENCY.md) — what runs on the PC, what Fleet can and
+  cannot do, anti-coercion defaults
 - [PERFORMANCE.md](PERFORMANCE.md) — responsiveness design and measurement status
 - [OPEN_CORE.md](OPEN_CORE.md) — licensing and public/private source boundary
 - [NON-GOALS.md](NON-GOALS.md) — deliberate product boundaries
@@ -50,6 +52,8 @@ implementation, commercial work, and acceptance records live in
   deliberate exclusions; `OPEN_CORE.md` owns the licence boundary.
 - `ARCHITECTURE.md` owns components, control/data flow, interfaces, and trust
   boundaries. `SECURITY.md` owns the threat model and disclosure policy.
+  `TRANSPARENCY.md` owns the plain-language account of what runs on the PC and
+  what Fleet can do; keep it consistent with the code and `SECURITY.md`.
 - `PERFORMANCE.md` owns responsiveness design, budgets, baselines, and
   measurement evidence. `CHANGELOG.md` owns shipped historical changes.
 - Living status documents (root Markdown, each fact in exactly one place):

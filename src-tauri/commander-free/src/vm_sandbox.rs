@@ -9,8 +9,8 @@
 // commander-pro/src/vm_sandbox.rs under the feature_ids `vm_capabilities`,
 // `vm_list`, `vm_create`, `vm_start`, `vm_stop`, `vm_destroy`, `sandbox_launch`,
 // `sandbox_close`. These thin Tauri commands forward over the Pro IPC channel
-// (the driver_health / print_audit precedent) — no VM/sandbox command strings
-// live in the AV-clean Free binary.
+// (the driver_health / print_audit precedent); the VM/sandbox operations
+// themselves are implemented in Pro.
 //
 // License model: the read-only `vm_capabilities` + `vm_list` dispatch WITHOUT an
 // explicit require_paid (the panel's gating + Pro's own tier gate enforce

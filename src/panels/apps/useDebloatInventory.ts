@@ -160,7 +160,7 @@ export function useDebloatInventory(): UseDebloatInventoryResult {
         items.push({
           id: "edge", label: "Microsoft Edge", source: "windows", category: "Windows extras",
           iconData: nativeIcons.edge ?? null,
-          recommended: true, riskNote: "Removes browser from Windows Sandbox",
+          recommended: true, riskNote: "Uninstalls Edge for all users and deletes its profiles; WebView2 is kept",
           remove: async () => { const r = await removeEdge(); return { success: r.success, error: r.error }; },
         });
       }
@@ -168,7 +168,7 @@ export function useDebloatInventory(): UseDebloatInventoryResult {
         items.push({
           id: "onedrive", label: "OneDrive", source: "windows", category: "Windows extras",
           iconData: nativeIcons.onedrive ?? null,
-          recommended: true, riskNote: "Disables OneDrive sync; data not deleted",
+          recommended: true, riskNote: "Uninstalls OneDrive and erases its app data; files in your OneDrive folder are kept",
           remove: async () => { const r = await removeOneDrive(); return { success: r.success, error: r.error }; },
         });
       }

@@ -7,7 +7,7 @@ function Invoke-AutoEraseScheduleLock { param($CategoryId,$Operation) & $Operati
 function Get-AutoEraseCurrentIdentity { @{ name='DOMAIN\TestUser'; sid=$(if ($script:identityMismatch) { 'S-1-5-21-1-2-3-9999' } else { 'S-1-5-21-1-2-3-1001' }) } }
 function Resolve-AutoEraseSid { param($Account) if ($Account -eq 'SYSTEM') { 'S-1-5-18' } else { 'S-1-5-21-1-2-3-1001' } }
 function Invoke-AutoEraseMigrationCore { param($CategoryId) @{ status='ok' } }
-function Initialize-SystemMaintenanceTaskFolder {}
+function Initialize-AutoEraseTaskFolder {}
 function Get-ScheduledTask {
     [CmdletBinding()] param($TaskPath,$TaskName)
     if ($script:inspectionFailure -and -not $TaskName) { throw 'Synthetic inspection failure' }
@@ -29,7 +29,7 @@ function Get-ScheduledTask {
         if ($script:readbackMode -eq 'batteryRestricted') { $saved.Settings.DisallowStartIfOnBatteries = $true }
         return $saved
     }
-    if ($script:existing) { [pscustomobject]@{ TaskPath=$script:SystemMaintenanceTaskPath; TaskName=(Get-AutoEraseTaskName 'dnsCache' 'S-1-5-21-1-2-3-1001'); State='Ready'; CategoryId='dnsCache'; OwnerSid='S-1-5-21-1-2-3-1001' } }
+    if ($script:existing) { [pscustomobject]@{ TaskPath=$script:AutoEraseTaskPath; TaskName=(Get-AutoEraseTaskName 'dnsCache' 'S-1-5-21-1-2-3-1001'); State='Ready'; CategoryId='dnsCache'; OwnerSid='S-1-5-21-1-2-3-1001' } }
 }
 function Get-AutoEraseTaskIdentity { param($Task) if ($script:unowned) { return $null }; if ($script:collision) { return @{ categoryId=$Task.CategoryId; ownerSid='S-1-5-21-1-2-3-2002' } }; @{ categoryId=$Task.CategoryId; ownerSid=$Task.OwnerSid } }
 function ConvertTo-AutoEraseTaskArgument { param($CategoryId,$IntervalMinutes,$Script,$ExecutionScope,$FirstDueUtc,$AllowDefaultExcluded) $script:approval=$AllowDefaultExcluded; "mock:${CategoryId}:$IntervalMinutes" }
@@ -70,7 +70,7 @@ if (-not $mismatchedAccount.error -or $script:registered.Count -ne $registration
 $script:identityMismatch = $false
 foreach ($id in @('notepadState','developerCaches','sshState','passwordManagerCaches')) {
     $result = Set-IndividualAutoEraseSchedule -CategoryId $id -IntervalMinutes 60 -AllowDefaultExcluded
-    if ($result.error -or -not $script:approval -or $script:registered[-1].description -ne 'System Maintenance scheduled cleanup v22 (manual opt-in)') { throw "Explicit manual authorization was lost for $id" }
+    if ($result.error -or -not $script:approval -or $script:registered[-1].description -ne 'WinCommander scheduled cleanup v22 (manual opt-in)') { throw "Explicit manual authorization was lost for $id" }
     $multi = Set-MultiUserAutoEraseSchedule -CategoryId $id -IntervalMinutes 60 -TargetUsers 'TestUser' -AllowDefaultExcluded
     if ($multi.results[0].error -or -not $script:approval -or $multi.total -ne 1) { throw "Selected-user authorization was lost for $id" }
 }

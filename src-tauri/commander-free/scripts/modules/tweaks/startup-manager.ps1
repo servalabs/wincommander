@@ -370,9 +370,14 @@ function Disable-StartupItem {
                 Type        = "Registry"
                 Timestamp   = (Get-Date).ToString()
             }
-            Remove-ItemSecure -Path $Location -Name $Name -Force
+            # The erase overwrites the value before deleting it, so the backup must
+            # already be on disk if the delete then fails.
             $backups += $item
             $backups | ConvertTo-Json -Depth 5 | Set-Content $backupFile
+            try { Remove-ItemSecure -Path $Location -Name $Name -Force }
+            catch {
+                return @{ success = $false; message = "Could not remove this startup entry; its original command is saved in the startup backup: $($_.Exception.Message)" }
+            }
             return @{ success = $true; message = "Disabled via Removal (Hard)" }
         }
     }

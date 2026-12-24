@@ -5,6 +5,7 @@ import { getToggleVisibility, type ToggleDef } from "../types/toggles";
 
 const baseCtx: VisibilityCtx = {
   density: "guided",
+  persona: "casual",
   profiles: new Set(),
   dependencies: new Set(),
 };
@@ -15,7 +16,7 @@ function makeToggle(overrides: Partial<ToggleDef>): ToggleDef {
     needsAdmin: false,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     id: "sample",
     label: "Sample",
     description: "Sample toggle",

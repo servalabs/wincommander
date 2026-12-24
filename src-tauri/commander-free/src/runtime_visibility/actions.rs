@@ -536,7 +536,7 @@ pub fn hide_runtime(key: String) -> Result<HideReport, String> {
 
     // Step E: disable matching scheduled tasks so hidden tray apps don't come
     // back after the next login/reboot.
-    if let Ok(tasks) = super::enumerate::enumerate_scheduled_tasks() {
+    if let Ok(tasks) = super::enumerate::enumerate_scheduled_tasks_blocking() {
         for task in tasks.iter().filter(|task| {
             task_matches_key(task, &key) && !task.status.eq_ignore_ascii_case("Disabled")
         }) {
@@ -873,7 +873,7 @@ pub fn set_global_runtime_visibility(hidden: bool) -> Result<BulkReport, String>
         });
     }
 
-    let scan = super::scanner::scan_runtimes()?;
+    let scan = super::scanner::scan_runtimes_blocking()?;
     let mut seen = std::collections::HashSet::new();
     let mut reports = Vec::new();
     let mut keys = Vec::new();
@@ -1073,16 +1073,32 @@ fn reapply_watcher_thread() -> Result<(), String> {
         std::collections::HashMap::new();
 
     loop {
-        // Drain all pending events from the channel, noting the latest one.
-        loop {
-            match rx.try_recv() {
-                Ok(_) => {
-                    last_event_at = Some(Instant::now());
+        // Wake on the next event, but never later than a pending debounce deadline.
+        let wait = match last_event_at {
+            Some(t) => Duration::from_millis(POLL_MS).min(
+                Duration::from_millis(DEBOUNCE_MS).saturating_sub(t.elapsed()),
+            ),
+            None => Duration::from_millis(POLL_MS),
+        };
+        match rx.recv_timeout(wait) {
+            Ok(_) => {
+                last_event_at = Some(Instant::now());
+                // Drain the rest of the burst, noting the latest event.
+                loop {
+                    match rx.try_recv() {
+                        Ok(_) => {
+                            last_event_at = Some(Instant::now());
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            return Err("notify channel disconnected".into());
+                        }
+                    }
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("notify channel disconnected".into());
-                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("notify channel disconnected".into());
             }
         }
 
@@ -1094,8 +1110,6 @@ fn reapply_watcher_thread() -> Result<(), String> {
                 recheck_hidden_shortcuts_inner(&mut last_hide_at);
             }
         }
-
-        std::thread::sleep(Duration::from_millis(POLL_MS));
     }
 }
 

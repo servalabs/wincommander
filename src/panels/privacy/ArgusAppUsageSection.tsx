@@ -10,11 +10,12 @@
 // Free wrappers: commander-free/src/argus.rs (argus_app_usage_start etc.)
 // Fleet wire: fleet_push.rs + session_monitor::take_pending_sample()
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import useDeviceStateRefresh from '@/hooks/useDeviceStateRefresh';
 import { Button, Icon, Spinner, Tag } from '@/components/ui/bp';
 import useEntitlements from '@/hooks/useEntitlements';
 import { argus, type ArgusAppUsageStatus, type ArgusWindowSlot } from '@/hooks/useArgus';
+import useVisiblePolling from '@/hooks/useVisiblePolling';
 import ProductivityTimeline from './ProductivityTimeline';
 import SectionCard from '../../components/shared/SectionCard';
 
@@ -71,11 +72,7 @@ export default function ArgusAppUsageSection() {
 
   useDeviceStateRefresh(refreshStatus);
 
-  useEffect(() => {
-    void refreshStatus();
-    const id = setInterval(() => void refreshStatus(), isRunning ? 10_000 : 30_000);
-    return () => clearInterval(id);
-  }, [isRunning, refreshStatus]);
+  useVisiblePolling(refreshStatus, isRunning ? 10_000 : 30_000);
 
   // ── Status pill ────────────────────────────────────────────────────────
 

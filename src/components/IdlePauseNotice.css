@@ -1,0 +1,28 @@
+/* Colours come from the theme variables, which switch with html.light / html.dark. */
+.idle-pause-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 6px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-bg-secondary);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+  z-index: 40;
+  animation: idle-pause-notice-in 0.2s ease-out;
+}
+
+@keyframes idle-pause-notice-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .idle-pause-notice { animation: none; }
+}

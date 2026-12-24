@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// src-tauri/commander-free/src/metadata_scrubber.rs
+// src-tauri/commander-free/src/file_metadata.rs
 //
 // ═══════════════════════════════════════════════════════════════════════
 // METADATA SCRUBBER — Free-side dispatch wrappers (A-4 module 9)

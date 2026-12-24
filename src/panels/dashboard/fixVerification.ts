@@ -1,5 +1,6 @@
 import type { ScanFinding } from "@/lib/scanFindings";
 import { DASHBOARD_POLICY_FIELDS } from "@/lib/dashboardPolicyObservation";
+import { isPendingStatus, isUnconfirmedFixStatus } from "@/lib/backendStatusContract";
 
 interface FixReply {
   success: boolean;
@@ -19,13 +20,15 @@ export function assertDashboardFixSucceeded(result: unknown): void {
     ? reply.data as Record<string, unknown> : undefined;
   const failed = [reply, data].some(value => value && (
     value.success === false || value.ok === false || !!value.error ||
-    [value.status, value.operationStatus].some(status =>
-      ["blocked", "failed", "error", "unsupported", "not_supported", "pending", "partial", "partially_applied"].includes(String(status)))
+    [value.status, value.operationStatus].some(isUnconfirmedFixStatus)
   ));
   if (!failed) return;
   const reason = [reply.error, data?.reason, data?.message, data?.error, data?.note, reply.reason, reply.message, reply.note]
     .find(value => typeof value === "string" && value.trim().length > 0);
-  throw new Error(typeof reason === "string" ? reason : "Windows did not apply this change. The issue is still listed.");
+  const pending = [reply, data].some(value => value && [value.status, value.operationStatus].some(isPendingStatus));
+  throw new Error(typeof reason === "string" ? reason : pending
+    ? "Windows saved this change, but it is not active yet. Restart Windows, then refresh its status. The issue is still listed."
+    : "Windows did not apply this change. The issue is still listed.");
 }
 
 export function requiresObservedFix(toggleId: string): boolean {

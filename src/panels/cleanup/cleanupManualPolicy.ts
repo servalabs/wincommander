@@ -1,4 +1,5 @@
 import type { CleanupCategory } from "./cleanupCategories";
+import { isUnconfirmedFixStatus } from "@/lib/backendStatusContract";
 
 export const DEFAULT_BULK_CLEAR_EXCLUDES = [
   'wlanProfiles', 'browserFootprints', 'notepadState', 'wslData',
@@ -11,7 +12,7 @@ export const DEFAULT_BULK_CLEAR_EXCLUDES = [
 // included in the bulk Auto-set shortcut. Keep the matching PowerShell list
 // in auto-erase.ps1 in sync.
 export const MANUAL_ONLY_SCHEDULE_IDS = [
-  'connectivityHistory', 'shadowCopies', 'amcache', 'searchIndex', 'srumData', 'recallDb',
+  'connectivityHistory', 'amcache', 'searchIndex', 'srumData', 'recallDb',
   'dockerDesktopData', 'virtualMachineArtifacts', 'developerCaches', 'networkWizardHistory', 'werHistory', 'stickyNotes', 'oneDriveMetadata',
   'spotlightCache', 'fontCache', 'legacyIconCache', 'gameCaptures', 'photosCache', 'xboxCache',
   'communicationCaches', 'editorHistory', 'sshState', 'remoteAccessLogs', 'passwordManagerCaches',
@@ -66,11 +67,11 @@ export function getCleanupManualConfirmation(
 
 export function isCleanupCommandSuccessful(response: { success?: boolean; data?: unknown }): boolean {
   const receipt = response.data as { ok?: boolean; error?: boolean; partial?: boolean; complete?: boolean; status?: string; stdout?: string } | undefined;
-  return response.success === true && receipt?.ok !== false && receipt?.error !== true && receipt?.partial !== true && receipt?.complete !== false && !['partial', 'failed', 'error', 'blocked'].includes(receipt?.status ?? '') && !/^fail:/im.test(receipt?.stdout ?? '');
+  return response.success === true && receipt?.ok !== false && receipt?.error !== true && receipt?.partial !== true && receipt?.complete !== false && !isUnconfirmedFixStatus(receipt?.status) && !/^fail:/im.test(receipt?.stdout ?? '');
 }
 
 export function getCleanupAutoScheduleConfirmation(categories: readonly CleanupCategory[]) {
-  const savedData = categories.filter(category => category.usabilityTier === 'data-accounts-recovery' || category.id === 'shadowCopies');
+  const savedData = categories.filter(category => category.usabilityTier === 'data-accounts-recovery');
   const affected = savedData.length ? ` Cards that can remove saved data or recovery material: ${savedData.map(category => category.label).join(', ')}.` : '';
   return {
     title: 'Enable recurring cleanup?',

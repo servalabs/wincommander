@@ -22,6 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 pub mod encvol_driver_activation;
+pub mod file_index;
 pub mod file_package;
 pub mod managed_deployment;
 pub mod vault_cloud_backup;
@@ -157,6 +158,10 @@ pub struct MutationReceiptV2 {
 /// Adding a new schedulable privacy-clean category = one edit to this file.
 pub const AUTO_ERASE_PS_MODULE: &str = include_str!("../scripts/auto-erase.ps1");
 
+/// The domain Group Policy guard (`Assert-WCNotDomainPolicy`) for scripts that
+/// run without Free's encrypted core. A tested copy of `core/utils.ps1`.
+pub const DOMAIN_POLICY_GUARD_PS_MODULE: &str = include_str!("../scripts/domain-policy-guard.ps1");
+
 /// The app-capability access PowerShell module — single source of truth for
 /// remotely toggling a Windows app-capability (camera / microphone / location)
 /// to Allow or Deny. Embedded by commander-pro and invoked by the fleet command
@@ -164,10 +169,12 @@ pub const AUTO_ERASE_PS_MODULE: &str = include_str!("../scripts/auto-erase.ps1")
 ///   - `Set-AppCapabilityAccess -Capability <s> -Access <Allow|Deny>`
 ///   - `Get-AppCapabilityAccessStatus -Capability <s>`
 ///
-/// Mirrors the four-layer enforcement Free already applies in telemetry.ps1.
-/// AV-clean: no token here appears in tools/strings-grep-forbidden.txt, so it is
-/// safe to embed in the Free binary (wincmd-shared links into both).
-pub const CAPABILITY_ACCESS_PS_MODULE: &str = include_str!("../scripts/capability-access.ps1");
+/// Mirrors the four-layer enforcement Free already applies in telemetry.ps1,
+/// including its refusal to change a value that domain Group Policy owns.
+pub const CAPABILITY_ACCESS_PS_MODULE: &str = concat!(
+    include_str!("../scripts/domain-policy-guard.ps1"),
+    include_str!("../scripts/capability-access.ps1")
+);
 
 /// The unattended-session-guard PowerShell module — runs as SYSTEM on a
 /// scheduled task (registered by commander-free's `attend_watch.rs`) and
@@ -866,7 +873,6 @@ mod tests {
     }
 }
 
-pub mod command_strings;
 pub mod diagnostics;
 /// Pure Shannon-entropy helpers (not yet wired into the live ransomware monitor).
 pub mod entropy;
@@ -894,6 +900,7 @@ pub mod vault_inventory;
 /// the USB wipe environment — no valid token means the USB does nothing.
 /// Pure crypto + format; no I/O, no destructive actions. See `wipe_auth.rs`.
 pub mod wipe_auth;
+pub mod wipe_host_id;
 
 /// F6 Phase-1 Piece 2 — reboot-to-USB arming predicate (pure, no I/O, no destructive calls).
 pub mod reboot_usb_predicate;

@@ -46,7 +46,7 @@ describe("explicit per-card cleanup consent", () => {
   });
 
   test("a newly schedulable card requires explicit individual confirmation", async () => {
-    const card = cards.find(item => item.id === "shadowCopies")!;
+    const card = cards.find(item => item.id === "amcache")!;
     let prompted = false;
     const accepted = await requestCleanupManualAuthorization(card, "schedule", async options => {
       prompted = true;

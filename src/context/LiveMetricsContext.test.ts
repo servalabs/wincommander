@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mapLiveMetrics } from "./LiveMetricsContext";
+import { keepUnchanged } from "../lib/stableState";
 
 describe("live metrics mapping", () => {
   test("keeps volatile samples in the dedicated dashboard shape", () => {
@@ -56,5 +57,17 @@ describe("live metrics mapping", () => {
     expect(metrics.disksStatus).toBe('stale');
     expect(metrics.disksAgeMs).toBe(12000);
     expect(metrics.disks).toHaveLength(1);
+  });
+
+  test("an identical sample keeps the previous object and unchanged disks", () => {
+    const sample = {
+      cpuUsage: 10.2, cpuTemp: 50, ramUsagePercent: 40, ramUsedGb: 6, ramTotalGb: 16,
+      disks: [{ name: "C:", totalGb: 100, freeGb: 40 }, { name: "D:", totalGb: 200, freeGb: 50 }],
+    };
+    const first = mapLiveMetrics(sample);
+    expect(keepUnchanged(first, mapLiveMetrics({ ...sample, disks: [...sample.disks] }))).toBe(first);
+    const changed = keepUnchanged(first, mapLiveMetrics({ ...sample, cpuUsage: 30 }));
+    expect(changed.cpuUsage).toBe(30);
+    expect(changed.disks).toBe(first.disks);
   });
 });

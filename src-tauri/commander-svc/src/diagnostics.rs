@@ -166,7 +166,7 @@ fn recent_summaries_at(
         let Ok(event) = serde_json::from_slice::<DiagnosticEvent>(&plaintext) else {
             continue;
         };
-        if operation_id.map_or(true, |id| id == event.operation_id) {
+        if operation_id.is_none_or(|id| id == event.operation_id) {
             let occurred_at = effective_occurred_at(&event);
             summaries.push(DiagnosticSummary {
                 event_id: event.event_id,

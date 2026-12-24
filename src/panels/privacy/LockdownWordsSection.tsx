@@ -6,7 +6,8 @@
 
 import { Icon, Button } from "@/components/ui/bp";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import useVisiblePolling from "../../hooks/useVisiblePolling";
 import { showError, showSuccess } from "../../utils/toast";
 import type { CoercionPhraseEntry } from "../../types/settings";
 import { PanicKeywordIntro } from "./MonitorIntros";
@@ -49,18 +50,18 @@ export default function LockdownWordsSection({
   const [newPhrase, setNewPhrase] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  const unmountedRef = useRef(false);
   useEffect(() => {
-    let cancelled = false;
-    const refresh = async () => {
-      try {
-        const r = await invoke<boolean>("lockdown_words_status");
-        if (!cancelled) setRunning(r);
-      } catch { /* ignore */ }
-    };
-    refresh();
-    const id = setInterval(refresh, 5_000);
-    return () => { cancelled = true; clearInterval(id); };
+    unmountedRef.current = false;
+    return () => { unmountedRef.current = true; };
   }, []);
+
+  useVisiblePolling(async () => {
+    try {
+      const r = await invoke<boolean>("lockdown_words_status");
+      if (!unmountedRef.current) setRunning(r);
+    } catch { /* ignore */ }
+  }, 5_000);
 
   const onAdd = async () => {
     if (newPhrase.length < 6) {

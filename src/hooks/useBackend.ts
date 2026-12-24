@@ -1,8 +1,6 @@
 import { readVaultLetterCleanup, type VaultLetterCleanup } from "@/lib/vaultLetterCleanup";
 import { invoke } from "@tauri-apps/api/core";
 import { useState, useCallback, useMemo } from "react";
-import { trackBackendWork } from "../lib/activityStore";
-import { clearCommand, commandId, invokeCommand } from "../lib/commandIds";
 import { createSearchMaintenanceClient } from "../lib/searchMaintenanceClient";
 import { createBackendRequestTracker } from "../lib/backendRequestTracker";
 import { requestDestructiveCapability } from "./destructiveAuthz";
@@ -21,6 +19,7 @@ import type { PersonalVaultSyncEnrollment, VaultSyncRecoveryAction } from "../li
 import type { VaultSyncAction, VaultSyncManagementResult } from "../types/generated/ipc";
 import type { VaultCloudBackupRequest, VaultCloudBackupResult } from "../types/generated/ipc";
 import { cleanupScanFailure } from "../panels/cleanup/cleanupScanFailure";
+import { readBitLockerVolumes } from "../lib/cryptoEraseTargets";
 
 // Types for backend responses
 export interface BackendResponse<T = unknown> {
@@ -540,6 +539,7 @@ export interface HardeningStatus {
   advertisingIdDisabled?: boolean;
   tailoredExperiencesDisabled?: boolean;
   officeLoggingDisabled?: boolean | null;
+  officeInstalled?: boolean | null;
   diagnosticEventTracingDisabled?: boolean;
   // Phase E — hide-recent MRU surfaces (HKCU reads)
   hideQuickAccessRecent?: boolean;
@@ -1467,24 +1467,22 @@ async function runBackendScriptTracked<T>(
 ): Promise<T> {
   const serializedParams = serializeBackendParams(params);
   const requestKey = getBackendRequestKey(command, serializedParams);
-  return runTrackedRequest(command, requestKey, () => trackBackendWork(
-    invoke<T>("run_backend_script", {
-      command,
-      params: serializedParams,
-    })
-  ));
+  return runTrackedRequest(command, requestKey, () => invoke<T>("run_backend_script", {
+    command,
+    params: serializedParams,
+  }));
 }
 
 // Hook for executing backend commands
 export function useBackend(retainCleanupScanErrors = false) {
-  const [loading, setLoading] = useState(false);
+  // No per-call "loading" state here: nothing read it, and setting it made
+  // every component that uses this hook render twice for each backend call.
   const [error, setError] = useState<string | null>(null);
 
   const execute = useCallback(async <T>(
     command: string,
     params: Record<string, string | boolean | number> = {}
   ): Promise<BackendResponse<T>> => {
-    setLoading(true);
     setError(null);
 
     try {
@@ -1513,8 +1511,6 @@ export function useBackend(retainCleanupScanErrors = false) {
       const errorMsg = await normalizeBackendError(err);
       setError(errorMsg);
       return { success: false, error: errorMsg };
-    } finally {
-      setLoading(false);
     }
   }, [retainCleanupScanErrors]);
 
@@ -1545,7 +1541,7 @@ export function useBackend(retainCleanupScanErrors = false) {
 
     // Windows Defender
     getDefenderStatus: () => execute<DefenderStatus>("Get-DefenderStatus"),
-    disableDefender: () => execute(commandId("Disable-", "Windows", "Defender")),
+    disableDefender: () => execute("Disable-WindowsDefender"),
     enableDefender: () => execute("Enable-WindowsDefender"),
 
     // Windows Update
@@ -1595,35 +1591,35 @@ export function useBackend(retainCleanupScanErrors = false) {
     enableConsumerFeatures: () => execute("Enable-ConsumerFeatures"),
 
     // Privacy Protection
-    clearClipboard: () => execute(clearCommand("Clipboard")),
+    clearClipboard: () => execute("Clear-Clipboard"),
     clearPowerShellHistory: () => execute("Clear-PowerShellHistory"),
-    clearRecentFiles: () => execute(clearCommand("RecentFiles")),
-    clearRDPHistory: () => execute(clearCommand("RDPHistory")),
-    clearRDPPasswords: () => execute(clearCommand("RDPPasswords")),
-    clearJumpLists: () => execute(clearCommand("JumpLists")),
+    clearRecentFiles: () => execute("Clear-RecentFiles"),
+    clearRDPHistory: () => execute("Clear-RDPHistory"),
+    clearRDPPasswords: () => execute("Clear-RDPPasswords"),
+    clearJumpLists: () => execute("Clear-JumpLists"),
     clearBrowserFootprints: (browser?: string, profilePath?: string, allowDefaultExcluded = false) => {
         const params: Record<string, string | boolean> = { AllowDefaultExcluded: allowDefaultExcluded };
         if (browser) params.Browser = browser;
         if (profilePath) params.ProfilePath = profilePath;
-        return execute(clearCommand("BrowserFootprints"), params);
+        return execute("Clear-BrowserFootprints", params);
     },
-    clearPrefetch: () => execute(clearCommand("Prefetch")),
-    clearShadowCopies: () => execute(clearCommand("ShadowCopies")),
+    clearPrefetch: () => execute("Clear-Prefetch"),
+    clearShadowCopies: () => execute("Clear-ShadowCopies"),
     getUsbHistory: () => execute<{ devices: UsbHistoryItem[] }>("Get-USBDeviceHistory"),
-    clearUsbHistory: () => execute(clearCommand("USBDeviceHistory")),
+    clearUsbHistory: () => execute("Clear-USBDeviceHistory"),
     getDnsCacheEntries: () => execute<{ entries: DnsCacheEntry[] }>("Get-DnsCacheEntries"),
     flushDnsCache: () => execute("Clear-DnsCache"),
     getExecutionCache: () => execute<{ entries: ExecutionCacheEntry[] }>("Get-ExecutionCache"),
-    clearExecutionCache: () => execute(clearCommand("ExecutionCache")),
+    clearExecutionCache: () => execute("Clear-ExecutionCache"),
     invokeDiskCleanup: () => execute("Invoke-DiskCleanup"),
-    invokeMasterPrivacyClean: () => execute(invokeCommand("MasterPrivacyClean")),
+    invokeMasterPrivacyClean: () => execute("Invoke-MasterPrivacyClean"),
     getWlanProfiles: () => execute<{ profiles: WlanProfile[] }>("Get-WlanProfiles", { IncludeSecrets: false }),
     getWlanProfileSecrets: () => execute<{ profiles: WlanProfile[]; additionalProfiles?: WlanProfile[] }>("Get-WlanProfiles", { IncludeSecrets: true }),
-    removeWlanProfile: (name: string, allowDefaultExcluded = false) => execute(commandId("Remove-", "Wlan", "Profile"), { Name: name, AllowDefaultExcluded: allowDefaultExcluded }),
+    removeWlanProfile: (name: string, allowDefaultExcluded = false) => execute("Remove-WlanProfile", { Name: name, AllowDefaultExcluded: allowDefaultExcluded }),
     getBluetoothDevices: () => execute<{ devices: BluetoothDevice[] }>("Get-BluetoothDevices"),
-    clearBluetoothHistory: () => execute(clearCommand("BluetoothDevices")),
+    clearBluetoothHistory: () => execute("Clear-BluetoothDevices"),
     getNetworkDrives: () => execute<{ drives: NetworkDrive[] }>("Get-NetworkDrives"),
-    clearNetworkDrives: () => execute(clearCommand("NetworkDrives")),
+    clearNetworkDrives: () => execute("Clear-NetworkDrives"),
 
     // Scheduled Clipboard Erase — REMOVED, replaced by setAutoEraseSchedule('clipboard', n)
     disableClipboardHistory: () => execute("Disable-ClipboardHistory"),
@@ -1839,13 +1835,13 @@ export function useBackend(retainCleanupScanErrors = false) {
 
     // System Cleanup — deep traces
     getShellBags: () => execute<{ entries: ShellBagEntry[] }>("Get-ShellBags"),
-    clearShellBags: () => execute(clearCommand("ShellBags")),
-    clearSRUM: () => execute(clearCommand("SRUM")),
+    clearShellBags: () => execute("Clear-ShellBags"),
+    clearSRUM: () => execute("Clear-SRUM"),
     getSRUMData: () => execute<{ files: SRUMFile[]; srumSizeMb: number | null; total: number; countUnit: string; historicalRecordsAvailable: false }>("Get-SRUMData"),
-    clearEventLogs: () => execute(clearCommand("EventLogs")),
+    clearEventLogs: () => execute("Clear-EventLogs"),
     getEventLogSummary: () => execute<{ logs: EventLogEntry[]; total: number }>("Get-EventLogSummary"),
     getPSHistory: () => execute<{ entries: PSHistoryEntry[]; historyPath: string | null; total: number; fileTotal: number }>("Get-PSHistory"),
-    clearNTFSJournals: () => execute(clearCommand("NTFSJournals")),
+    clearNTFSJournals: () => execute("Clear-NTFSJournals"),
 
     // System Cleanup — trace viewers
     getRecentFiles: () => execute<{ entries: RecentFileEntry[]; total: number; path: string }>("Get-RecentFiles"),
@@ -1922,68 +1918,67 @@ export function useBackend(retainCleanupScanErrors = false) {
     getP2PUpdateCacheInfo: () => execute<{ files: Array<{ name: string; sizeKB: number; modified: string }>; total: number; totalSizeMB: number }>("Get-P2PUpdateCacheInfo"),
     getReliabilityHistoryInfo: () => execute<{ files: Array<{ name: string; sizeKB: number; modified: string }>; total: number; totalSizeMB: number }>("Get-ReliabilityHistoryInfo"),
     // GROUP I-A: Advanced DFIR — erases
-    clearAmcache: () => execute<{ status: string; clearedKeys: number; bootPurgeScheduled: boolean }>(clearCommand("Amcache")),
-    clearRecycleBinMetadata: () => execute<{ ok: boolean; stdout: string }>(clearCommand("RecycleBinMetadata")),
-    clearNTUserTraces: () => execute<{ status: string; removedEntries: number }>(clearCommand("NTUserTraces")),
-    clearConnectivityHistory: () => execute(clearCommand("ConnectivityHistory")),
-    clearNotepadState: (allowDefaultExcluded = false) => execute<{ status: string; removedFiles: number; packaged: boolean }>(clearCommand("NotepadState"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearPCADatabase: () => execute<{ status: string; removedFiles: number }>(clearCommand("PCADatabase")),
-    invokeCrashDumpErase: () => execute<{ status: string; removedItems: number }>(invokeCommand("CrashDumpErase")),
-    invokeVirtualMemoryPurge: () => execute<{ status: string; results: Record<string, boolean> }>(invokeCommand("VirtualMemoryPurge")),
+    clearAmcache: () => execute<{ status: string; clearedKeys: number; bootPurgeScheduled: boolean }>("Clear-Amcache"),
+    clearRecycleBinMetadata: () => execute<{ ok: boolean; stdout: string }>("Clear-RecycleBinMetadata"),
+    clearNTUserTraces: () => execute<{ status: string; removedEntries: number }>("Clear-NTUserTraces"),
+    clearConnectivityHistory: () => execute("Clear-ConnectivityHistory"),
+    clearNotepadState: (allowDefaultExcluded = false) => execute<{ status: string; removedFiles: number; packaged: boolean }>("Clear-NotepadState", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearPCADatabase: () => execute<{ status: string; removedFiles: number }>("Clear-PCADatabase"),
+    invokeCrashDumpErase: () => execute<{ status: string; removedItems: number }>("Invoke-CrashDumpErase"),
+    invokeVirtualMemoryPurge: () => execute<{ status: string; results: Record<string, boolean> }>("Invoke-VirtualMemoryPurge"),
     getVirtualMemoryStatus: () => execute<{ hiberEnabled: boolean; hiberFileExists: boolean; swapFileExists: boolean; clearPageFileAtShutdown: boolean }>("Get-VirtualMemoryStatus"),
-    clearPrintSpooler: () => execute<{ status: string; removedItems: number }>(clearCommand("PrintSpooler")),
-    invokeSQLiteWALKiller: () => execute<{ status: string; killedFiles: number; skippedLocked: number }>(invokeCommand("SQLiteWALKiller")),
-    clearRecallDatabase: () => execute<{ status: string; removedFiles: number }>(clearCommand("RecallDatabase")),
-    clearWebCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("WebCache")),
-    clearThumbnailCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("ThumbnailCache")),
-    clearNotificationDb: () => execute<{ ok: boolean; stdout: string }>(clearCommand("NotificationDatabase")),
-    clearBranchCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("BranchCache")),
-    clearEventTranscript: () => execute<{ ok: boolean; stdout: string }>(clearCommand("EventTranscript")),
-    clearActivitiesTimeline: () => execute<{ ok: boolean; stdout: string }>(clearCommand("ActivitiesTimeline")),
-    clearRdpBitmapCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("RdpBitmapCache")),
-    clearServicingLogs: () => execute<{ ok: boolean; stdout: string }>(clearCommand("ServicingLogs")),
-    clearDeviceInstallLogs: () => execute<{ ok: boolean; stdout: string }>(clearCommand("DeviceInstallLogs")),
-    clearUsageTraceLogs: () => execute<{ ok: boolean; stdout: string }>(clearCommand("UsageTraceLogs")),
-    clearDefenderHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("DefenderHistory")),
-    clearWSLData: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("WSLData"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearDockerDesktopData: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("DockerDesktopData"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearVirtualMachineArtifacts: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("VirtualMachineArtifacts"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearDeveloperCaches: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("DeveloperCaches"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearCredentialManager: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("CredentialManager"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearNetworkWizardHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("NetworkWizardHistory")),
-    clearWERHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("WERHistory")),
-    clearInactiveUserProtectionMetadata: () => execute<{ ok: boolean; stdout: string }>(clearCommand("InactiveUserProtectionMetadata")),
-    clearStickyNotes: () => execute<{ ok: boolean; stdout: string }>(clearCommand("StickyNotes")),
-    clearOneDriveMetadata: () => execute<{ ok: boolean; stdout: string }>(clearCommand("OneDriveMetadata")),
-    clearSpotlightCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("SpotlightCache")),
-    clearFontCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("FontCache")),
-    clearLegacyIconCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("LegacyIconCache")),
-    clearGameCaptures: () => execute<{ ok: boolean; stdout: string }>(clearCommand("GameCaptures")),
-    clearPhotosCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("PhotosCache")),
-    clearXboxCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("XboxCache")),
-    clearCommunicationCaches: () => execute<{ ok: boolean; stdout: string }>(clearCommand("CommunicationCaches")),
-    clearEditorHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("EditorHistory")),
-    clearGitActivity: () => execute<{ ok: boolean; stdout: string }>(clearCommand("GitActivity")),
-    clearSSHState: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("SSHState"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearRemoteAccessLogs: () => execute<{ ok: boolean; stdout: string }>(clearCommand("RemoteAccessLogs")),
-    clearPasswordManagerCaches: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>(clearCommand("PasswordManagerCaches"), { AllowDefaultExcluded: allowDefaultExcluded }),
-    clearGameLauncherLogs: () => execute<{ ok: boolean; stdout: string }>(clearCommand("GameLauncherLogs")),
-    clearAdobeRecent: () => execute<{ ok: boolean; stdout: string }>(clearCommand("AdobeRecent")),
-    clearOfficeTempFiles: () => execute<{ ok: boolean; stdout: string }>(clearCommand("OfficeTempFiles")),
-    clearFirewallLog: () => execute<{ ok: boolean; stdout: string }>(clearCommand("FirewallLog")),
-    clearNeighborCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("NeighborCache")),
-    clearNetBIOSCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("NetBIOSCache")),
-    clearGeolocationCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("GeolocationCache")),
-    clearVPNPhonebooks: () => execute<{ ok: boolean; stdout: string }>(clearCommand("VPNPhonebooks")),
-    clearProxyCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("ProxyCache")),
-    clearCloudPlaceholders: () => execute<{ ok: boolean; stdout: string }>(clearCommand("CloudPlaceholders")),
-    clearBITSQueue: () => execute<{ ok: boolean; stdout: string }>(clearCommand("BITSQueue")),
-    clearCellularHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("CellularHistory")),
-    clearAppLaunchHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("AppLaunchHistory")),
-    clearOfficeMru: () => execute<{ ok: boolean; stdout: string }>(clearCommand("OfficeMru")),
-    clearEmbeddedWebCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("EmbeddedWebCache")),
-    clearP2PUpdateCache: () => execute<{ ok: boolean; stdout: string }>(clearCommand("P2PUpdateCache")),
-    clearReliabilityHistory: () => execute<{ ok: boolean; stdout: string }>(clearCommand("ReliabilityHistory")),
+    clearPrintSpooler: () => execute<{ status: string; removedItems: number }>("Clear-PrintSpooler"),
+    invokeSQLiteWALKiller: () => execute<{ status: string; killedFiles: number; skippedLocked: number }>("Invoke-SQLiteWALKiller"),
+    clearRecallDatabase: () => execute<{ status: string; removedFiles: number }>("Clear-RecallDatabase"),
+    clearWebCache: () => execute<{ ok: boolean; stdout: string }>("Clear-WebCache"),
+    clearThumbnailCache: () => execute<{ ok: boolean; stdout: string }>("Clear-ThumbnailCache"),
+    clearNotificationDb: () => execute<{ ok: boolean; stdout: string }>("Clear-NotificationDatabase"),
+    clearBranchCache: () => execute<{ ok: boolean; stdout: string }>("Clear-BranchCache"),
+    clearEventTranscript: () => execute<{ ok: boolean; stdout: string }>("Clear-EventTranscript"),
+    clearActivitiesTimeline: () => execute<{ ok: boolean; stdout: string }>("Clear-ActivitiesTimeline"),
+    clearRdpBitmapCache: () => execute<{ ok: boolean; stdout: string }>("Clear-RdpBitmapCache"),
+    clearServicingLogs: () => execute<{ ok: boolean; stdout: string }>("Clear-ServicingLogs"),
+    clearDeviceInstallLogs: () => execute<{ ok: boolean; stdout: string }>("Clear-DeviceInstallLogs"),
+    clearUsageTraceLogs: () => execute<{ ok: boolean; stdout: string }>("Clear-UsageTraceLogs"),
+    clearDefenderHistory: () => execute<{ ok: boolean; stdout: string }>("Clear-DefenderHistory"),
+    clearWSLData: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>("Clear-WSLData", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearDockerDesktopData: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>("Clear-DockerDesktopData", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearVirtualMachineArtifacts: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>("Clear-VirtualMachineArtifacts", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearDeveloperCaches: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>("Clear-DeveloperCaches", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearCredentialManager: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>("Clear-CredentialManager", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearNetworkWizardHistory: () => execute<{ ok: boolean; stdout: string }>("Clear-NetworkWizardHistory"),
+    clearWERHistory: () => execute<{ ok: boolean; stdout: string }>("Clear-WERHistory"),
+    clearStickyNotes: () => execute<{ ok: boolean; stdout: string }>("Clear-StickyNotes"),
+    clearOneDriveMetadata: () => execute<{ ok: boolean; stdout: string }>("Clear-OneDriveMetadata"),
+    clearSpotlightCache: () => execute<{ ok: boolean; stdout: string }>("Clear-SpotlightCache"),
+    clearFontCache: () => execute<{ ok: boolean; stdout: string }>("Clear-FontCache"),
+    clearLegacyIconCache: () => execute<{ ok: boolean; stdout: string }>("Clear-LegacyIconCache"),
+    clearGameCaptures: () => execute<{ ok: boolean; stdout: string }>("Clear-GameCaptures"),
+    clearPhotosCache: () => execute<{ ok: boolean; stdout: string }>("Clear-PhotosCache"),
+    clearXboxCache: () => execute<{ ok: boolean; stdout: string }>("Clear-XboxCache"),
+    clearCommunicationCaches: () => execute<{ ok: boolean; stdout: string }>("Clear-CommunicationCaches"),
+    clearEditorHistory: () => execute<{ ok: boolean; stdout: string }>("Clear-EditorHistory"),
+    clearGitActivity: () => execute<{ ok: boolean; stdout: string }>("Clear-GitActivity"),
+    clearSSHState: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>("Clear-SSHState", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearRemoteAccessLogs: () => execute<{ ok: boolean; stdout: string }>("Clear-RemoteAccessLogs"),
+    clearPasswordManagerCaches: (allowDefaultExcluded = false) => execute<{ ok: boolean; stdout: string }>("Clear-PasswordManagerCaches", { AllowDefaultExcluded: allowDefaultExcluded }),
+    clearGameLauncherLogs: () => execute<{ ok: boolean; stdout: string }>("Clear-GameLauncherLogs"),
+    clearAdobeRecent: () => execute<{ ok: boolean; stdout: string }>("Clear-AdobeRecent"),
+    clearOfficeTempFiles: () => execute<{ ok: boolean; stdout: string }>("Clear-OfficeTempFiles"),
+    clearFirewallLog: () => execute<{ ok: boolean; stdout: string }>("Clear-FirewallLog"),
+    clearNeighborCache: () => execute<{ ok: boolean; stdout: string }>("Clear-NeighborCache"),
+    clearNetBIOSCache: () => execute<{ ok: boolean; stdout: string }>("Clear-NetBIOSCache"),
+    clearGeolocationCache: () => execute<{ ok: boolean; stdout: string }>("Clear-GeolocationCache"),
+    clearVPNPhonebooks: () => execute<{ ok: boolean; stdout: string }>("Clear-VPNPhonebooks"),
+    clearProxyCache: () => execute<{ ok: boolean; stdout: string }>("Clear-ProxyCache"),
+    clearCloudPlaceholders: () => execute<{ ok: boolean; stdout: string }>("Clear-CloudPlaceholders"),
+    clearBITSQueue: () => execute<{ ok: boolean; stdout: string }>("Clear-BITSQueue"),
+    clearCellularHistory: () => execute<{ ok: boolean; stdout: string }>("Clear-CellularHistory"),
+    clearAppLaunchHistory: () => execute<{ ok: boolean; stdout: string }>("Clear-AppLaunchHistory"),
+    clearOfficeMru: () => execute<{ ok: boolean; stdout: string }>("Clear-OfficeMru"),
+    clearEmbeddedWebCache: () => execute<{ ok: boolean; stdout: string }>("Clear-EmbeddedWebCache"),
+    clearP2PUpdateCache: () => execute<{ ok: boolean; stdout: string }>("Clear-P2PUpdateCache"),
+    clearReliabilityHistory: () => execute<{ ok: boolean; stdout: string }>("Clear-ReliabilityHistory"),
     invokeUnallocatedSpaceErase: async (driveLetter = "C", mediaType = "Unknown") => {
       const capabilityToken = await requestDestructiveCapability({
         command: "free_space_erase",
@@ -1991,12 +1986,12 @@ export function useBackend(retainCleanupScanErrors = false) {
         mediaType,
       });
       return execute<{ status: string; pid: number; drive: string; message: string }>(
-        invokeCommand("UnallocatedSpaceErase"),
+        "Invoke-UnallocatedSpaceErase",
         { DriveLetter: driveLetter, MediaType: mediaType, CapabilityToken: capabilityToken },
       );
     },
-    invokeSSDTrim: () => execute<{ status: string; drives: Array<{ drive: string; status: string; reason?: string }> }>(invokeCommand("SSDTrim")),
-    invokePreviousWindowsInstallErase: () => execute<{ status: string; freedMB: number }>(invokeCommand("PreviousWindowsInstallErase")),
+    invokeSSDTrim: () => execute<{ status: string; drives: Array<{ drive: string; status: string; reason?: string }> }>("Invoke-SSDTrim"),
+    invokePreviousWindowsInstallErase: () => execute<{ status: string; freedMB: number }>("Invoke-PreviousWindowsInstallErase"),
     getPreviousWindowsInstallInfo: () => execute<{ present: boolean; sizeMB: number }>("Get-PreviousWindowsInstallInfo"),
 
     // Encrypted volumes
@@ -2035,7 +2030,7 @@ export function useBackend(retainCleanupScanErrors = false) {
       invoke<VaultCloudBackupResult>("vault_setup_cloud_backup", { request }),
     manageVaultCloudBackup: (request: VaultCloudBackupRequest) =>
       invoke<VaultCloudBackupResult>("vault_manage_cloud_backup", { request }),
-    dismountAllVolumes: (force = false) => afterVaultMutation(() => execute(commandId("Dismount-", "All", "Encryption", "Volumes"), { Force: force })),
+    dismountAllVolumes: (force = false) => afterVaultMutation(() => execute("Dismount-AllEncryptionVolumes", { Force: force })),
     createVolume: (params: CreateVolumeParams) =>
       execute("Create-EncryptionVolume", {
         TargetKind: params.TargetKind ?? "file",
@@ -2153,8 +2148,12 @@ export function useBackend(retainCleanupScanErrors = false) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     },
-    getBitLockerVolumes: () =>
-      execute<BitLockerVolume[]>("Get-BitLockerVolumes"),
+    getBitLockerVolumes: async (): Promise<BackendResponse<BitLockerVolume[]>> => {
+      const res = await execute<unknown>("Get-BitLockerVolumes");
+      if (!res.success) return { success: false, error: res.error };
+      const volumes = readBitLockerVolumes(res.data);
+      return volumes ? { success: true, data: volumes } : { success: false, error: "Windows did not return a BitLocker volume list." };
+    },
     eraseEncryptedContainer: async (input: EraseInput): Promise<BackendResponse<EraseReceipt>> => {
       try {
         const capabilityToken = await requestDestructiveCapability({
@@ -2783,11 +2782,7 @@ export function useBackend(retainCleanupScanErrors = false) {
     execute,
   }), [execute]);
 
-  return {
-    ...backend,
-    loading,
-    error,
-  };
+  return useMemo(() => ({ ...backend, error }), [backend, error]);
 }
 
 

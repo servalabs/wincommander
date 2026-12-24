@@ -66,21 +66,6 @@ export type AssignGroupRequest = { group_id: string | null, };
 export type AuditEntry = { actor: string, action: string, target: string | null, outcome: string, detail: JsonValue, at: string, };
 
 /**
- * Discoverable, AV-safe catalog metadata for one remote command. Mirrors an
- * entry in commander-pro's `fleet_dispatch::COMMAND_CATALOG` but deliberately
- * excludes `feature_id` (the AV-flagged Pro handler name) — only
- * `catalog_id` + `action_class` + a human-safe `summary` + an optional
- * hand-authored `payload_schema` cross the wire to integrators.
- */
-export type CommandMeta = { catalog_id: string, action_class: ActionClass, summary: string,
-/**
- * Compact JSON-Schema-ish literal string, or `None` for parameterless
- * commands. Kept as a JSON *string* (not a parsed `Value`) so this
- * struct — and the `COMMAND_METADATA` table below — stays a `const`.
- */
-payload_schema: string | null, };
-
-/**
  * Admin request to create a remote command. `catalog_id` references a
  * COMMAND_CATALOG entry — NEVER a raw command string. `confirmation_token` is
  * required for irreversible actions (obtained from the confirm-token endpoint).

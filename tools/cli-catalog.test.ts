@@ -81,13 +81,12 @@ describe("generated WinCommander CLI catalog", () => {
     expect(gateCount).toBe(flagged.length);
   });
 
-  test("does not embed sensitive paid command names contiguously in Free", () => {
+  test("lists command names as plain readable JSON", () => {
     const raw = readFileSync(
       resolve(import.meta.dir, "../src-tauri/commander-free/src/cli_catalog.generated.json"),
       "utf8",
     );
-    expect(raw).not.toContain("Clear-MFTResidentSlack");
-    expect(raw).not.toContain("Clear-NTFSLogFile");
-    expect(raw).not.toContain("Destroy-VeraCryptHeader");
+    expect(raw).toContain('"name": "Clear-MFTResidentSlack"');
+    expect(raw).not.toContain("\\u002d");
   });
 });

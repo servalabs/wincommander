@@ -1,3 +1,4 @@
+import { useRolloutAccess } from "../../lib/rolloutStore";
 import { canShowCleanupScheduleForSelection } from "./cleanupScheduleReadback";
 import { OTHER_ACCOUNT_READ_ONLY_IDS } from "./cleanupOtherAccountScheduleOnly";
 // Recreated System Cleanup panel: one panel-owned scroller, preserved layout,
@@ -51,10 +52,12 @@ export default function SystemCleanupPanel() {
     const [traceDetailCatId, setTraceDetailCatId] = useState<string | null>(null);
     const [combinedDetail, setCombinedDetail] = useState<{ catId: string } | null>(null);
 
+    const rolloutAccess = useRolloutAccess();
     const scan = useCleanupScan({
         schedulesEnabled: hasPaid && proInstalled && !isInvestigator,
         entitlementsReady: !entitlementsLoading,
         migrationEnabled: hasPaid && proInstalled && !isInvestigator,
+        rolloutAccess,
     });
     const { cardDataMap, allTraceCategories, handleCardLoad, handleCardClear, handleOtherUserClear, handleCardClearAllUsers, otherUserDataMap, combinedDataMap, allUsersRaw, selectedDisplay, canSwitchUsers } = scan;
     const { scheduleState } = scan;

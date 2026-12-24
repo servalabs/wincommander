@@ -5,6 +5,7 @@
 // existing internet kill switch until it reconnects or the user releases it.
 
 import { useCallback, useEffect, useState } from "react";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Switch } from "@/components/ui/switch";
@@ -60,11 +61,7 @@ export default function VpnKillSwitchSection() {
     }
   }, []);
 
-  useEffect(() => {
-    void refresh();
-    const id = setInterval(() => void refresh(), 5000);
-    return () => clearInterval(id);
-  }, [refresh]);
+  useVisiblePolling(refresh, 5000);
 
   useEffect(() => {
     const unlisten = listen("vpn-kill-switch-fired", () => void refresh());

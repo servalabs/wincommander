@@ -4,6 +4,12 @@ This is the public, user-visible capability and entitlement summary. The public
 code is authoritative for Free behavior. Private implementation details,
 internal plans, and acceptance evidence are intentionally omitted.
 
+This page describes the current source, which is version 3.7.0 and **not yet
+released**, plus the changes listed under "After 3.7.0" in
+[CHANGELOG.md](CHANGELOG.md) (marked "After 3.7.0" below). The latest published
+release is v3.6.9, so some of this page is not in it. The larger additions are
+marked "3.7.0".
+
 > **Reconciliation caveat:** this document was merged textually with the
 > 2026-11-16 `dev` merge (859 commits) and was not reconciled feature by feature
 > against them; see [STATUS.md](STATUS.md#the-2026-11-16-merge-of-dev). Treat rows for
@@ -15,7 +21,7 @@ internal plans, and acceptance evidence are intentionally omitted.
 | :-- | :-- | :-- |
 | Free | Local Windows visibility, baseline privacy and hardening controls, alerts, maintenance, and search | Public AGPL source in this repository |
 | Pro | Advanced local automation, containment, secure cleanup, vault workflows, and premium safeguards | Proprietary; paid entitlement |
-| Investigator | Isolated forensic acquisition, analysis, verification, and reporting workflow | Proprietary; separate Investigator entitlement |
+| Investigator | Forensic acquisition, analysis, and reporting; not part of the WinCommander app | Proprietary; separate Investigator entitlement |
 | Fleet | Organization-managed policy, remote operations, reporting, integrations, and retention | Proprietary service entitlement |
 
 An on-screen lock is not the security boundary. Paid operations are checked by
@@ -30,7 +36,11 @@ the backend and private component before execution.
 - Additional account and PC app-permission defaults for presence sensing,
   passkeys and the passkey list, Bluetooth, human-interface devices, custom
   sensors, serial ports, USB, Wi-Fi information and Wi-Fi Direct. Availability
-  depends on what Windows exposes.
+  depends on what Windows exposes. After 3.7.0, presence sensing is also
+  reported unavailable (with a reason) for a single account, on Windows builds
+  before 25000, on editions other than Pro, Enterprise, Education and IoT
+  Enterprise, and when the build or edition cannot be read. The interface does
+  not show the reason yet.
   Restoring a WinCommander change restores the prior default; individual app
   exceptions and administrator policies can affect access.
 - Current-versus-intended state reporting so the UI can show whether Windows
@@ -40,6 +50,10 @@ the backend and private component before execution.
   elevation; mixed or application-defined actions retain their actual scope.
   Failed or pending changes remain actionable. Kernel DMA Protection requires
   confirmed Windows hardware status, not just a saved policy preference.
+- Needs Attention, Fix All, automatic Fix All, drift repair, Auto Heal and the
+  privacy/cleanup scores cover only settings shown in the panels for the
+  current persona, Guided/Expert interface, selected feature areas and licence;
+  a setting locked by managed organisation policy is still repaired.
 - Safety metadata for administrative, security-reducing, and destructive
   operations.
 - Optional policies to hide the Start recommended section and Settings Home
@@ -60,8 +74,39 @@ the backend and private component before execution.
   is reported explicitly; managed or uncertain policy is not overridden. Allow
   releases only a confirmed WinCommander restriction; it does not turn the radio
   on. The compact control checks status automatically and uses in-app notifications.
+- 3.7.0: on a PC joined to an Active Directory domain, a policy value that a domain
+  Group Policy Object controls is not written or removed by WinCommander's
+  tweak and privacy controls; the change is refused and names the Group Policy
+  Object. When the PC's Group Policy results cannot be read, the change is
+  refused rather than assumed safe. Background Group Policy refresh cannot be
+  turned off on a domain PC. PCs that are not on a domain behave as before.
+  [WEAKNESSES.md](WEAKNESSES.md) lists what this does not cover.
 - Export/import of non-secret application settings through validated backend
   paths.
+- 3.7.0: clipboard history, cloud clipboard sync and Paste Monitor controls are
+  offered to the Secure profile only.
+- 3.7.0: the Dev Tools, Productivity, Saved Sites and Flows pages are hidden by
+  default. They can be revealed from Secret Settings.
+- 3.7.0: a Social media blocklist, and the EaseUS and Wondershare lists can be
+  switched on from the Network panel.
+
+### Managed deployment (3.7.0, not yet released)
+
+- The Group Policy templates (ADMX and en-US ADML) in `resources/gpo/` gain
+  many settings. Fleet can set most of the same values on a machine-mode PC.
+  Group Policy wins.
+- Policy can lock settings, hide pages, hold staff to the Casual persona and
+  Guided interface, and hide Lockdown, Secure Shredder and trace wipes. Where
+  allowed, an administrator can unlock hidden features for one session through
+  the Windows prompt. That never changes a locked value.
+- `EnforcedBlocklists` and `EnforcedPortBlocks` are applied by the service with
+  nobody signed in. `EnforceWifiGuard` needs Pro and a running app.
+- `wincommander-free.exe --policy-report` prints what policy sets and locks, as
+  JSON.
+- `wincommander-free.exe --provision` is an unattended run for Active Directory
+  rollouts: update from a share, install Pro, activate a licence and enrol in
+  Fleet. It needs an administrator or SYSTEM. Enrolment runs only after the
+  licence step succeeds and Pro is present.
 
 ### Local alerts and visibility
 
@@ -103,11 +148,13 @@ the backend and private component before execution.
 
 ### Maintenance
 
-- Scheduled cleanup uses compact Task Scheduler names: `SL-SW-<code>` for
-  system tasks and `SL-UW-<code>-<SID>` for per-user tasks. App updates migrate
+- Scheduled cleanup tasks are named `WinCommander Cleanup <nn> <category>` (a
+  trailing owner hash marks per-user tasks) in the `\WinCommander\` Task
+  Scheduler folder. App updates migrate
   recognized legacy tasks while preserving their schedules and disabled state.
 - Turning auto-start off removes the app's logon and elevated-launch tasks;
-  turning it on recreates them as `SM-AS` and `SM-EL` under `\System Maintenance\`.
+  turning it on recreates them as `WinCommander Sign-in Startup` and
+  `WinCommander Administrator Launcher` under `\WinCommander\`.
   Installed sign-in startup uses the account's highest available token;
   standard users remain in their own limited session. Updates preserve OFF.
 - Secret Settings includes **Start silently in tray** beside auto-start. It is
@@ -123,8 +170,11 @@ the backend and private component before execution.
   Hide mode also on, the calculator shortcuts stay as the cover while the
   WinCommander shortcuts stay hidden. With an
   elevated app and available local service, the two shared WinCommander links
-  follow account claims for all users and are restored after all claims end.
-  Failures are reported; pinned shortcuts remain unchanged.
+  follow account claims for all users and are restored after all claims end;
+  Stealth mode shows the shared calculator. cover there, and the lock also
+  hides WinCommander from Installed apps. Updates add no WinCommander
+  shortcut while Hide or the lock is on. Failures are reported; pinned
+  shortcuts remain unchanged.
 - Auto Heal checks observed drift every minute while the app is running and
   retries failed repairs. Unavailable Windows status is not treated as OFF;
   changes requiring administrator access remain blocked without that access.
@@ -167,7 +217,11 @@ the backend and private component before execution.
   backend content and identity rechecks, retention checks, and a refreshed
   scan after removal. Repeated paths and hard links are not counted as extras.
   Protected application files and other user profiles are excluded from removal;
-  Windows file ownership is checked before deletion.
+  Windows file ownership is checked before deletion. After 3.7.0, a standard
+  user can remove files even when another profile's folder cannot be opened:
+  that folder is checked from its parent's listing and stays protected, and
+  anything that cannot be verified is still refused. A new scan also removes
+  workspaces left by interrupted scans.
   Entering Duplicate Cleanup scans local fixed drives automatically; chosen
   folder scans remain available. A disk-backed inventory bounds memory use;
   paged groups disclose their result limits and partial-scan status.
@@ -188,7 +242,9 @@ the backend and private component before execution.
   receipt or a measurement of physical space recovered.
 - Service Profile recommendations use current Windows service settings, not an
   expiring run timestamp. Already-applied settings stay resolved across restarts;
-  changes and per-service failures remain actionable.
+  changes and per-service failures remain actionable. From 3.7.0, Needs
+  Attention and Fix All offer it only to the Secure persona with the Expert
+  interface.
 - Guided Routine Hygiene previews an exact, test-locked cache allowlist and
   refuses bulk clear when any category is missing, busy, failed, or unscanned.
   Clears run sequentially and publish an authoritative post-action rescan.
@@ -207,10 +263,37 @@ the backend and private component before execution.
 
 ### Search and automation surface
 
-- Fast local filename search through the supported Everything integration.
+- 3.7.0: local filename search from a built-in index of fixed NTFS volumes, held
+  in memory by the WinCommander service: words in any order, words supplied by a
+  parent folder, `*`/`?` patterns, kind, type, size and date limits, ranked
+  results. The index follows the NTFS change journal, writes nothing to disk and
+  is released after 30 idle minutes. A caller who is not an elevated
+  administrator never receives names inside another user's profile folder, nor a
+  name in a folder that caller cannot list (checked by Windows as that caller).
+  A shown path can still name a parent folder the caller cannot list, and a
+  word matching only such a folder can make a file match; see
+  [SECURITY.md](SECURITY.md).
+  Tests cover the engine, including a create/rename/move/delete round trip on a
+  real volume; an installed release build is not verified here.
+- When the built-in index cannot answer (service absent, no eligible volume),
+  filename search uses the supported Everything integration. Everything is
+  optional: the Search Files screen opens without it.
 - Instant Search installation checks both Everything and its separate search CLI,
   repairs missing components, and verifies their presence before reporting success.
-- Local keyword search inside supported document and text formats.
+- Local keyword search inside supported document and text formats. All words are
+  required; any-word matching is used only when that finds nothing. At start only
+  new or changed files are re-read, and documents for removed files are deleted.
+- The content index stays under a hard on-disk limit (2 GB by default; at least
+  512 MB and no maximum, set in Search Files settings as a preset or a custom size). Only a short preview of each file is stored, large
+  logs, data dumps and unknown-type files are capped tighter than documents, and
+  dependency and build folders are excluded by default. When the index fills
+  (new files stop at the limit; a warning shows from 90 percent), the app
+  asks whether to keep the limit, raise it by 3 GB (13 to 16 GB, for example) or
+  choose folders, and asks again at every later limit. Indexing also pauses, with a
+  "not enough free disk space" message, when the disk would drop below 5 GB or 5
+  percent free (the larger); file-name search is not affected by the limit. With more files than fit,
+  the personal folders come first, then recent, small documents before old, large
+  ones. Searching inside files is then partial; the status shows the share indexed.
 - Selected VeraCrypt folders keep filename/content indexes inside their mounted
   volume. Existing indexes support read-only access; writable mounts reconcile
   changes. Private results disappear after locking. See the
@@ -234,6 +317,8 @@ operational risk, or proprietary enforcement logic.
 - Advanced ransomware attribution and configured process response.
 - USB/HID policy, device intelligence, transfer metering, quarantine, and
   reactive unknown-keyboard approval.
+- After 3.7.0, experimental USB Guard switch, off by default and not yet tested
+  with real devices: also block removable disks by Windows policy.
 - Advanced automation rules and event-driven actions.
 - Local Windows Firewall rules for a specific remote IPv4/IPv6 address or
   subnet, with separate inbound/outbound and allow/block choices. Rule status
@@ -301,12 +386,10 @@ supported Windows features, or explicit destructive confirmation.
 
 ## Investigator
 
-Investigator is a separate product boundary, not a hidden Pro panel.
+Investigator is a separate product boundary and is not part of the WinCommander
+desktop app.
 
-- Free may install and launch a signed Investigator artifact only when the
-  licence contains the Investigator entitlement.
-- The acquisition, analysis, case, evidence, and report workflow is private and
-  runs in the separate application.
+- Free does not download, install, update, or launch it.
 - A normal Pro entitlement or trial does not imply Investigator access.
 
 ## Fleet

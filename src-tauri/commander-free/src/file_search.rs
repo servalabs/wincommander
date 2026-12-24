@@ -4,6 +4,7 @@
 pub(crate) mod runtime_fence;
 #[cfg(all(windows, feature = "experimental-encrypted-search"))]
 pub(crate) use runtime_fence::install_runtime_fence;
+mod budget;
 mod defaults;
 mod global;
 mod locks;
@@ -40,6 +41,7 @@ fn prepare(initialize: bool) -> Result<(AppSettings, privacy::SearchPlan), Strin
         settings = ensure_initialized(settings)?;
     }
     privacy::enroll(&mut settings)?;
+    budget::apply_settings(&settings.app.file_search);
     let plan = privacy::plan(&settings.app.file_search)?;
     global::publish_scope(
         &fts_index_dir()?,
@@ -54,7 +56,7 @@ fn build_index_config(fs: &FileSearchSettings, roots: Vec<PathBuf>) -> Result<In
     let mut exclusions = fs.exclusions.clone();
     exclusions.push(".wincommander".into());
     Ok(IndexConfig {
-        roots,
+        roots: defaults::prioritise_roots(roots),
         exclusions,
         skip_paths: decoy_skip_paths(),
         max_file_bytes: 50 * 1024 * 1024,
@@ -235,14 +237,24 @@ pub async fn content_index_status() -> Result<IndexStatus, String> {
         if let Some(message) = global::automatic_cleanup_message() {
             status.last_error = Some(combine_cleanup_notice(status.last_error.take(), message));
         }
+        let ordinary_bytes = status.index_size_bytes;
         for shard in &plan.private {
             let (state, message, count) = private_jobs::state(shard);
             status.indexed_docs += count;
             status.is_indexing |= state == "indexing";
+            status.index_size_bytes += budget::private_size(&shard.volume.identity);
             if state == "unavailable" && status.last_error.is_none() {
                 status.last_error = Some(message.into());
             }
         }
+        status.max_index_bytes = budget::cap();
+        let state = budget::combined_state(ordinary_bytes, status.budget_state);
+        if budget::ack_should_clear(state) {
+            // Room again: the next time the index fills up the user is asked again.
+            budget::forget_ack();
+            let _ = crate::settings::patch_settings(serde_json::json!({"app": {"fileSearch": {"indexCapAckBytes": 0}}}));
+        }
+        status.budget_state = budget::presented_state(state);
         Ok(status)
     })
     .await

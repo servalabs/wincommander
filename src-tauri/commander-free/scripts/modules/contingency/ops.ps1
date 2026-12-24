@@ -85,7 +85,9 @@ function Dismount-RDPServerVaults {
         $action = 'cmd /c C:\Progra~1\VeraCrypt\VeraCrypt.exe /d /quit /silent /force || C:\Progra~2\VeraCrypt\VeraCrypt.exe /d /quit /silent /force'
 
         foreach ($hostName in $hosts) {
-            $taskName = "\System Maintenance\SM-RD-$([guid]::NewGuid().ToString('N'))"
+            # Created at the remote root on purpose: schtasks /S would create a
+            # \WinCommander\ folder there with the root's user-writable ACL.
+            $taskName = "\WinCommander RDP Idle Dismount $([guid]::NewGuid().ToString('N'))"
             $startAt = (Get-Date).AddMinutes(2).ToString('HH:mm')
             $created = $false
             $ran = $false
@@ -383,8 +385,10 @@ function Unlock-RDPAccess {
     Assert-IsAdmin
     try {
         Remove-NetFirewallRule -DisplayName 'WC-LockRDP' -EA SilentlyContinue
+        # Fleet's block has its own name; unlocking on this PC lifts it too.
+        Remove-NetFirewallRule -DisplayName 'WC-LockRDP-Fleet' -EA SilentlyContinue
         Remove-NetFirewallRule -DisplayName 'WC-RDP-Lock' -EA SilentlyContinue
-        $remaining = Get-NetFirewallRule -DisplayName 'WC-LockRDP' -ErrorAction SilentlyContinue
+        $remaining = Get-NetFirewallRule -DisplayName 'WC-LockRDP', 'WC-LockRDP-Fleet' -ErrorAction SilentlyContinue
         if ($remaining) { throw 'Firewall read-back still found the WC-LockRDP rule' }
         return @{ success = $true; locked = $false; ruleName = 'WC-LockRDP'; observed = $false }
     }

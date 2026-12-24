@@ -19,7 +19,7 @@ pub(crate) fn collect(roots: &[PathBuf], exclusions: &GlobSet, skips: &[PathBuf]
             }
             if link_meta.file_type().is_symlink() { *skipped_links += 1; continue; }
             if link_meta.is_dir() { walk(&path, exclusions, skips, max_bytes, out, skipped_links)?; continue; }
-            if !link_meta.is_file() || link_meta.len() > max_bytes { continue; }
+            if !link_meta.is_file() || !crate::limits::size_allowed(&path, link_meta.len(), max_bytes) { continue; }
             let name = path.file_name().ok_or_else(|| io::Error::other("missing filename"))?.to_string_lossy().into_owned();
             let ext = path.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
             let mtime = link_meta.modified()?.duration_since(std::time::UNIX_EPOCH)

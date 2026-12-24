@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import useVaultAccess, { FLEET_VAULTS_CHANGED_EVENT } from "@/hooks/useVaultAccess";
 import useBackend from "@/hooks/useBackend";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { selectableDriveLetters, vaultOperationError } from "@/lib/vaultOperationFeedback";
 import { notifyPolicyMountSyncWarning } from "@/lib/vaultSyncWarning";
 import VaultCloudBackupButton from "@/components/shared/VaultCloudBackupButton";
@@ -502,10 +503,7 @@ export default function VaultAccessTab({ isAdmin, directory, onVisibilityChange 
     });
   }, [mountingEntryId, refresh, unmountingEntryId]);
 
-  useEffect(() => {
-    const interval = window.setInterval(refreshObservedVaultState, 20_000);
-    return () => window.clearInterval(interval);
-  }, [refreshObservedVaultState]);
+  useVisiblePolling(refreshObservedVaultState, 20_000, { immediate: false });
 
   useEffect(() => {
     const refreshOnFocus = () => {
@@ -1484,7 +1482,7 @@ export default function VaultAccessTab({ isAdmin, directory, onVisibilityChange 
           <DialogHeader>
             <DialogTitle>Remove this Vault from the saved policy?</DialogTitle>
             <DialogDescription>
-              This is available only while the Vault is unmounted. WinCommander revokes only this saved policy; the encrypted container file is not deleted. Other unsaved edits stay as a local draft and are not included.
+              This is available only while the Vault is unmounted. WinCommander revokes only this saved policy; the encrypted container file is not deleted. Permissions already stored inside the Vault stay there, so an account that was not granted access may still be refused. Other unsaved edits stay as a local draft and are not included.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1499,7 +1497,7 @@ export default function VaultAccessTab({ isAdmin, directory, onVisibilityChange 
           <DialogHeader>
             <DialogTitle>Remove the saved Vault policy?</DialogTitle>
             <DialogDescription>
-              All managed Vaults must be unmounted first. WinCommander will revoke their shared Windows access and remove the saved policy. The encrypted container files are not deleted.
+              All managed Vaults must be unmounted first. WinCommander will revoke their shared Windows access and remove the saved policy. The encrypted container files are not deleted. Permissions already stored inside a Vault stay there: an account that was not granted access may still be refused after removal.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

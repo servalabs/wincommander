@@ -20,6 +20,18 @@ pub enum StartupElevationResult {
 }
 
 const ELEVATED_RELAUNCH_FLAG: &str = "--elevated-relaunch";
+/// Passed only by the installer's one relaunch after an update.
+pub const AFTER_UPDATE_FLAG: &str = "--after-update";
+
+fn is_after_update_launch(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == AFTER_UPDATE_FLAG)
+}
+
+/// Whether a cover must keep this launch from asking for consent. The update
+/// relaunch is unattended, and a UAC prompt would name the app while Hide is on.
+pub fn startup_cover_active(args: &[String], calculator_lock_active: bool, hidden_mode: bool) -> bool {
+    calculator_lock_active || (hidden_mode && is_after_update_launch(args))
+}
 
 /// Only foreground launches may request consent. Scheduler already chooses
 /// the account's highest available token for the automatic sign-in task.
@@ -29,6 +41,11 @@ pub fn should_offer_startup_elevation(
     calculator_lock_active: bool,
 ) -> bool {
     if cli_mode || calculator_lock_active || args.iter().any(|arg| arg == ELEVATED_RELAUNCH_FLAG) {
+        return false;
+    }
+    // Staff on an organisation-managed PC are never asked for an administrator's password at
+    // launch; "Unlock as administrator" is the one deliberate route (rollout_admin.rs).
+    if crate::rollout_admin::startup_elevation_suppressed() {
         return false;
     }
 
@@ -47,6 +64,28 @@ fn is_helper_launch(args: &[String]) -> bool {
             "--safe-copy" | "--context-shred" | "--scrub" | "--safe-paste" | "--recovery-reveal"
         )
     })
+}
+
+/// Headless Explorer helpers that act on caller-chosen paths.
+const PATH_HELPER_FLAGS: [&str; 4] = ["--safe-copy", "--context-shred", "--scrub", "--safe-paste"];
+
+/// `args` includes argv[0]. A helper mode is accepted only as argv[1], once,
+/// and never together with the elevated-relaunch sentinel: an elevated copy
+/// must not inherit a destructive verb smuggled into the original argv.
+/// `Err` carries the process exit code for a refused invocation.
+pub fn helper_mode_invocation(args: &[String]) -> Result<(), i32> {
+    let helper_positions: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, arg)| PATH_HELPER_FLAGS.contains(&arg.as_str()))
+        .map(|(index, _)| index)
+        .collect();
+    match helper_positions.as_slice() {
+        [] => Ok(()),
+        [1] if !is_elevated_relaunch(args) => Ok(()),
+        _ => Err(2),
+    }
 }
 
 fn is_logon_router_launch(args: &[String]) -> bool {
@@ -347,6 +386,37 @@ pub fn offer_startup_elevation(_args: &[String]) -> StartupElevationResult {
 mod tests {
     use super::*;
 
+    fn argv(parts: &[&str]) -> Vec<String> {
+        std::iter::once("app.exe").chain(parts.iter().copied()).map(String::from).collect()
+    }
+
+    #[test]
+    fn helper_modes_run_only_as_the_first_argument() {
+        for flag in PATH_HELPER_FLAGS {
+            assert_eq!(helper_mode_invocation(&argv(&[flag, r"C:\Users\Ada\a.txt"])), Ok(()));
+            assert_eq!(helper_mode_invocation(&argv(&["--focus", flag, r"C:\a.txt"])), Err(2));
+            assert_eq!(helper_mode_invocation(&argv(&[r"C:\a.txt", flag])), Err(2));
+        }
+        assert_eq!(helper_mode_invocation(&argv(&["--scrub", "--context-shred", r"C:\a"])), Err(2));
+        assert_eq!(helper_mode_invocation(&argv(&["--focus"])), Ok(()));
+        assert_eq!(helper_mode_invocation(&argv(&[])), Ok(()));
+    }
+
+    #[test]
+    fn elevated_relaunch_never_runs_a_helper_mode() {
+        for flag in PATH_HELPER_FLAGS {
+            assert_eq!(
+                helper_mode_invocation(&argv(&[flag, r"C:\Windows\System32", ELEVATED_RELAUNCH_FLAG])),
+                Err(2)
+            );
+            assert_eq!(
+                helper_mode_invocation(&argv(&[ELEVATED_RELAUNCH_FLAG, flag, r"C:\Windows"])),
+                Err(2)
+            );
+        }
+        assert_eq!(helper_mode_invocation(&argv(&[ELEVATED_RELAUNCH_FLAG])), Ok(()));
+    }
+
     #[test]
     fn foreground_gui_launch_offers_elevation() {
         assert!(should_offer_startup_elevation(
@@ -443,6 +513,42 @@ mod tests {
             &["app.exe".into(), ELEVATED_RELAUNCH_FLAG.into()],
             false
         ));
+    }
+
+    #[test]
+    fn update_relaunch_never_prompts_while_hidden_or_calculator_locked() {
+        let relaunch: Vec<String> = vec!["app.exe".into(), AFTER_UPDATE_FLAG.into()];
+        for (calculator, hidden) in [(true, false), (false, true), (true, true)] {
+            assert!(!should_offer_startup_elevation(
+                false,
+                &relaunch,
+                startup_cover_active(&relaunch, calculator, hidden)
+            ));
+        }
+    }
+
+    #[test]
+    fn visible_update_relaunch_is_offered_elevation_once_and_its_child_never_again() {
+        let relaunch: Vec<String> = vec!["app.exe".into(), AFTER_UPDATE_FLAG.into()];
+        assert!(should_offer_startup_elevation(
+            false,
+            &relaunch,
+            startup_cover_active(&relaunch, false, false)
+        ));
+        let child = vec![
+            "app.exe".to_string(),
+            ELEVATED_RELAUNCH_FLAG.into(),
+            AFTER_UPDATE_FLAG.into(),
+        ];
+        assert_eq!(elevated_parameters(&relaunch), "--elevated-relaunch --after-update");
+        assert!(!should_offer_startup_elevation(false, &child, false));
+    }
+
+    #[test]
+    fn hide_mode_alone_does_not_suppress_consent_for_an_ordinary_launch() {
+        let manual: Vec<String> = vec!["app.exe".into()];
+        assert!(!startup_cover_active(&manual, false, true));
+        assert!(startup_cover_active(&manual, true, false));
     }
 
     const UAC_ON: UacPolicy = UacPolicy {

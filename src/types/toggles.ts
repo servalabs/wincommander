@@ -27,7 +27,7 @@
 // Score, radar, setup, visibility, fleet — all auto-derive. Zero wiring.
 
 import type { IconName } from "@/components/ui/bp";
-import type { ExperienceLevel } from "./settings";
+import type { ExperienceLevel, ThreatPersona } from "./settings";
 import type { CapabilityBundle, Density } from "./persona";
 import type { Visibility } from "../lib/visibility";
 
@@ -43,17 +43,15 @@ export type ToggleModeTextMap = Partial<Record<ExperienceLevel, ToggleModeText>>
 // ═══════════════════════════════════════════════════════════════════════
 //
 // "free" → ships in wincommander-free.exe ("WinCommander Free",
-//          AGPL-3.0-or-later, AV-clean, no license required).
+//          AGPL-3.0-or-later, no license required).
 // "paid" → ships in wincommander-pro.exe ("WinCommander Pro", paid sidecar,
 //          governed by the WinCommander EULA (private repo; source
-//          on request), requires license JWT entitlement, AV may
-//          flag because the sidecar contains Privacy Clean code).
+//          on request), requires license JWT entitlement).
 //
 // The four risk booleans below (needsAdmin / irreversible / reducesSecurity
-// / defenderFlagged) are orthogonal to tier — they drive UX (UAC prompt,
-// confirmation dialog with countdown, security-warning copy, AV-exclusion
-// install gatewall). Only `tier` determines which binary the feature
-// lives in.
+// / proOnly) are orthogonal to tier — they drive UX (UAC prompt,
+// confirmation dialog with countdown, security-warning copy). Only `tier`
+// determines which binary the feature lives in.
 
 export type Tier = "free" | "paid";
 
@@ -68,16 +66,17 @@ export interface ToggleDef {
   //   needsAdmin       → requires UAC elevation
   //   irreversible     → cannot be undone; UI shows countdown confirm
   //   reducesSecurity  → weakens a Windows security feature; UI warns
-  //   defenderFlagged  → AV will flag this code; MUST be tier="paid"
+  //   proOnly          → destructive, security-reducing or monitoring code
+  //                      that Free never ships; MUST be tier="paid"
   //
   // Invariants enforced by CI (see plan §12):
   //   - irreversible: true    ⇒ needsAdmin: true
   //   - irreversible: true    ⇒ tier === "paid" (lives in sidecar)
-  //   - defenderFlagged: true ⇒ tier === "paid" (must live in sidecar)
+  //   - proOnly: true ⇒ tier === "paid" (must live in sidecar)
   //
   // Note: reducesSecurity IS bound to tier — CI invariant 5 requires
-  // tier="paid" because security-weakening code normally lives in the
-  // sidecar and AV-flags (uac, vbs, smartscreen are all tier="paid").
+  // tier="paid" because Free does not ship security-weakening code
+  // (uac, vbs, smartscreen are all tier="paid").
   // The one exception is a small registry-only allowlist in
   // tools/check-tier-invariants.ts (REDUCES_SECURITY_FREE_EXEMPT); for
   // those, risk is handled by the warning-dialog UX rather than by paywall.
@@ -101,12 +100,12 @@ export interface ToggleDef {
    *  SmartScreen, VBS, Defender real-time, OOBE bypass. */
   reducesSecurity: boolean;
 
-  /** Defender / SmartScreen / VirusTotal will flag this code. By
-   *  invariant this means tier MUST be "paid" — defenderFlagged code
-   *  cannot ship in the Free binary. Examples: vssadmin clears, cipher
-   *  deep erase operations, Defender disablement, Recall DB erase, ETW autologger
-   *  disable, secure file shredder, self-destruct. */
-  defenderFlagged: boolean;
+  /** Destructive, security-reducing or monitoring code that Free never
+   *  ships; it runs only in the separately licensed Pro component. By
+   *  invariant tier MUST be "paid". Examples: shadow copy deletion,
+   *  free-space overwrite, Defender disablement, Recall DB erase, secure
+   *  file shredder, self-destruct, app-usage monitoring. */
+  proOnly: boolean;
 
   // ── Identity ─────────────────────────────────────────────────────────
   /** Unique key within the app. Used as React key, loading map key, and
@@ -218,6 +217,13 @@ export interface ToggleDef {
    *  migration; legacy rows still map through minExperience. */
   minDensity?: Density;
 
+  /** Threat persona required for this toggle. "secure" marks a specialist
+   *  control: Casual users never see it in panels or search, never get it as
+   *  a Needs Attention / Fix All finding, and Auto Heal never applies it
+   *  (every path shares isToggleRowVisible / isToggleOfferedTo in
+   *  src/lib/toggleAudience.ts). */
+  minPersona?: ThreatPersona;
+
   /** Capability bundles required for this toggle. Omit for essentials. */
   capability?: CapabilityBundle[];
 
@@ -255,9 +261,22 @@ export interface ToggleDef {
    *  setting on a client machine that has no visible row to review it. */
   radarRequiresServerSku?: boolean;
 
+  /** Dot-path to a probed flag saying the product this toggle controls is
+   *  installed (e.g. current.privacy.tracking.officeInstalled). When it reads
+   *  exactly false the toggle does not apply to this PC: it is hidden from its
+   *  panel and never offered by Needs Attention, Fix All or Auto Heal.
+   *  Unknown (null/undefined) keeps the toggle available. */
+  applicableWhen?: string;
+
   /** If true, this toggle is excluded from the dashboard Needs Attention list
    *  (even when defaultOn/safeDefault would otherwise include it). */
   noNeedsAttention?: boolean;
+
+  /** If true, this toggle is never emitted as a Needs Attention / Fix All
+   *  finding — neither as a recommendation nor as a drift repair — so the
+   *  Fix All button and automatic Fix All can never change it. It remains a
+   *  manual switch in its panel. */
+  excludeFromFixAll?: boolean;
 
   /** Radar finding category. Only used when radar: true.
    *  Determines grouping in the scan results. */
@@ -457,6 +476,7 @@ export function getToggleVisibility(
 ): Visibility {
   return {
     minDensity: toggle.minDensity ?? resolveLegacyDensity(toggle, profiles),
+    minPersona: toggle.minPersona,
     capability: toggle.capability,
     tier: toggle.tier,
   };

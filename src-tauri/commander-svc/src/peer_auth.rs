@@ -360,6 +360,11 @@ impl SessionHelperGate {
         // falls through; the ONLY `Ok` is the final line below. A future
         // sixth check slots in the same shape and cannot accidentally
         // create an early-allow path.
+        //
+        // NOT an integrity boundary against the signed-in user: any process
+        // that user runs can start, debug or inject into a pinned helper in
+        // the same session. Handlers of state-changing SessionHelper verbs
+        // must verify a payload signature themselves (see SECURITY.md).
         let identity = self.probe.identity(pid)?;
         let active_session = self.probe.active_interactive_session()?;
 

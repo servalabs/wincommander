@@ -382,15 +382,14 @@ pub async fn erase_encrypted_container(
                 );
             }
             let pre_header = read_header_prefix(&path);
-            let feature =
-                wincmd_shared::command_strings::join_parts(&["Destroy~-", "VeraCrypt~", "Header~"]);
+            let feature = "Destroy-VeraCryptHeader";
             let mut payload = serde_json::json!({ "Path": path })
                 .as_object()
                 .cloned()
                 .expect("destructive payload is an object");
             crate::path_identity::insert_request(&mut payload, &destructive_identity)?;
             let res =
-                crate::sidecar::dispatch_paid_command(&feature, Value::Object(payload)).await?;
+                crate::sidecar::dispatch_paid_command(feature, Value::Object(payload)).await?;
             crate::path_identity::verify_receipt(&res, &destructive_identity)?;
             let label = target
                 .mount_letter
@@ -414,20 +413,14 @@ pub async fn erase_encrypted_container(
                 .mount_point
                 .clone()
                 .ok_or_else(|| "bitlocker target requires a mount point".to_string())?;
-            let clear = wincmd_shared::command_strings::join_parts(&[
-                "Clear~-",
-                "Bit~",
-                "Locker~",
-                "Key~",
-                "Protectors~",
-            ]);
+            let clear = "Clear-BitLockerKeyProtectors";
             let mut clear_payload = serde_json::json!({ "DriveLetter": mp.clone() })
                 .as_object()
                 .cloned()
                 .expect("destructive payload is an object");
             crate::path_identity::insert_request(&mut clear_payload, &destructive_identity)?;
             let res =
-                crate::sidecar::dispatch_paid_command(&clear, Value::Object(clear_payload)).await?;
+                crate::sidecar::dispatch_paid_command(clear, Value::Object(clear_payload)).await?;
             crate::path_identity::verify_receipt(&res, &destructive_identity)?;
             // Evict the FVEK for a DATA volume; the running OS drive can't be locked.
             // "No key-eviction retry": an open handle (e.g. an

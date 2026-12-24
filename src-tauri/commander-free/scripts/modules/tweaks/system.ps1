@@ -53,27 +53,36 @@ function Enable-WindowsUpdate {
     $oobeSchedulerPath = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe'
     $doSettingsPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings'
 
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'FlightSettingsMaxPauseDays'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseUpdatesStartTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseFeatureUpdatesStartTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseFeatureUpdatesEndTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseQualityUpdatesStartTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseQualityUpdatesEndTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseUpdatesExpiryTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseState'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseUpdateStatus'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'HideMCTLink'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'RestartNotificationsAllowed2'
-    Invoke-7Erase -Path $reservePath -Type RegistryProperty -Name 'ShippedWithReserves'
-    Invoke-7Erase -Path $upgradePath -Type RegistryProperty -Name 'UpgradeAvailable'
-    Invoke-7Erase -Path $devHomePath -Type RegistryProperty -Name 'workCompleted'
-    Invoke-7Erase -Path $outlookPath -Type RegistryProperty -Name 'workCompleted'
-    Invoke-7Erase -Path $oobeSchedulerPath -Type RegistryProperty -Name 'BlockedOobeUpdaters'
-    Invoke-7Erase -Path $doSettingsPath -Type RegistryProperty -Name 'DownloadMode'
+    # Windows owns some of these values, so one that cannot be removed must not
+    # stop the services below from being restored; it is reported at the end.
+    $notRemoved = @()
+    foreach ($target in @(
+        @{ Path = $wuPath; Name = 'FlightSettingsMaxPauseDays' },
+        @{ Path = $wuPath; Name = 'PauseUpdatesStartTime' },
+        @{ Path = $wuPath; Name = 'PauseFeatureUpdatesStartTime' },
+        @{ Path = $wuPath; Name = 'PauseFeatureUpdatesEndTime' },
+        @{ Path = $wuPath; Name = 'PauseQualityUpdatesStartTime' },
+        @{ Path = $wuPath; Name = 'PauseQualityUpdatesEndTime' },
+        @{ Path = $wuPath; Name = 'PauseUpdatesExpiryTime' },
+        @{ Path = $wuPath; Name = 'PauseState' },
+        @{ Path = $wuPath; Name = 'PauseUpdateStatus' },
+        @{ Path = $wuPath; Name = 'HideMCTLink' },
+        @{ Path = $wuPath; Name = 'RestartNotificationsAllowed2' },
+        @{ Path = $reservePath; Name = 'ShippedWithReserves' },
+        @{ Path = $upgradePath; Name = 'UpgradeAvailable' },
+        @{ Path = $devHomePath; Name = 'workCompleted' },
+        @{ Path = $outlookPath; Name = 'workCompleted' },
+        @{ Path = $oobeSchedulerPath; Name = 'BlockedOobeUpdaters' },
+        @{ Path = $doSettingsPath; Name = 'DownloadMode' }
+    )) {
+        try { Invoke-7Erase -Path $target.Path -Type RegistryProperty -Name $target.Name }
+        catch { $notRemoved += "$($target.Name) ($($_.Exception.Message))" }
+    }
 
     Set-Service -Name 'wuauserv' -StartupType Manual -ErrorAction SilentlyContinue
     Start-Service -Name 'UsoSvc' -ErrorAction SilentlyContinue
     Start-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
+    if ($notRemoved.Count) { throw "Windows Update is running again, but these pause values could not be removed: $($notRemoved -join '; ')" }
     @{ status = 'enabled' }
 }
 
@@ -175,6 +184,10 @@ function Set-UpdateRestartPolicy {
         $markerKey = 'SOFTWARE\WinCommander\UpdateRestartPolicy'
         $state = Get-UpdateRestartPolicyState
         if ($state.conflict) { throw 'The policy changed outside WinCommander. No settings were changed.' }
+        Assert-WCNotDomainPolicy -Path "HKLM:\$policyKey" -Name 'NoAutoRebootWithLoggedOnUsers'
+        if (($Mode -eq 'applyWithSchedule' -and -not $state.scheduledMode) -or ($Mode -eq 'revert' -and $state.scheduleOwned)) {
+            Assert-WCNotDomainPolicy -Path "HKLM:\$policyKey" -Name 'AUOptions'
+        }
         if ($Mode -in @('apply', 'applyWithSchedule')) {
             if ($state.policyExists -and -not $state.owned) { throw 'An existing administrator policy controls this setting. No settings were changed.' }
             if ($Mode -eq 'applyWithSchedule' -and -not $state.scheduledMode) {
@@ -302,7 +315,7 @@ function Enable-Prefetch {
 
 function Enable-UAC {
     Assert-IsAdmin
-    Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'EnableLUA' -Value 1 -Type DWord -Force
+    Set-RegistryValueSafe -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'EnableLUA' -Value 1 -Type DWord
     @{ status = 'enabled'; requiresRestart = $true }
 }
 
@@ -325,43 +338,67 @@ function Disable-NTFSOptimizations {
 }
 
 # --- CONSUMER FEATURES ---
+# Stops Windows silently installing promoted apps for the calling user via
+# ContentDeliveryManager, which works on every edition. The
+# DisableWindowsConsumerFeatures policy is honoured only on Enterprise and
+# Education, so it is written only there. Start suggestions, tips and
+# Spotlight belong to the Windows Suggestions and telemetry items.
+function Remove-LegacyConsumerFeatureValues {
+    # Misspelled names written by earlier versions; Windows never read them.
+    $legacyNames = @('SubscribableContent-338387Enabled', 'SubscribableContent-338388Enabled', 'SubscribableContent-338389Enabled')
+    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+    $item = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
+    $found = $false
+    foreach ($name in $legacyNames) {
+        if ($null -ne $item -and $null -ne $item.PSObject.Properties[$name]) {
+            Remove-ItemProperty -Path $path -Name $name -Force -ErrorAction SilentlyContinue
+            $found = $true
+        }
+    }
+    return $found
+}
 
 function Disable-ConsumerFeatures {
     Assert-IsAdmin
-    # Using Policy key
-    $cloudPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
-    if (!(Test-Path $cloudPath)) { New-Item -Path $cloudPath -Force | Out-Null }
-    Set-ItemProperty -Path $cloudPath -Name 'DisableWindowsConsumerFeatures' -Value 1 -Type DWord -Force
-    
-    # Keeping existing CDM keys for extra coverage
-    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
-    if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-    Set-ItemProperty -Path $path -Name 'ContentDeliveryAllowed' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'OemPreInstalledAppsEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'PreInstalledAppsEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'PreInstalledAppsEverEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SilentInstalledAppsEnabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SubscribableContent-338387Enabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SubscribableContent-338388Enabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SubscribableContent-338389Enabled' -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path $path -Name 'SystemPaneSuggestionsEnabled' -Value 0 -Type DWord -Force
-    
-    @{ status = 'disabled' }
+    foreach ($entry in Get-ConsumerFeatureEntries) {
+        Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Value $entry.Value | Out-Null
+    }
+    $policyWritten = $false
+    $refusal = $null
+    if (Test-ConsumerFeaturesPolicyEdition) {
+        $cloudPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+        # A domain GPO that owns the policy keeps its value; the per-user
+        # switches above still apply, so the refusal is reported, not fatal.
+        try {
+            Set-RegistryValueSafe -Path $cloudPath -Name 'DisableWindowsConsumerFeatures' -Value 1 -Type DWord
+            $policyWritten = $true
+        } catch {
+            if ($_.Exception.Message -notlike 'Not changed:*') { throw }
+            $refusal = $_.Exception.Message
+        }
+    }
+    Remove-LegacyConsumerFeatureValues | Out-Null
+    if (-not (Test-ConsumerFeaturesDisabled)) {
+        return @{ error = $true; status = 'partial'; policyWritten = $policyWritten; message = 'Windows did not keep the suggested-app install settings.' }
+    }
+    @{ status = 'disabled'; policyWritten = $policyWritten; note = $refusal }
 }
 
 function Enable-ConsumerFeatures {
     Assert-IsAdmin
-    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
-    if (Test-Path $path) {
-        Set-ItemProperty -Path $path -Name 'ContentDeliveryAllowed' -Value 1 -Type DWord -Force
-        Set-ItemProperty -Path $path -Name 'SilentInstalledAppsEnabled' -Value 1 -Type DWord -Force
+    foreach ($entry in Get-ConsumerFeatureEntries) {
+        Set-UserExplorerDword -SubKey $entry.SubKey -Name $entry.Name -Value $entry.Restore | Out-Null
     }
-    
+    # Earlier versions also turned off ContentDeliveryAllowed (Spotlight and
+    # all content delivery) and left misspelled values; their presence marks
+    # that older change, so reverse it here.
+    if (Remove-LegacyConsumerFeatureValues) {
+        Set-UserExplorerDword -SubKey 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -Name 'ContentDeliveryAllowed' -Value 1 | Out-Null
+    }
     $cloudPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
     if (Test-Path $cloudPath) {
         Invoke-7Erase -Path $cloudPath -Type RegistryProperty -Name 'DisableWindowsConsumerFeatures'
     }
-    
     @{ status = 'enabled' }
 }
 
@@ -428,9 +465,8 @@ function Disable-AutomaticMaintenance {
         $maintenancePath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'
         $diagnosticsPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\ScheduledDiagnostics'
         if (!(Test-Path $maintenancePath)) { New-Item -Path $maintenancePath -Force | Out-Null }
-        if (!(Test-Path $diagnosticsPath)) { New-Item -Path $diagnosticsPath -Force | Out-Null }
         Set-ItemProperty -Path $maintenancePath -Name 'MaintenanceDisabled' -Value 1 -Type DWord -Force
-        Set-ItemProperty -Path $diagnosticsPath -Name 'EnabledExecution' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $diagnosticsPath -Name 'EnabledExecution' -Value 0 -Type DWord
         @{ status = 'disabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -564,7 +600,6 @@ function Get-HardeningStatus {
     $posh = [Environment]::GetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', 'Machine')
     $telemetry = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name 'AllowTelemetry' -ErrorAction SilentlyContinue
     $endTask = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings' -Name 'TaskbarEndTask' -ErrorAction SilentlyContinue
-    $bing = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' -Name 'BingSearchEnabled' -ErrorAction SilentlyContinue
     $adv = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -ErrorAction SilentlyContinue
     $maintenance = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' -Name 'MaintenanceDisabled' -ErrorAction SilentlyContinue
     $longPaths = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -ErrorAction SilentlyContinue
@@ -573,7 +608,6 @@ function Get-HardeningStatus {
     $remoteAssistancePolicy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -Name 'fAllowToGetHelp' -ErrorAction SilentlyContinue
     $anonymousSam = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name 'RestrictAnonymousSAM' -ErrorAction SilentlyContinue
 
-    $consumer = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableWindowsConsumerFeatures' -ErrorAction SilentlyContinue
     $ipv4Pref = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' -Name 'DisabledComponents' -ErrorAction SilentlyContinue
     # Gallery/Home check
     $hubMode = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' -Name 'HubMode' -ErrorAction SilentlyContinue
@@ -684,11 +718,11 @@ function Get-HardeningStatus {
         smbBandwidthThrottlingDisabled = ($smb.DisableBandwidthThrottling -eq 1)
         remoteAssistanceDisabled = (($remoteAssistance.fAllowToGetHelp -eq 0) -or ($remoteAssistancePolicy.fAllowToGetHelp -eq 0))
         anonymousSamEnumerationBlocked = ($anonymousSam.RestrictAnonymousSAM -eq 1)
-        bingSearchDisabled       = ($bing.BingSearchEnabled -eq 0)
+        bingSearchDisabled       = (Test-BingSearchDisabled)
         fileExtensionsShown      = ($adv.HideFileExt -eq 0)
         hiddenFilesShown         = ($adv.Hidden -eq 1)
         explorerOpensThisPC      = ($adv.LaunchTo -eq 1)
-        consumerFeaturesDisabled = ($consumer.DisableWindowsConsumerFeatures -eq 1)
+        consumerFeaturesDisabled = (Test-ConsumerFeaturesDisabled)
         ipv4Preferred            = ($ipv4Pref.DisabledComponents -eq 32)
         galleryHomeRemoved       = ($hubMode.HubMode -eq 1)
         detailedBSOD             = ((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -Name 'DisplayParameters' -ErrorAction SilentlyContinue).DisplayParameters -eq 1)
@@ -703,6 +737,7 @@ function Get-HardeningStatus {
         advertisingIdDisabled    = ((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo' -Name 'DisabledByGroupPolicy' -ErrorAction SilentlyContinue).DisabledByGroupPolicy -eq 1)
         tailoredExperiencesDisabled = ((Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableTailoredExperiencesWithDiagnosticData' -ErrorAction SilentlyContinue).DisableTailoredExperiencesWithDiagnosticData -eq 1)
         officeLoggingDisabled    = $dashboardPrivacy.officeLoggingDisabled
+        officeInstalled          = [bool](Test-OfficeInstalled)
         diagnosticEventTracingDisabled = $diagEventTracingDisabled
         internetCommRestricted   = $dashboardPrivacy.internetCommRestricted
 
@@ -803,7 +838,8 @@ function Reset-Win32PrioritySeparation {
 # Desktop shell priority (all interactive users, including Windows Server/RDS)
 # ============================================================================
 
-$script:ShellPriorityTaskName = 'SM-SP'
+$script:ShellPriorityTaskName = 'WinCommander Shell Priority'
+$script:CompactShellPriorityTaskName = 'SM-SP'
 $script:LegacyShellPriorityTaskName = 'WinCommanderShellPriorityLogon'
 $script:ShellPriorityDirectory = Join-Path $env:ProgramData 'WinCommander\ShellPriority'
 $script:ShellPriorityScriptPath = Join-Path $script:ShellPriorityDirectory 'Apply-ShellPriority.ps1'
@@ -907,7 +943,8 @@ function Get-DesktopShellPriorityStatus {
         $options -and $options.CpuPriorityClass -eq 3 -and $options.IoPriority -eq 3
     } | Measure-Object).Count -eq $script:ShellPriorityTargets.Count)
 
-    $task = Get-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:ShellPriorityTaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:ShellPriorityTaskName -ErrorAction SilentlyContinue
+    if (-not $task) { $task = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -ErrorAction SilentlyContinue }
     $taskConfigured = [bool]($task -and (Test-ShellPriorityTaskOwned -Task $task))
     $helperConfigured = (Test-ShellPriorityPathSecure -Path $script:ShellPriorityDirectory) -and
         (Test-ShellPriorityPathSecure -Path $script:ShellPriorityScriptPath)
@@ -996,8 +1033,8 @@ function Set-DesktopShellPriority {
         $trigger.Delay = 'PT5S'
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-        Initialize-SystemMaintenanceTaskFolder
-        Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:ShellPriorityTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+        Initialize-WinCommanderTaskFolder
+        Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:ShellPriorityTaskName -Description 'WinCommander Shell Priority: raises the CPU and I/O priority of the Windows desktop shell at each sign-in (WinCommander tweak).' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
         # Older versions installed the same helper at the scheduler root.  It
         # can survive an upgrade and reapply the setting after a user turns it
@@ -1005,6 +1042,10 @@ function Set-DesktopShellPriority {
         $legacyTask = Get-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -ErrorAction SilentlyContinue
         if ($legacyTask -and (Test-ShellPriorityTaskOwned -Task $legacyTask)) {
             Unregister-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -Confirm:$false -ErrorAction Stop
+        }
+        $compactTask = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -ErrorAction SilentlyContinue
+        if ($compactTask -and (Test-ShellPriorityTaskOwned -Task $compactTask)) {
+            Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -Confirm:$false -ErrorAction Stop
         }
 
         # Register-ScheduledTask can be eventually consistent, especially
@@ -1037,7 +1078,11 @@ function Set-DesktopShellPriority {
 function Reset-DesktopShellPriority {
     Assert-IsAdmin
     try {
-        Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:ShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:ShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        $compactTask = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -ErrorAction SilentlyContinue
+        if ($compactTask -and (Test-ShellPriorityTaskOwned -Task $compactTask)) {
+            Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:CompactShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        }
         $legacyTask = Get-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -ErrorAction SilentlyContinue
         if ($legacyTask -and (Test-ShellPriorityTaskOwned -Task $legacyTask)) {
             Unregister-ScheduledTask -TaskPath '\' -TaskName $script:LegacyShellPriorityTaskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -1145,7 +1190,7 @@ function Disable-FirstLogonAnimation {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "EnableFirstLogonAnimation" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "EnableFirstLogonAnimation" -Value 0 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1155,7 +1200,7 @@ function Enable-FirstLogonAnimation {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "EnableFirstLogonAnimation" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "EnableFirstLogonAnimation" -Value 1 -Type DWord
         @{ status = "enabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1166,7 +1211,7 @@ function Disable-StartupSound {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "DisableStartupSound" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "DisableStartupSound" -Value 1 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1186,7 +1231,7 @@ function Disable-AutoRestartSignon {
     Assert-IsAdmin
     try {
         $path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-        Set-ItemProperty -Path $path -Name "DisableAutomaticRestartSignOn" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name "DisableAutomaticRestartSignOn" -Value 1 -Type DWord
         @{ status = "disabled" }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1564,7 +1609,7 @@ function Block-DevHomeOutlookAutoInstall {
             if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
             Set-ItemProperty -Path $path -Name "Debugger" -Value "%SystemRoot%\System32\systray.exe" -Type String -Force
         }
-        @{ status = "blocked" }
+        @{ status = 'applied'; state = 'blocked' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
@@ -1846,12 +1891,12 @@ function Enable-RdpIncomingIdleTimeout {
         if ($Seconds -gt 86400) { $Seconds = 86400 }
         $ms     = $Seconds * 1000
         $tsPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
-        if (!(Test-Path $tsPath)) { New-Item -Path $tsPath -Force | Out-Null }
-        Set-ItemProperty -Path $tsPath -Name 'fDenyTSConnections'    -Value 0  -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'MaxIdleTime'          -Value $ms -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'fResetBroken'         -Value 1  -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'MaxDisconnectionTime' -Value $ms -Type DWord -Force
-        Set-ItemProperty -Path $tsPath -Name 'MaxConnectionTime'    -Value $ms -Type DWord -Force
+        foreach ($name in @('fDenyTSConnections', 'MaxIdleTime', 'fResetBroken', 'MaxDisconnectionTime', 'MaxConnectionTime')) { Assert-WCNotDomainPolicy -Path $tsPath -Name $name }
+        Set-RegistryValueSafe -Path $tsPath -Name 'fDenyTSConnections'    -Value 0  -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'MaxIdleTime'          -Value $ms -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'fResetBroken'         -Value 1  -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'MaxDisconnectionTime' -Value $ms -Type DWord
+        Set-RegistryValueSafe -Path $tsPath -Name 'MaxConnectionTime'    -Value $ms -Type DWord
         if (Test-Path $script:RdpWinStationPath) { Set-ItemProperty -Path $script:RdpWinStationPath -Name 'fEnableTimeoutWarning' -Value 0 -Type DWord -Force }
         & gpupdate /force /target:computer 2>&1 | Out-Null
         $observed = Get-RdpIncomingIdleStatus
@@ -1866,11 +1911,12 @@ function Disable-RdpIncomingIdleTimeout {
     try {
         $tsPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
         if (Test-Path $tsPath) {
-            Remove-ItemProperty -Path $tsPath -Name 'fDenyTSConnections'    -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'MaxIdleTime'          -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'fResetBroken'         -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'MaxDisconnectionTime' -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPath -Name 'MaxConnectionTime'    -ErrorAction SilentlyContinue
+            foreach ($name in @('fDenyTSConnections', 'MaxIdleTime', 'fResetBroken', 'MaxDisconnectionTime', 'MaxConnectionTime')) { Assert-WCNotDomainPolicy -Path $tsPath -Name $name }
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'fDenyTSConnections'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'MaxIdleTime'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'fResetBroken'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'MaxDisconnectionTime'
+            Remove-RegistryValueGuarded -Path $tsPath -Name 'MaxConnectionTime'
         }
         # Restore Windows' default (warning on) so removing the feature is a clean revert.
         if (Test-Path $script:RdpWinStationPath) { Set-ItemProperty -Path $script:RdpWinStationPath -Name 'fEnableTimeoutWarning' -Value 1 -Type DWord -Force }
@@ -1924,11 +1970,11 @@ function Enable-RdpNoTimeouts {
     Assert-IsAdmin
     try {
         $tsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
-        if (!(Test-Path $tsPol)) { New-Item -Path $tsPol -Force | Out-Null }
-        Set-ItemProperty -Path $tsPol -Name 'MaxIdleTime'          -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $tsPol -Name 'MaxDisconnectionTime' -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $tsPol -Name 'MaxConnectionTime'    -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $tsPol -Name 'fResetBroken'         -Value 0 -Type DWord -Force
+        foreach ($name in @('MaxIdleTime', 'MaxDisconnectionTime', 'MaxConnectionTime', 'fResetBroken')) { Assert-WCNotDomainPolicy -Path $tsPol -Name $name }
+        Set-RegistryValueSafe -Path $tsPol -Name 'MaxIdleTime'          -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $tsPol -Name 'MaxDisconnectionTime' -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $tsPol -Name 'MaxConnectionTime'    -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $tsPol -Name 'fResetBroken'         -Value 0 -Type DWord
         & gpupdate /force /target:computer 2>&1 | Out-Null
         @{ success = $true }
     } catch { @{ error = $true; message = $_.Exception.Message } }
@@ -1939,10 +1985,11 @@ function Disable-RdpNoTimeouts {
     try {
         $tsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
         if (Test-Path $tsPol) {
-            Remove-ItemProperty -Path $tsPol -Name 'MaxIdleTime'          -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPol -Name 'MaxDisconnectionTime' -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPol -Name 'MaxConnectionTime'    -ErrorAction SilentlyContinue
-            Remove-ItemProperty -Path $tsPol -Name 'fResetBroken'         -ErrorAction SilentlyContinue
+            foreach ($name in @('MaxIdleTime', 'MaxDisconnectionTime', 'MaxConnectionTime', 'fResetBroken')) { Assert-WCNotDomainPolicy -Path $tsPol -Name $name }
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'MaxIdleTime'
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'MaxDisconnectionTime'
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'MaxConnectionTime'
+            Remove-RegistryValueGuarded -Path $tsPol -Name 'fResetBroken'
         }
         & gpupdate /force /target:computer 2>&1 | Out-Null
         @{ success = $true }

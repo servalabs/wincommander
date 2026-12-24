@@ -9,7 +9,7 @@ try {
     $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop)
     $locked = $false
     foreach ($rule in $rules) {
-        if ($rule.DisplayName -ne 'WC-LockRDP' -or $rule.Direction -ne 'Inbound' -or
+        if ($rule.DisplayName -notin @('WC-LockRDP', 'WC-LockRDP-Fleet') -or $rule.Direction -ne 'Inbound' -or
             $rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Profile -ne 'Any') { continue }
         $ports = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop)
         if ($ports.Count -ne 1) { continue }

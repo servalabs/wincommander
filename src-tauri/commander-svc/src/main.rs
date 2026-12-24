@@ -34,6 +34,8 @@ mod peer_auth_deployment_acl;
 #[cfg(windows)]
 mod peer_auth_digest_cache;
 #[cfg(windows)]
+mod file_index_host;
+#[cfg(windows)]
 mod personal_settings;
 mod settings_host;
 #[cfg(windows)]
@@ -68,6 +70,9 @@ mod fleet_transport;
 
 #[cfg(windows)]
 mod reconciler;
+
+#[cfg(windows)]
+mod network_enforcer;
 
 // Cross-platform by design (C2): the generic verify/version-guard/compile
 // engine and every test in this module compile and run on Linux CI too;
@@ -127,6 +132,8 @@ mod pipe_transport;
 
 #[cfg(windows)]
 mod pro_broker;
+#[cfg(windows)]
+mod pro_image_pin;
 
 #[cfg(windows)]
 mod encvol_driver;
@@ -175,6 +182,15 @@ fn stop_pending_status() -> ServiceStatus {
 /// Entry point on Windows.
 #[cfg(windows)]
 fn main() {
+    // Never resolve a delay-loaded DLL from the current or a PATH directory.
+    // SAFETY: plain flag call with no pointers; runs before any other thread.
+    unsafe {
+        use windows_sys::Win32::System::LibraryLoader::{
+            SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--console") {
         // Dev mode: run directly without SCM.
@@ -420,6 +436,7 @@ async fn run(mut stop_rx: Option<tokio::sync::watch::Receiver<bool>>) {
         Arc::clone(&clipboard_state),
     ));
     tokio::spawn(reconciler::run());
+    tokio::spawn(network_enforcer::run());
     tokio::spawn(command_worker::run());
     tokio::spawn(fleet_transport::run());
     #[cfg(feature = "experimental-pq-licence")]

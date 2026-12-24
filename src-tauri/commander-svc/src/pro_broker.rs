@@ -371,6 +371,17 @@ async fn vault_call_until(
             }
         };
 
+    // Ownership, ACL and fresh-hash checks of the exact image; the deny-write
+    // handle is held until the started process is verified below.
+    let pinned_image = match crate::pro_image_pin::pin(&pro_path) {
+        Ok(pinned) => pinned,
+        Err(reason) => {
+            eprintln!("[wincommander-svc] vault_call({feature_id}): Pro image verification failed ({reason})");
+            zeroize_json(&mut args);
+            return Err(broker_transport_reason(reason));
+        }
+    };
+
     let pipe_name = random_pipe_name().map_err(|_| { zeroize_json(&mut args); VaultMountReason::BrokerUnavailable })?;
     let session_token = random_session_token().map_err(|_| { zeroize_json(&mut args); VaultMountReason::BrokerUnavailable })?;
     let mut pipe_security = broker_pipe_security_attributes(caller_sid)?;
@@ -437,7 +448,7 @@ async fn vault_call_until(
             #[cfg(feature = "experimental-search-broker-fence")] &pinned_fenced_pro)
             .ok_or(VaultMountReason::BrokerIdentityRejected)?;
         require_upgrade_probe_acl(feature_id,||crate::peer_auth_deployment_acl::verify_path(&fixed_pro_path()).is_ok())?;
-        if !hash_matches_fixed_pro(&connected_hash) {
+        if !pinned_image.matches(&connected_hash) {
             return Err(VaultMountReason::BrokerIdentityRejected);
         }
         eprintln!("[wincommander-svc] vault_call({feature_id}, operation={request_id}): pipe connected, sending hello");
@@ -839,9 +850,8 @@ fn is_syncthing_profile_failure(message: &str) -> bool {
 
 #[cfg(windows)]
 pub(crate) fn fixed_pro_path() -> std::path::PathBuf {
-    let bin = std::env::var_os("ProgramData")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| r"C:\ProgramData".into())
+    let bin = crate::system_paths::program_data_dir()
+        .unwrap_or_else(|_| r"C:\ProgramData".into())
         .join("WinCommander")
         .join("bin");
 
@@ -871,54 +881,6 @@ pub(crate) fn vault_payload_readiness() -> Result<(), wincmd_shared::vault_acces
 {
     pro_payload_observation(std::fs::metadata(fixed_pro_path()).map(|metadata| metadata.is_file()))
         .map_err(broker_transport_reason)
-}
-
-#[cfg(windows)]
-fn hash_matches_fixed_pro(reported: &str) -> bool {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    use std::sync::{Mutex, OnceLock};
-
-    #[derive(Clone, PartialEq, Eq)]
-    struct FileIdentity {
-        len: u64,
-        modified: Option<std::time::SystemTime>,
-    }
-    static HASH_CACHE: OnceLock<Mutex<Option<(FileIdentity, String)>>> = OnceLock::new();
-
-    let path = fixed_pro_path();
-    let Ok(metadata) = std::fs::metadata(&path) else {
-        return false;
-    };
-    let identity = FileIdentity {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-    };
-    let cache = HASH_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(cache) = cache.lock() {
-        if let Some((cached_identity, hash)) = cache.as_ref() {
-            if cached_identity == &identity {
-                return hash.eq_ignore_ascii_case(reported);
-            }
-        }
-    }
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut hash = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(count) => hash.update(&buf[..count]),
-            Err(_) => return false,
-        }
-    }
-    let actual = bytes_to_hex(&hash.finalize());
-    if let Ok(mut cache) = cache.lock() {
-        *cache = Some((identity, actual.clone()));
-    }
-    actual.eq_ignore_ascii_case(reported)
 }
 
 #[cfg(windows)]

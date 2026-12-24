@@ -13,8 +13,8 @@
 //
 // (If the project later adds `react-markdown`, this component can be
 // swapped for it 1:1 — same "render markdown, never inject HTML"
-// contract. Kept dependency-free here so the AV-clean Free build adds no
-// new npm package.)
+// contract. Kept dependency-free here so the Free build adds no new npm
+// package.)
 
 import React from "react";
 

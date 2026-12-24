@@ -5,12 +5,16 @@
 // src/lib/fileNameSearch.ts.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { buildSearchQuery, fileSearchPageStatus, formatFileSearchError, sfAppSortScore } from "@/lib/fileNameSearch";
-import type { DateFilter, SearchResponse, SearchResult, SearchType, SizeFilter } from "@/lib/fileNameSearch";
+import { buildIndexQuery } from "@/lib/fileIndexSearch";
+import { searchFileNames } from "./useFileSearchEngine";
+import { buildSearchQuery, fileSearchPageStatus, formatFileSearchError, orderFileNameRows } from "@/lib/fileNameSearch";
+import type { DateFilter, SearchResult, SearchType, SizeFilter } from "@/lib/fileNameSearch";
 import { DEFAULT_RESULT_LIMIT, nextResultLimit, normalizeResultLimit } from "@/lib/searchSelection";
 import { refreshSearchPrivacy, useSearchPrivacy } from "./useSearchPrivacy";
 import { mayShowSearchPath, searchPrivacyLease } from "@/lib/searchPrivacy";
+
+/** The built-in index answers in milliseconds, so typing needs little settling time. */
+export const FILE_SEARCH_DEBOUNCE_MS = 80;
 
 export function cancelPendingFileSearch(
   timer: { current: ReturnType<typeof setTimeout> | null },
@@ -25,6 +29,8 @@ export interface FileSearchState {
   query: string;
   results: SearchResult[];
   isSearching: boolean;
+  /** The name index is still being prepared; the search retries on its own. */
+  isPreparing: boolean;
   error: string | null;
   hasSearched: boolean;
   totalCount: number;
@@ -57,6 +63,7 @@ export function useFileSearch(): FileSearchState {
   const [query, setQueryState] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const [totalCount, setTotalCount] = useState(0);
@@ -93,6 +100,7 @@ export function useFileSearch(): FileSearchState {
     const isCurrent = () => runIdRef.current === runId && lease();
     await refreshSearchPrivacy(true);
     if (!isCurrent()) return;
+    setIsPreparing(false);
     const hasActiveFilters = types.size > 0 || size !== "any" || date !== "any";
     const effectiveQuery = q.trim();
     if (!effectiveQuery && !hasActiveFilters) {
@@ -123,15 +131,19 @@ export function useFileSearch(): FileSearchState {
       // disagrees with the engine (its "last 7 days from local midnight" vs
       // Everything's `dm:thisweek` = since the start of this week) and would
       // discard rows the backend correctly returned.
-      const resp = await invoke<SearchResponse>("search_everything", {
-        query: buildSearchQuery(effectiveQuery, types, size, date),
+      const resp = await searchFileNames({
+        // The index takes the user's text unchanged; only Everything needs wildcard wrapping.
+        indexQuery: buildIndexQuery(effectiveQuery, buildSearchQuery("", types, size, date).split(" ").filter(Boolean)),
         maxResults: limit,
+        everythingArgs: {
+          query: buildSearchQuery(effectiveQuery, types, size, date),
+          maxResults: limit,
+        },
+        isCancelled: () => !isCurrent(),
+        onPreparing: (preparing) => { if (isCurrent()) setIsPreparing(preparing); },
       });
       await refreshSearchPrivacy(true);
-      const sorted = resp.results.filter((row) => mayShowSearchPath(row.full_path)).sort((a, b) => {
-        const diff = sfAppSortScore(a) - sfAppSortScore(b);
-        return diff !== 0 ? diff : a.name.length - b.name.length;
-      });
+      const sorted = orderFileNameRows(resp.results.filter((row) => mayShowSearchPath(row.full_path)), resp.source);
       if (isCurrent()) {
         setResults(sorted);
         setRowsRevision(privacy.revision);
@@ -152,7 +164,10 @@ export function useFileSearch(): FileSearchState {
         setResultsQuery(q);
       }
     } finally {
-      if (isCurrent()) setIsSearching(false);
+      if (isCurrent()) {
+        setIsSearching(false);
+        setIsPreparing(false);
+      }
     }
   }, [dateFilter, searchTypes, sizeFilter, privacy.revision]);
 
@@ -169,7 +184,7 @@ export function useFileSearch(): FileSearchState {
     queryRef.current = value;
     setQueryState(value);
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => performSearch(value, resultLimit), 300);
+    debounceRef.current = setTimeout(() => performSearch(value, resultLimit), FILE_SEARCH_DEBOUNCE_MS);
   }, [performSearch, resultLimit]);
 
   const rerunNow = useCallback(() => {
@@ -185,6 +200,7 @@ export function useFileSearch(): FileSearchState {
     setTotalCount(0);
     setPageStatus(fileSearchPageStatus(null, DEFAULT_RESULT_LIMIT));
     setIsSearching(false);
+    setIsPreparing(false);
     setHasSearched(false);
     setError(null);
     setResultsQuery("");
@@ -269,6 +285,7 @@ export function useFileSearch(): FileSearchState {
     query,
     results: rowsRevision === privacy.revision ? results.filter((row) => mayShowSearchPath(row.full_path)) : [],
     isSearching,
+    isPreparing,
     error,
     hasSearched,
     totalCount,

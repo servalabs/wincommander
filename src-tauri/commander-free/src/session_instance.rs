@@ -211,22 +211,27 @@ pub(crate) fn primary_running() -> bool {
     true
 }
 
+/// The update relaunch counts as automatic: beside a live primary it must
+/// neither prompt nor reveal, or one update would surface a second copy.
+fn is_automatic_launch_marker(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--autostart" | "--minimized" | crate::startup_elevation::AFTER_UPDATE_FLAG
+    )
+}
+
 /// Background duplicates must not ask Scheduler for a fresh elevated GUI.
 pub fn is_background_duplicate(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| arg == "--autostart" || arg == "--minimized")
-        && primary_running()
+    args.iter().any(|arg| is_automatic_launch_marker(arg)) && primary_running()
 }
 
 fn duplicate_forward_arguments(args: &[String]) -> Option<Vec<String>> {
-    let background = args
-        .iter()
-        .any(|arg| arg == "--autostart" || arg == "--minimized");
+    let background = args.iter().any(|arg| is_automatic_launch_marker(arg));
     let meaningful: Vec<_> = args
         .iter()
         .skip(1)
         .filter(|arg| {
-            !matches!(arg.as_str(), "--autostart" | "--minimized")
+            !is_automatic_launch_marker(arg)
                 && !(background && arg.as_str() == "--elevated-relaunch")
         })
         .cloned()
@@ -1081,6 +1086,20 @@ mod resolve_context_menu_event_tests {
             duplicate_forward_arguments(&["app.exe".into(), "--scrub".into(), "file.txt".into()]),
             Some(vec!["--scrub".into(), "file.txt".into()])
         );
+    }
+
+    #[test]
+    fn update_relaunch_beside_a_running_primary_neither_reveals_nor_hands_off() {
+        for args in [
+            vec!["app.exe".to_string(), "--after-update".into()],
+            vec![
+                "app.exe".to_string(),
+                "--elevated-relaunch".into(),
+                "--after-update".into(),
+            ],
+        ] {
+            assert_eq!(duplicate_forward_arguments(&args), None);
+        }
     }
 
     #[test]

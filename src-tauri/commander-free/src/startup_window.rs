@@ -11,6 +11,33 @@ pub(crate) fn should_start_hidden(args: &[String], start_silently_at_sign_in: bo
         || (start_silently_at_sign_in && args.iter().any(|arg| arg == "--autostart"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupReveal {
+    Nothing,
+    CalculatorGate,
+    MainWindow,
+}
+
+pub(crate) fn startup_reveal(
+    args: &[String],
+    start_silently_at_sign_in: bool,
+    hidden_mode: bool,
+    calculator_mode: bool,
+) -> StartupReveal {
+    let foreground_launch = !should_start_hidden(args, start_silently_at_sign_in);
+    // Safe Paste never brings the window forward, success or failure.
+    if args.iter().any(|arg| arg == "--safe-paste") || !foreground_launch {
+        StartupReveal::Nothing
+    } else if calculator_mode {
+        // The PIN gate is the only way in, so it appears even in hidden mode.
+        StartupReveal::CalculatorGate
+    } else if !hidden_mode || args.iter().any(|arg| arg == "--recovery-reveal") {
+        StartupReveal::MainWindow
+    } else {
+        StartupReveal::Nothing
+    }
+}
+
 pub(crate) fn should_hide_on_tray_click(visible: bool, minimized: bool) -> bool {
     visible && !minimized
 }
