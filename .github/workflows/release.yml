@@ -446,6 +446,7 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $fixture "result.txt"))) { throw "Missing settings repair test result." }
           Get-Content -LiteralPath (Join-Path $fixture "result.txt")
       - name: Verify Free setup installs and removes the machine-wide installation
+        timeout-minutes: 25
         shell: pwsh
         env:
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
@@ -539,7 +540,15 @@ jobs:
             if ($target -ine $mainBinary) { throw "$Stage left a $Label shortcut targeting '$target', not '$mainBinary'." }
           }
           function Invoke-Setup([string]$Arguments) {
-            $run = Start-Process -FilePath $setup -ArgumentList $Arguments -Verb RunAs -Wait -PassThru
+            # Wait on the setup process itself, not its descendants: an /UPDATE setup relaunches
+            # the app for the user, and Start-Process -Wait would block for as long as it runs.
+            $run = Start-Process -FilePath $setup -ArgumentList $Arguments -Verb RunAs -PassThru
+            if (-not $run.WaitForExit(300000)) {
+              if (Test-Path -LiteralPath $diagnosticLog -PathType Leaf) { Get-Content -LiteralPath $diagnosticLog -Raw | Write-Host }
+              Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
+              throw "The NSIS setup '$Arguments' did not finish within 5 minutes."
+            }
+            Get-Process -Name "wincommander-free" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             if ($run.ExitCode -ne 0) {
               if (Test-Path -LiteralPath $diagnosticLog -PathType Leaf) { Get-Content -LiteralPath $diagnosticLog -Raw | Write-Host }
               throw "The NSIS setup '$Arguments' failed with exit code $($run.ExitCode)."
@@ -574,6 +583,9 @@ jobs:
           if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
             throw "The NSIS setup did not create its uninstaller at $uninstaller."
           }
+          # The NSIS uninstaller hands off to a temporary copy, so wait on the whole process tree;
+          # the app was stopped after the last setup, and the step timeout bounds this wait.
+          Get-Process -Name "wincommander-free" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           $uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Verb RunAs -Wait -PassThru
           if ($uninstallProcess.ExitCode -ne 0) {
             throw "The NSIS uninstaller failed with exit code $($uninstallProcess.ExitCode)."

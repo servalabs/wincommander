@@ -121,9 +121,13 @@ Free contacts the network for these reasons:
   search tool, the Pro installer, and Privacy Shield detector models. Some
   features also use winget, the Scoop installer or Firefox add-ons when you
   switch them on. Privacy Shield also installs Python packages (from the
-  Python Package Index; Python itself comes from winget). After 3.7.0 these
-  are installed at exact versions that pip checks against SHA-256 hashes kept
-  in the source, and only for 64-bit Python 3.12.
+  Python Package Index; Python itself is a 3.12 already on the PC or comes
+  from winget). After 3.7.0 the packages are installed at exact versions that
+  pip checks against SHA-256 hashes kept in the source, and only for 64-bit
+  Python 3.12. The installer then uses an existing Python only if it is signed
+  by the Python Software Foundation and only administrators and Windows itself
+  can change it. The Privacy Shield detector asks the same lookup first, and
+  when the app runs elevated it starts only a Python that passes that check.
 - **Fleet.** Only after the device is enrolled, or while it is being enrolled
   (section 3). Traffic goes to the Fleet server your organization runs, not to
   ServaLabs.
@@ -323,9 +327,10 @@ A managed device checks in regularly and sends:
 - We found no command that takes a screenshot or captures the screen on
   request.
 - We found no code that records or sends the keys you type. Keyboard hooks
-  exist for local features (distress phrases and Flows). Pro's USB guard also
-  uses a keyboard hook, but only to send the time keystrokes arrive, to spot
-  a USB device that types by itself. It discards which key was pressed.
+  exist for local features: distress phrases and the contingency key (F12
+  pressed three times, on by default). Pro's USB guard also uses a keyboard
+  hook, but only to send the time keystrokes arrive, to spot a USB device that
+  types by itself. It discards which key was pressed.
 - We found no remote commands for arbitrary registry edits, service control
   (other than the mesh VPN service), killing processes, installing or
   uninstalling software, or changing local user accounts. The file-write
@@ -369,14 +374,18 @@ an unattended rollout can create it too ("machine mode"), only when
 ## 4. Anti-coercion features
 
 These features are for people who may be forced to unlock or hand over a
-device: for example people facing theft, extortion, or abuse. Each one needs
-you to set it up. None does anything on a fresh install.
+device: for example people facing theft, extortion, or abuse. All but one need
+you to set them up and do nothing on a fresh install. The exception is the
+Contingency key, F12 pressed three times within a second, which is on by
+default: it sends a contingency signal to administrators, disconnects the PC's
+Remote Desktop sessions and starts the contingency sequence.
 
 | Feature | What it does | Default |
 | :-- | :-- | :-- |
 | Hide WinCommander | Removes the app from the taskbar, tray, Start and installed apps. A hotkey brings it back. | Off |
 | Calculator cover | Shows a working calculator until the right PIN is typed. | Off. Needs a PIN you set. |
 | Decoy mode | A second PIN opens the app as if freshly installed, with fake data. | Off. Needs a decoy PIN you set. |
+| Contingency key (F12 pressed three times) | Signals administrators, disconnects Remote Desktop sessions and starts the contingency sequence. | On |
 | Panic hotkey (default Ctrl+Shift+Q) | Starts Lockdown. | The key is registered. Lockdown is refused while Self-Destruct is off. |
 | Distress phrase | Typing a phrase you chose starts Lockdown. | Off. No phrases until you add them. |
 | Destroy PIN | A third PIN at the calculator or startup PIN gate. Entering it starts Lockdown and shows no message. | Off. Needs a Real PIN, and a Destroy PIN you set. |
@@ -443,7 +452,24 @@ cannot be guaranteed.
 Clipboard Guard is the Paste Monitor in Free (`paste_monitor.rs`) with the
 `wincmd-clip-rules` rule engine.
 
-**Off by default.** The switch is `privacy.clipboard.pasteMonitorEnabled`.
+**Off by default on a personal PC.** The user's switch is
+`privacy.clipboard.pasteMonitorEnabled`.
+
+**On an enrolled device, your organisation can turn it on.** If it publishes
+rules that cover the clipboard, WinCommander watches the clipboard while it is
+running, even if the switch is off. After a restart this begins at the first
+policy sync. Publishing content rules with the organisation's master switch on
+includes the built-in detectors, which cover the clipboard. None of this
+applies in a decoy session. Watching only for the organisation is narrower than
+the user's own switch:
+
+- Matches show a notification and are reported as the rule asks.
+- The clipboard is never cleared, replaced or masked, on lock or on a match.
+- Your own detectors and rules, and the crypto address check, stay off.
+
+The card in the Privacy panel says when this is happening. Turning the
+organisation's content rules off in Fleet stops it at the next policy sync. A
+lapsed Fleet licence stops it at the next Fleet check, normally within a minute.
 
 **What it reads.** Plain text on the clipboard, up to 1 MiB. Not images, files
 or HTML. It reads when the clipboard changes, using a Windows listener. If
@@ -479,10 +505,9 @@ send these to the Fleet server:
 - A bare alert (class "local_match", severity) if you or the organization turn
   on alert reporting. This can include matches from your own rules.
 
-Nothing is sent from a device that is not enrolled. The Fleet console has no
-control for turning Clipboard Guard on. As with any setting, a signed policy
-that contains `privacy.clipboard.pasteMonitorEnabled` would be applied, so an
-administrator could technically turn it on through the Fleet API.
+Nothing is sent from a device that is not enrolled. A signed policy can also
+contain `privacy.clipboard.pasteMonitorEnabled`. That sets the user's switch
+itself, so the full behaviour above applies, including paid clipboard actions.
 
 ### 6.2 Privacy Shield incident capture
 

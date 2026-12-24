@@ -10,7 +10,6 @@
 //
 //   - `decoy_monitor.rs`        (parent dirs, non-recursive, Modify/Remove)
 //   - `ransomware_monitor.rs`   (user dirs, RECURSIVE, Modify only)
-//   - `flow_engine.rs`           (parent dir, non-recursive, Modify/Remove/Rename)
 //
 // Each module continues to do its own event filtering (by path / kind /
 // debounce / sliding window) — the service is intentionally dumb. Its
@@ -41,7 +40,7 @@
 // - This service does NOT debounce. Each consumer's debounce window
 //   and policy stays where it is — the per-decoy 500ms in
 //   `decoy_monitor`, the sliding-window threshold in
-//   `ransomware_monitor`, the rename-coalesce 500ms in `flow_engine`.
+//   `ransomware_monitor`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -78,7 +77,7 @@ pub struct FsWatchHandle {
 ///   Used by ransomware-monitor (walks the whole tree under Documents
 ///   etc. because ransomware itself walks the tree).
 /// `recursive = false` → watch only this exact path / its direct
-///   children. Used by decoy-monitor and flow-engine's FileTrigger.
+///   children. Used by decoy-monitor.
 ///
 /// Returns an error if the underlying `notify` watcher can't be
 /// created or if `path` can't be watched (e.g. doesn't exist, no

@@ -3014,6 +3014,18 @@ async fn handle_personal_vault_mount(
             ));
         }
     };
+    // Repair must never rewrite permissions inside a Vault that saved
+    // permissions govern, even when it was selected through another path to
+    // the same file (a hard link).
+    if request.repair_current_account_access
+        && vault_access.policy_claims_container_identity(&record.container_identity)
+    {
+        zeroize_personal_mount(&mut request);
+        return Err(VerbError::new(
+            "vault_policy_managed",
+            "selected container is governed by Vault permissions",
+        ));
+    }
     // ACL repair is an explicit recovery operation. An administrator's normal
     // personal mount must preserve the volume's existing permissions so FAT
     // and exFAT mounts do not enter the NTFS-only repair path. Policy routing
@@ -3057,6 +3069,8 @@ async fn handle_personal_vault_mount(
                 Ok(crate::vault_access::SelectedContainerMountRoute::Unmanaged { record: ref fresh })
                     if fresh.container_identity == record.container_identity
                         && fresh.container_path == record.container_path)
+                || (request.repair_current_account_access
+                    && vault_access.policy_claims_container_identity(&record.container_identity))
             {
                 zeroize_personal_mount(&mut request);
                 return Err(wincmd_shared::vault_access::VaultMountReason::NotAuthorized);

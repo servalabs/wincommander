@@ -102,8 +102,7 @@ not been validated in the named environment. Acceptance work is tracked in
   rests on the SLSA attestation and SBOM published with each release. That the
   salt alone prevents identical rebuilds is inferred, not tested.
 - The root `latest.*.json` update manifests all record version `3.2.8` (dated
-  2026-08-06) while the app is `3.7.0` (latest release `3.6.9`). (`latest.investigator.json` holds a
-  signed payload that also records `3.2.8`.) No script in this repository reads them; who owns them is an open
+  2026-08-06) while the app is `3.7.0` (latest release `3.6.9`). No script in this repository reads them; who owns them is an open
   question ([USER-TASKS.md](USER-TASKS.md)).
 - The Markdown link check runs only when code paths change, because the CI
   path filters exclude `*.md`. Documentation-only changes are checked locally
@@ -161,9 +160,6 @@ released).
   large files and growth of small ones, so existing giants stay.
 - Some source comments cite internal audit finding IDs (for example F-1, F-3)
   whose reports are not in this repository.
-- One runtime message (`flow_capabilities.rs`) still says CameraTrigger is
-  "tracked as `flows.fix-camera` in the roadmap"; no such tracker exists here
-  (tracked in the private open-work ledger).
 
 ## Optional third-party components
 
@@ -172,12 +168,17 @@ Components fetched on demand are not all pinned or verified by WinCommander
 
 - ImDisk installer: downloaded over HTTPS from a third-party host and
   Authenticode-checked before it runs (`core/utils.ps1`,
-  `Test-ImDiskInstallerSignature`). The signature must be valid and name the
-  expected publisher subject; there is no certificate-thumbprint or hash pin.
+  `Test-ImDiskInstallerSignature`). The signature must be valid and the signer
+  must have the expected publisher name; there is no certificate-thumbprint or
+  hash pin.
 - The ransomware monitor counts write events only; the pure entropy helpers
   in `wincmd-shared/src/entropy.rs` are not yet used by it.
 - Privacy Shield Python packages (`pip` itself, mediapipe, numpy, protobuf and
-  related) are installed by `dependencies.ps1` without version or hash pins.
+  related): on `main`, `dependencies.ps1` installs them at exact versions with
+  SHA-256 hashes, for 64-bit Python 3.12 only. Released builds up to 3.6.9
+  install them without pins. Python itself is not pinned: the installer uses an
+  existing 3.12 that passes its signature and folder-permission checks, or
+  installs one with winget.
 - Privacy Shield detector models are fetched from Google's public model
   storage; only a minimum-size check was found, no hash pinning.
 - Firefox extensions are installed by add-on slug through Firefox policy;

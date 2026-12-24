@@ -900,6 +900,7 @@ pub mod vault_inventory;
 /// the USB wipe environment — no valid token means the USB does nothing.
 /// Pure crypto + format; no I/O, no destructive actions. See `wipe_auth.rs`.
 pub mod wipe_auth;
+pub mod wipe_host_id;
 
 /// F6 Phase-1 Piece 2 — reboot-to-USB arming predicate (pure, no I/O, no destructive calls).
 pub mod reboot_usb_predicate;

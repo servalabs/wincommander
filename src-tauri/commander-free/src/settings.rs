@@ -535,16 +535,18 @@ pub struct AppPreferences {
     pub first_run: FirstRunSettings,
     #[serde(default)]
     pub shortcuts: std::collections::HashMap<String, String>,
+    /// Rules saved by the retired built-in flow engine, kept as opaque JSON so
+    /// existing settings files round-trip unchanged. Only the `contingency`
+    /// entry is still honoured (see `contingency_key`); otherwise just the
+    /// startup notice, the reset path and the secret split touch this.
     #[serde(default)]
-    pub flows: Vec<crate::flow_engine::Flow>,
-    /// v2 Pro-engine rule store (raw JSON — the flow_core::Rule wire shape).
-    /// Separate from the legacy `flows` field so the Pro flows engine and the
-    /// legacy Free engine never fight over one store or double-execute a rule.
+    pub flows: Vec<serde_json::Value>,
+    /// Pro-engine rule store (raw JSON — the flow_core::Rule wire shape).
     /// The Free side treats these as opaque JSON and forwards them to Pro.
     #[serde(default, rename = "proFlows")]
     pub pro_flows: Vec<serde_json::Value>,
     #[serde(default)]
-    pub contingency: crate::flow_engine::ContingencySettings,
+    pub contingency: crate::contingency_settings::ContingencySettings,
     /// Module enable/disable map — controls which features run at all.
     /// Missing keys default to false (disabled). Keys: privacy, privacyShield,
     /// cleanup, network, tweaks, apps, vault, mesh, productivity, serverApps,
@@ -1091,7 +1093,7 @@ impl Default for AppPreferences {
             shortcuts: std::collections::HashMap::new(),
             flows: Vec::new(),
             pro_flows: Vec::new(),
-            contingency: crate::flow_engine::ContingencySettings::default(),
+            contingency: crate::contingency_settings::ContingencySettings::default(),
             modules: std::collections::HashMap::new(),
             flow_signing_seed_b64: None,
             dead_mans_switch: None,
@@ -1415,6 +1417,12 @@ pub struct UsbSecurityMonitorSettings {
     pub hid_guard_enabled: Option<bool>,
     pub metering_enabled: Option<bool>,
     pub auto_sandbox_enabled: Option<bool>,
+    /// Experimental Pro removable-disks policy block. Pro's state is
+    /// authoritative; this remembers the choice for a lapsed licence.
+    pub policy_block_enabled: Option<bool>,
+    pub hid_approval_gate_enabled: Option<bool>,
+    /// Unset lets the UI and Pro apply their own fallback.
+    pub hid_approval_ttl_secs: Option<u64>,
 }
 
 /// #5: screen-capture detection + own-window capture protection. Paid.
@@ -3755,6 +3763,8 @@ pub(crate) static GLOBAL_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[tauri::command]
 pub fn set_decoy_mode(on: bool) {
     DECOY_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+    // An organisation-only clipboard watch must not run in a decoy session.
+    crate::paste_monitor::reconcile_watch_demand();
 }
 
 /// Whether a decoy session is currently active. Surfaces that the diagnostic
@@ -3952,6 +3962,9 @@ pub(crate) fn apply_verified_admin_config(
 fn commit_verified_epoch(epoch: epoch_write::Epoch) -> Result<serde_json::Value, String> {
     let updated = epoch_write::apply(&epoch)?;
     crate::net_traffic_alert::reload_from_settings(&updated);
+    // Open windows keep their own copy of settings, and the policy was adopted
+    // behind their back: without this a pushed monitor switch waits for a restart.
+    crate::flow_bridge::announce_settings_reload();
     // Never announce/relay an epoch that failed its local authority transaction.
     if let (Some(signature), Some(pinned)) = (
         epoch.signature.as_deref(),
@@ -4292,7 +4305,7 @@ struct InstallEpochArgs {
 ///
 /// Fire-and-forget: spawns the actual parse+relay work on Tauri's
 /// background runtime (matching every other detached task in this crate —
-/// see e.g. `file_monitor.rs`, `flow_engine.rs`) so a slow or absent
+/// see e.g. `file_monitor.rs`) so a slow or absent
 /// commander-svc can never block this Tauri command or the rest of the
 /// config apply that follows it. Outcomes are only ever observable via
 /// [`clipboard_guard_epoch_health`] afterward.
@@ -6506,9 +6519,16 @@ mod tests {
             "monitorEnabled": true,
             "hidGuardEnabled": true,
             "meteringEnabled": true,
-            "autoSandboxEnabled": false
+            "autoSandboxEnabled": false,
+            "policyBlockEnabled": true,
+            "hidApprovalGateEnabled": true,
+            "hidApprovalTtlSecs": 60
         }))
         .unwrap();
+        assert_eq!(parsed.hid_approval_gate_enabled, Some(true));
+        assert_eq!(parsed.hid_approval_ttl_secs, Some(60));
+        assert_eq!(parsed.policy_block_enabled, Some(true));
+        assert_eq!(UsbSecurityMonitorSettings::default().policy_block_enabled, None);
         assert_eq!(parsed.monitor_enabled, Some(true));
         assert_eq!(parsed.hid_guard_enabled, Some(true));
         assert_eq!(parsed.metering_enabled, Some(true));
@@ -6518,6 +6538,56 @@ mod tests {
         assert_eq!(encoded["hidGuardEnabled"], true);
         assert!(encoded.get("hid_guard_enabled").is_none());
     }
+
+    #[test]
+    fn usb_hid_approval_preferences_survive_save_and_load() {
+        let _global = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        warm_cache_with_defaults();
+        let mut stored = None;
+        let mut save_and_load = |patch: serde_json::Value| {
+            patch_settings_with(
+                patch,
+                true,
+                |settings| {
+                    let value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+                    stored = Some(split_settings_value(value)?.0);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            let loaded = parse_and_migrate_json_val(stored.clone().unwrap()).unwrap();
+            serde_json::to_value(loaded).unwrap()["ideal"]["privacy"]["usbSecurity"].clone()
+        };
+
+        let saved = save_and_load(serde_json::json!({"ideal": {"privacy": {"usbSecurity": {
+            "hidApprovalGateEnabled": true,
+            "hidApprovalTtlSecs": 30
+        }}}}));
+        assert_eq!(saved["hidApprovalGateEnabled"], serde_json::json!(true));
+        assert_eq!(saved["hidApprovalTtlSecs"], serde_json::json!(30));
+
+        let later = save_and_load(serde_json::json!({"ideal": {"privacy": {"usbSecurity": {
+            "monitorEnabled": true
+        }}}}));
+        assert_eq!(later["hidApprovalGateEnabled"], serde_json::json!(true));
+        assert_eq!(later["hidApprovalTtlSecs"], serde_json::json!(30));
+    }
+
+    #[test]
+    fn settings_saved_without_usb_hid_approval_preferences_still_load_unset() {
+        let mut stored = serde_json::to_value(create_default_settings()).unwrap();
+        stored["ideal"]["privacy"]["usbSecurity"] =
+            serde_json::json!({"monitorEnabled": true, "hidGuardEnabled": true});
+        let loaded = serde_json::to_value(parse_and_migrate_json_val(stored).unwrap()).unwrap();
+        let usb = &loaded["ideal"]["privacy"]["usbSecurity"];
+        assert_eq!(usb["monitorEnabled"], serde_json::json!(true));
+        assert!(usb["hidApprovalGateEnabled"].is_null());
+        assert!(usb["hidApprovalTtlSecs"].is_null());
+    }
+
     #[test]
     fn explicit_settings_read_ignores_a_warm_cache_and_holds_the_writer_gate() {
         let _global = GLOBAL_STATE_TEST_LOCK

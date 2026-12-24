@@ -135,7 +135,7 @@ fn wincommander_minisign_envelope_verifies_before_manifest_parsing() {
 
 #[test]
 fn manifest_requires_both_expected_artifacts() {
-    let manifest: InvestigatorManifest = serde_json::from_str(
+    let manifest: LegacyPairManifest = serde_json::from_str(
         r#"{"version":"1.0.0","artifacts":[{"name":"wincommander-investigator.exe","url":"https://winupdates.servalabs.com/investigator/wincommander-investigator.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":1},{"name":"wincommander-pro.exe","url":"https://winupdates.servalabs.com/investigator/wincommander-pro.exe","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":1}]}"#,
     )
     .unwrap();
@@ -144,7 +144,7 @@ fn manifest_requires_both_expected_artifacts() {
 
 #[test]
 fn manifest_rejects_urls_outside_investigator_channel() {
-    let manifest: InvestigatorManifest = serde_json::from_str(
+    let manifest: LegacyPairManifest = serde_json::from_str(
         r#"{"version":"1.0.0","artifacts":[{"name":"wincommander-investigator.exe","url":"https://winupdates.servalabs.com/pro/wincommander-investigator.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":1},{"name":"wincommander-pro.exe","url":"https://winupdates.servalabs.com/investigator/wincommander-pro.exe","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":1}]}"#,
     )
     .unwrap();
@@ -153,7 +153,7 @@ fn manifest_rejects_urls_outside_investigator_channel() {
 
 #[test]
 fn manifest_rejects_reordered_or_noncanonical_artifacts() {
-    let mut manifest: InvestigatorManifest = serde_json::from_str(
+    let mut manifest: LegacyPairManifest = serde_json::from_str(
         r#"{"version":"1.0.0","artifacts":[{"name":"wincommander-investigator.exe","url":"https://winupdates.servalabs.com/investigator/wincommander-investigator.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":1},{"name":"wincommander-pro.exe","url":"https://winupdates.servalabs.com/investigator/wincommander-pro.exe","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":1}]}"#,
     )
     .unwrap();

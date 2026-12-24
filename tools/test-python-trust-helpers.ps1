@@ -14,8 +14,7 @@ function Get-FunctionText([string]$File, [string[]]$Names) {
         $found[0].Extent.Text
     }
 }
-foreach ($text in @(Get-FunctionText 'core/utils.ps1' @('ConvertFrom-X500DistinguishedName', 'Test-X500SubjectCommonName', 'Test-PathWritableOnlyByTrustedPrincipals'))) { . ([scriptblock]::Create($text)) }
-foreach ($text in @(Get-FunctionText 'modules/dependencies/dependencies.ps1' @('Test-TrustedPythonExe', 'Find-Python312Exe'))) { . ([scriptblock]::Create($text)) }
+foreach ($text in @(Get-FunctionText 'core/utils.ps1' @('ConvertFrom-X500DistinguishedName', 'Test-X500SubjectCommonName', 'Test-PathWritableOnlyByTrustedPrincipals', 'Test-TrustedPythonExe', 'Find-Python312Exe'))) { . ([scriptblock]::Create($text)) }
 
 $SYSTEM = 'S-1-5-18'; $ADMINS = 'S-1-5-32-544'; $USERS = 'S-1-5-32-545'; $AUTH = 'S-1-5-11'; $EVERYONE = 'S-1-1-0'
 $TRUSTED_INSTALLER = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'

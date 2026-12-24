@@ -3,18 +3,24 @@
 Public release notes are published with each versioned
 [GitHub Release](https://github.com/servalabs/wincommander/releases).
 
-The latest published release is `v3.6.9` (2026-11-25). Notes for tagged
-versions are in the GitHub Releases, not here. 3.7.0 is not released yet. The
-`Unreleased` section below lists a selection of changes on `main` after
-`v3.6.7`: entries that were already in this file at the `v3.6.9` tag shipped
-in 3.6.8 or 3.6.9, and the entries added above them since then first ship in
-3.7.0. Changes merged after the 3.7.0 content (commit `67366f8b`) are listed
-under "After 3.7.0" and first ship in the release after 3.7.0.
+**3.7.0 was released 2026-12-21** (`gh release view v3.7.0`: published
+2026-12-21T23:42:27Z), tagged at commit `92724465` — 8 commits past the
+`67366f8b` content this file originally described as "3.7.0," none of them
+covered by the section below (see "3.7.0" heading further down for the exact
+8). The latest published release before it was `v3.6.9` (2026-11-25). Notes
+for tagged versions are in the GitHub Releases, not here. The `Unreleased`
+section below lists a selection of changes on `main` after `v3.6.7`: entries
+that were already in this file at the `v3.6.9` tag shipped in 3.6.8 or 3.6.9,
+and the entries added above them since then shipped in 3.7.0 at `67366f8b`,
+plus the 8 past it, listed below. Changes merged after that (listed under
+"After 3.7.0") are **not** in the released 3.7.0 and first ship in the next
+release.
 
-## After 3.7.0 (not yet released)
+## After 3.7.0 (not in the 2026-12-21 release)
 
-Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
-3.7.0. None of them has been run in a released build.
+Merged into `main` on 2026-12-21, after the commit (`92724465`) actually
+tagged and released as 3.7.0. They are not in 3.7.0. None of them has been run
+in a released build.
 
 - Privacy Shield look-away sensitivity: choose Strict, Balanced, Relaxed or
   Custom in the Privacy Shield card. Balanced is the new default on a PC that
@@ -41,6 +47,62 @@ Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
   documents are indexed first. Files left out and the share indexed are shown in
   the status. See [PERFORMANCE.md](PERFORMANCE.md#content-index-size) for measured sizes.
 
+- **Removed: the Investigator button.** WinCommander no longer downloads,
+  installs, updates or opens the separate Investigator application. A copy
+  installed by an earlier version is left on the PC; uninstalling WinCommander
+  removes it. Licences and Investigator mode are unchanged.
+- Secure delete (Explorer menu and in-app): a read-only folder, or a folder
+  with a read-only subfolder, is now removed. Before, its files were erased,
+  the folder itself was left behind, and the Explorer menu showed no message.
+- **Removed: the old built-in flow engine. Rules saved in it stop working.**
+  This covers its hotkey, schedule, file, webhook, network, camera, signal and
+  monitor rules, including any you made yourself. They are not converted. They
+  stay in the settings file, nothing runs them, and the log notes once per
+  launch that they are there. Its local webhook server, flow bundle export and
+  import, and its commands (also in the CLI) are gone. No current screen shows
+  these rules; rules made on the current Flows page are not affected. To keep an old
+  rule, make it again there (Pro). That page has no hotkey, time-schedule, file
+  or webhook trigger. WinCommander no longer changes the Windows lid-close
+  setting; a value set by an earlier version is left as it is.
+- F12 pressed three times still runs the built-in contingency steps, now from a
+  small listener of its own. A saved change to that rule is still read (switched
+  off, another key or count, other steps). A shell-script or HTTP step now stops
+  the run at that step, and a rule moved to another trigger or given conditions
+  is left off. The Ctrl+Shift+Q panic hotkey is unchanged.
+- Flows (Pro): battery, Wi-Fi network and USB device conditions now read the
+  state of the PC, and there are editors for the Wi-Fi and USB ones. A rule
+  whose condition cannot be read does not run, and a warning is logged.
+  **Run now** works: it runs one rule through the same conditions and safety
+  checks as its trigger, and asks first if the rule changes the PC. A saved
+  camera trigger is turned into the matching Privacy Shield trigger; unknown
+  camera events are refused. Wi-Fi names with non-ASCII characters or `?` count
+  as unreadable, and "any USB device" also matches built-in USB devices. Not yet
+  tried on real devices.
+- USB Protection (Pro): a new switch, **Also block removable storage by Windows
+  policy**. It is experimental, off by default, and **not yet tested with real
+  devices** or in an installed build. It asks Windows to deny reading and
+  writing removable disks to every user, trusted drives included, so it cannot
+  be used with the USB allow-list. The switch can be turned on only with Pro, an
+  active licence and USB Protection armed. While a licence is active, an
+  administrator lock refuses changes away from the locked value. The app asks to
+  lift a block it recorded when USB Protection is turned off, or when the
+  licence check answers "not licensed". Lifting needs no licence, and a failed
+  lift is reported. Encrypted volumes mounted as removable drives may be blocked
+  too. Keyboards and mice are not targeted. Whether a drive that is already
+  plugged in loses access at once is not verified.
+- USB Protection (Pro): the **New keyboard approval** switch and its **Approval
+  window** are now saved; before, both were dropped on save. The switch shows
+  the state the approval gate reports, so it reads off after USB Protection is
+  turned off. Not tried in the desktop app or with a real keyboard.
+- Privacy Shield: the detector now asks the runtime installer's Python lookup
+  first. When the app runs elevated, it starts only a Python that passes the
+  installer's trust check. A PC whose only Python 3.12 is a per-user install
+  then reports the AI runtime as unavailable; installing or repairing the AI
+  runtime sets up a machine-wide Python. If a machine-wide and a per-user Python
+  both exist, the machine-wide one is used and may need a runtime repair.
+- USB wipe approval (library code only, no behaviour change): the shared library
+  can now issue and check a token that names the wipe scope, and has a device id
+  type derived from the firmware system UUID. Nothing in the app calls it yet.
 - Local service: connections that have not yet sent Hello are now counted per
   account, before a global slot is taken. The caps are the ones that apply
   after Hello (8 connections, 16 for an elevated or SYSTEM account). The global
@@ -56,7 +118,19 @@ Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
   same files. The set covers 64-bit Python 3.12 only; other setups fail instead
   of installing unpinned packages. Installing one package now installs the whole
   set, which can change versions already in that Python (for example NumPy 2.x
-  to 1.26.4). Python itself still comes from winget.
+  to 1.26.4). Python itself is not pinned (next entry).
+- Privacy Shield runtime install: an existing Python 3.12 is used only if the
+  interpreter, the folders above it, its library folders and the libraries
+  beside it can be changed only by SYSTEM, Administrators or TrustedInstaller,
+  and the interpreter has a valid Python Software Foundation signature.
+  Otherwise the installer installs Python machine-wide with winget. A per-user
+  Python install is not used by this step.
+- RAM-disk engine installer: it now runs only if the signer's common name is
+  exactly the expected publisher name, and the signature is valid.
+- Wording only, no behaviour change: secure delete, crypto-erase, lockdown and
+  cleanup texts no longer promise that data can never be recovered. They say
+  that overwriting is best effort on SSDs, and that backups, shadow copies or a
+  saved recovery key may still hold or unlock the data.
 - Reboot-to-USB wipe trigger: the targets and the arming flags are read once
   when the trigger fires, and the stages run on a blocking thread.
 - Duplicate finder: a new scan removes workspaces left by interrupted scans. A
@@ -83,14 +157,21 @@ Merged into `main` on 2026-12-21, after the 3.7.0 content. They are not in
   or that was interrupted, can still be restored or cancelled. The reason text
   is not yet shown in the interface.
 - Release and tests (no product code): the release check now expects the 3.7.0
-  scheduled task names; new fixture tests cover the RAM-disk installer signer check, the
-  update-restart policy and the Privacy Shield package lock.
+  scheduled task names; new fixture tests cover the RAM-disk installer signer
+  check, the Python trust check, the update-restart policy and the Privacy
+  Shield package lock. Three unused GitHub workflow files were deleted.
 - Documentation updated before 3.7.0 (managed deployment, policy, links).
 
-## 3.7.0 (not yet released)
+## 3.7.0 (released 2026-12-21)
 
-The main changes after `0739a9f9` (2026-12-08). Fixes that also appear under
-Unreleased below are described there in more detail.
+The main changes after `0739a9f9` (2026-12-08), through `67366f8b`. Fixes that
+also appear under Unreleased below are described there in more detail. The
+commit actually tagged and released as `v3.7.0` is `92724465`, 8 commits past
+`67366f8b` — Vault access repair, the System Cleaner install hash check,
+machine-state-lock access scope, duplicate-finder profile checks, Privacy
+Shield capture retention and the detector stop path, the pre-Hello
+pipe-connection limiter, and read-only-folder shred — not itemized separately
+below; Pro's compatibility check ran against `67366f8b`, not against these 8.
 
 - Active Directory rollout: `--provision` runs an unattended update, Pro
   install, licence activation and enrolment from a shared folder.
@@ -117,6 +198,11 @@ Unreleased below are described there in more detail.
 
 ## Unreleased
 
+- On an enrolled PC, content rules that your organisation publishes through
+  Fleet now start the clipboard watcher even when the PC's own switch is off.
+  In that state it notifies and reports, and never changes the clipboard;
+  [TRANSPARENCY.md](TRANSPARENCY.md) section 6.1 has the details.
+- A policy applied by Fleet in the background now reaches open windows at once.
 - Uninstall now also removes the Fleet policy values it used to leave under
   `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy`, the `HiddenMode` and
   `CalculatorMode` flags under `HKLM\SOFTWARE\WinCommander`, and a Start Menu or
