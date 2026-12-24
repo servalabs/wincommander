@@ -15,7 +15,7 @@ import type { AppSettings, QuickMountSlot } from "../types/settings";
 import useVisibility from "../hooks/useVisibility";
 import useEntitlements from "../hooks/useEntitlements";
 import useBorrowedActive from "../hooks/useBorrowedActive";
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { lazy, memo, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openFilePicker } from "@tauri-apps/plugin-dialog";
@@ -26,6 +26,8 @@ import VaultOperationNotice, { type VaultNoticeTone } from "./shared/VaultOperat
 import { vaultMountResultConfirmed } from "@/panels/fleet/vaultOperationConfirmation";
 import { runOperation } from "../context/OperationContext";
 import { displayEraseDetail } from "../lib/cryptoEraseReceipt";
+import { isFeatureShown } from "../lib/rolloutPolicy";
+import { useRolloutAccess } from "../lib/rolloutStore";
 import { DESTRUCT_STEPS, isStepEnabled } from "../types/lockdownSteps";
 import { sidebarHiddenActions, DEFAULT_BORROWED_EXTRAS } from "../lib/visibilityDefaults";
 import { requestDestructiveCapability } from "../hooks/destructiveAuthz";
@@ -36,6 +38,9 @@ import { createVaultStatusRefresh } from "../lib/vaultStatusRefresh";
 import { changeQuickMountSlot } from "../lib/quickMountSlots";
 import { canOpenQuickMountDrive, quickMountExplorerTarget, quickMountExplorerTargetForDrive, openQuickMountIfEnabled, type QuickMountExplorerTarget } from "../lib/quickMountObservation";
 import { vaultMountResultLabel, type VaultAuthorizedEntry } from "../panels/fleet/vaultAccessTypes";
+import useVaultFileActions from "../hooks/useVaultFileActions";
+import { rowVaultFileActions } from "../lib/vaultFileActions";
+import { vaultPathKey } from "../lib/vaultRename";
 import './RightSidebar.css';
 
 // The service can add a preferred mount letter without exposing a container
@@ -119,7 +124,9 @@ function ActionBtn({ icon, className, intent, loading, disabled, onClick, ariaLa
     );
 }
 
-export default function RightSidebar() {
+export default memo(RightSidebar);
+
+function RightSidebar() {
     const {
         refreshVault,
         encryptionStatus,
@@ -146,6 +153,7 @@ export default function RightSidebar() {
         getEncryptionPartitions,
         openQuickMountDrive,
         safePastePrepare,
+        releaseOrphanedVaultDriveLetters,
     } = useBackend();
 
     const visibility = useVisibility();
@@ -172,8 +180,13 @@ export default function RightSidebar() {
     // while Lockdown is off. If the user opts in, reveal the regular control
     // for the rest of the tour even when a sidebar visibility preference had
     // hidden it; the preference resumes as soon as the tour closes.
-    const showLockdownControl = lockdownVisibleInRail && (!hiddenActions.has("lockdown") || lockdownChoiceTourActive);
-    const showLockdownImpression = lockdownChoiceTourActive && !lockdownVisibleInRail;
+    // Policy (HideLockdown / HideShred) outranks the person's own rail choices; an administrator
+    // session shows them again.
+    const rollout = useRolloutAccess();
+    const lockdownAllowedByPolicy = isFeatureShown(rollout, "lockdown");
+    const shredAllowedByPolicy = isFeatureShown(rollout, "shred");
+    const showLockdownControl = lockdownAllowedByPolicy && lockdownVisibleInRail && (!hiddenActions.has("lockdown") || lockdownChoiceTourActive);
+    const showLockdownImpression = lockdownAllowedByPolicy && lockdownChoiceTourActive && !lockdownVisibleInRail;
     // Do not wait for the delayed dependency/vault probes before making the
     // emergency control available. Both backend operations are idempotent and
     // report an empty/not-installed state safely, while the old probe-derived
@@ -242,6 +255,12 @@ export default function RightSidebar() {
         () => appSettings?.app?.vault?.quickMountSlots ?? [],
         [appSettings?.app?.vault?.quickMountSlots],
     );
+    const { actions: vaultFileActions, dialogs: vaultFileDialogs } = useVaultFileActions();
+    const qmSelectedSlot = quickMountSlots[qmSelectedIdx];
+    // Both actions work on a dismounted vault file, never a partition.
+    const qmFileActions = qmSelectedSlot && qmSelectedSlot.targetType !== 'partition'
+        ? rowVaultFileActions(vaultFileActions, Boolean(encryptionStatus?.volumes?.some(volume => volume.path && vaultPathKey(volume.path) === vaultPathKey(qmSelectedSlot.filePath))))
+        : null;
 
     const [fleetVaultsUnavailable, setFleetVaultsUnavailable] = useState(false);
     const fleetVaultRefresh = useMemo(() => createVaultStatusRefresh<FleetQuickMountEntry[]>(
@@ -329,7 +348,13 @@ export default function RightSidebar() {
         setQmFeedback('');
         setQmMountedTarget(null);
         try {
-            const result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            let result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            if (result.state !== 'mounted' && result.reason === 'engine_drive_letter_unavailable') {
+                // A stale global drive-letter reservation (e.g. left by another signed-out
+                // Windows account) can block this letter even though it is otherwise free.
+                const cleanup = await releaseOrphanedVaultDriveLetters();
+                if (cleanup.success) result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            }
             if (result.state === 'mounted') {
                 const confirmed = await refreshFleetVaults();
                 if (!confirmed || !vaultMountResultConfirmed(result, confirmed)) throw new Error('vault_mount_readback_unconfirmed');
@@ -361,7 +386,7 @@ export default function RightSidebar() {
             setFleetVaultMounting(false);
             qmOperation.current = false;
         }
-    }, [fleetVaultEntryId, qmBusy, fleetVaultNeedsCleanup, fleetVaultPassword, mountFleetVaultEntry, refreshFleetVaults, refreshVault, setQmFeedback, explorerPreference.enabled, openQuickMountTarget]);
+    }, [fleetVaultEntryId, qmBusy, fleetVaultNeedsCleanup, fleetVaultPassword, mountFleetVaultEntry, releaseOrphanedVaultDriveLetters, refreshFleetVaults, refreshVault, setQmFeedback, explorerPreference.enabled, openQuickMountTarget]);
 
     const handleFleetVaultCleanup = useCallback(async () => {
         if (!fleetVaultEntryId || qmBusy || qmOperation.current) return;
@@ -1123,7 +1148,7 @@ export default function RightSidebar() {
                         Opens the shred dialog which accepts files AND folders,
                         single or multiple. Borrow-mode visibility follows the
                         Secret Settings table (hidden by default). */}
-                    {!hiddenActions.has("delete") && (
+                    {shredAllowedByPolicy && !hiddenActions.has("delete") && (
                     <div className="action-item" data-tip="Secure file/folder deletion">
                         <ActionBtn
                             className="action-btn"
@@ -1489,6 +1514,25 @@ export default function RightSidebar() {
                                                     onClick={() => handleQmRemoveSlot(qmSelectedIdx)}>
                                                     <Icon icon="cross" size={12} />
                                                 </button>
+                                                {/* Each action closes Quick Mount first so the vault dialog owns focus. */}
+                                                {qmFileActions && qmSelectedSlot && (
+                                                    <span className="inline-flex gap-[6px]">
+                                                        <button type="button" className="qm-slot-edit-btn" title="Change Password"
+                                                            aria-label="Change this vault's password" disabled={qmBusy}
+                                                            onClick={() => { setQmOpen(false); qmFileActions.changePassword({ path: qmSelectedSlot.filePath }); }}>
+                                                            <Icon icon="key" size={12} />
+                                                        </button>
+                                                        <button type="button" className="qm-slot-edit-btn" title="Rename"
+                                                            aria-label="Rename this vault file" disabled={qmBusy}
+                                                            onClick={() => {
+                                                                setQmOpen(false);
+                                                                // The shortcut stores the file path, so it follows the renamed file.
+                                                                qmFileActions.rename({ path: qmSelectedSlot.filePath, onRenamed: path => void patchQmSlots(qmSelectedSlot, { ...qmSelectedSlot, filePath: path }) });
+                                                            }}>
+                                                            <Icon icon="annotation" size={12} />
+                                                        </button>
+                                                    </span>
+                                                )}
                                                 {!explorerPreference.enabled && qmMountedTarget && canOpenQuickMountDrive(encryptionStatus, vaultStatusError, qmMountedTarget.drive, quickMountSlots[qmSelectedIdx]?.filePath, qmMountedTarget) && (
                                                     <button type="button" className="qm-btn qm-btn--primary qm-explorer-btn" disabled={qmBusy}
                                                         onClick={() => void openQuickMountTarget(qmMountedTarget)}>
@@ -1535,6 +1579,7 @@ export default function RightSidebar() {
                         )}
                     </DialogContent>
             </Dialog>
+            {vaultFileDialogs}
 
             {/* Lockdown countdown popup — shown only when armed from the sidebar
                 CLICK (the hotkey path stays popup-less). Click ABORT, the rail

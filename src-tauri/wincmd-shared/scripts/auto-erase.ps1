@@ -25,9 +25,9 @@
 #
 # Naming
 # ------
-# `SL-SW-<code>` for SYSTEM; `SL-UW-<code>-<SID>` for a user. Legacy
-# WinCommander_AutoErase/System_AutoErase names are migrated after ownership
-# validation. The task action and description remain inspectable and attributed.
+# `\WinCommander\WinCommander Cleanup <code> <category>` for SYSTEM, with a
+# trailing owner hash for a user. Earlier names (SM-*, SL-*, WinCommander_AutoErase)
+# are migrated after ownership validation. The task action and description remain inspectable and attributed.
 
 # Self-contained single-pass durable secure-erase functions prepended to every
 # scheduled task script (NIST SP 800-88: one RNG pass clears magnetic media;
@@ -47,7 +47,23 @@ $script:AutoEraseCoverageIncomplete = $false
 # needs admin (writes HKLM PendingFileRenameOperations) and degrades to a
 # counted failure when unelevated.
 if (-not ([System.Management.Automation.PSTypeName]'WcAutoErase.Native').Type) {
-    try { Add-Type -Namespace WcAutoErase -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileEx(string a, string b, int dwFlags);' } catch {}
+    # PowerShell converts $null to "" for string arguments, and MoveFileEx treats
+    # "" as a rename target; ScheduleDelete passes the NULL that requests deletion.
+    try { Add-Type -Namespace WcAutoErase -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileEx(string a, string b, int dwFlags); public static bool ScheduleDelete(string path) { return MoveFileEx(path, null, 4); }' } catch {}
+}
+function Test-AutoEraseFileHeld($Exception) {
+    # Sharing (32) / lock (33) violations, or access denied on a file the kernel
+    # holds open (e.g. an active trace log): Windows can delete it at restart.
+    $e = $Exception
+    while ($e) {
+        if ($e -is [System.IO.IOException] -and (($e.HResult -band 0xFFFF) -in 32, 33)) { return $true }
+        if ($e -is [System.UnauthorizedAccessException]) { return $true }
+        $e = $e.InnerException
+    }
+    return $false
+}
+function Request-AutoEraseRestartDelete([string]$Path) {
+    try { return [bool](('WcAutoErase.Native' -as [type]) -and [WcAutoErase.Native]::ScheduleDelete($Path)) } catch { return $false }
 }
 function Assert-AutoEraseAncestors {
     param([string]$Path)
@@ -63,6 +79,13 @@ function Assert-AutoEraseAncestors {
 function Erase-OneFile($p) {
     try { $f = Get-Item -LiteralPath $p -Force -ErrorAction Stop }
     catch [System.Management.Automation.ItemNotFoundException] { $Error.RemoveAt(0); return $false }
+    catch [System.UnauthorizedAccessException] {
+        # The kernel denies even metadata reads on some live files (e.g. an
+        # active trace log): delete at restart, or leave it as a coverage limit.
+        if ($Error.Count -gt 0) { $Error.RemoveAt(0) }
+        if (Request-AutoEraseRestartDelete $p) { $script:AutoEraseDeferred++ } else { $script:AutoEraseCoverageIncomplete = $true }
+        return $false
+    }
     catch { $script:AutoEraseFailed++; return $false }
     if (-not $f -or $f.PSIsContainer) { return $false }
     if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { $script:AutoEraseFailed++; return $false }
@@ -87,7 +110,19 @@ function Erase-OneFile($p) {
             # reach the disk before the GUID-rename + delete; a bare .Flush()
             # only empties the .NET buffer to the OS cache.
             $s.Flush($true)
-        } catch { $script:AutoEraseFailed++; return $false } finally {
+        } catch {
+            # A file another process (or the kernel) holds open cannot be
+            # overwritten now; Windows deletes it at restart instead. The handled
+            # error must not be counted again by the wrapper's $Error check.
+            $held = Test-AutoEraseFileHeld $_.Exception
+            $kernelHeld = $null -ne ($_.Exception, $_.Exception.InnerException | Where-Object { $_ -is [System.UnauthorizedAccessException] })
+            if ($Error.Count -gt 0) { $Error.RemoveAt(0) }
+            if ($held -and (Request-AutoEraseRestartDelete $p)) { $script:AutoEraseDeferred++ }
+            # A live kernel trace log refuses even a restart delete while its session runs.
+            elseif ($kernelHeld) { $script:AutoEraseCoverageIncomplete = $true }
+            else { $script:AutoEraseFailed++ }
+            return $false
+        } finally {
             if ($s) { try { $s.Close(); $s.Dispose() } catch {} }
             try { $rng.Dispose() } catch {}
         }
@@ -107,11 +142,7 @@ function Erase-OneFile($p) {
     catch { $script:AutoEraseFailed++; return $false }
     # Still on disk — a running process holds a handle. Fall back to a
     # delete-on-next-reboot so the trace is not left behind indefinitely.
-    try {
-        if (('WcAutoErase.Native' -as [type]) -and [WcAutoErase.Native]::MoveFileEx($target, $null, 4)) {
-            $script:AutoEraseDeferred++; return $false
-        }
-    } catch {}
+    if (Request-AutoEraseRestartDelete $target) { $script:AutoEraseDeferred++; return $false }
     $script:AutoEraseFailed++
     return $false
 }
@@ -323,6 +354,18 @@ function Remove-WCWlanEntry {
     Initialize-WCWlanNative
     [WcCleanup.Wlan]::Delete($InterfaceId, $Name)
 }
+function Test-WCWlanNotInstalled {
+    # Only a PC whose WLAN service is absent or not running AND that has no
+    # stored profile files is verifiably free of Wi-Fi profiles; a missing
+    # adapter alone is not proof, because profiles of a removed adapter remain
+    # on disk.
+    $service = Get-Service -Name 'WlanSvc' -ErrorAction SilentlyContinue
+    if ($service -and $service.Status -eq 'Running') { return $false }
+    $store = Join-Path $env:ProgramData 'Microsoft\Wlansvc\Profiles'
+    try { return -not @(Get-ChildItem -LiteralPath $store -Recurse -File -Force -ErrorAction Stop).Count }
+    catch [System.Management.Automation.ItemNotFoundException] { return $true }
+    catch { return $false }
+}
 function Assert-WCWlanSnapshot {
     param($Snapshot)
     if ($null -eq $Snapshot -or [int]$Snapshot.InterfaceCount -le 0 -or $null -eq $Snapshot.Interfaces -or $null -eq $Snapshot.Profiles -or
@@ -342,6 +385,9 @@ function Assert-WCWlanSnapshot {
 function Invoke-WCWlanClear {
     param([string]$Name = '')
     $removed = 0; $failed = 0; $targets = @(); $coverageIncomplete = $false
+    if ($Name -eq '' -and (Test-WCWlanNotInstalled)) {
+        return @{ ok = $true; status = 'complete'; targeted = 0; removed = 0; failed = 0; coverageIncomplete = $false; stdout = 'ok: removed=0 failed=0; Wi-Fi is not installed' }
+    }
     try {
         $initial = Get-WCWlanSnapshot
         Assert-WCWlanSnapshot $initial
@@ -1255,14 +1301,6 @@ Erase-OneFile (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Default.
 if (`$LASTEXITCODE -ne 0) { throw 'RDP credential read-back is unavailable.' }
 if (@(`$credentials | Where-Object { `$_ -match '(?i)target=TERMSRV/' }).Count) { throw 'RDP history was cleared, but saved credentials were preserved. Cleanup is partial.' }
 "@
-    'eventLogs'         = @"
-try { `$logs = @(Get-WinEvent -ListLog * -Force -ErrorAction Stop) }
-catch { `$script:AutoEraseFailed++; `$logs = @() }
-`$logs | Where-Object { `$_.RecordCount -gt 0 } | ForEach-Object {
-    try { [System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog(`$_.LogName) }
-    catch { `$script:AutoEraseFailed++ }
-}
-"@
     'recentFiles'       = @"
 Get-AutoEraseFiles -Path "`$env:APPDATA\Microsoft\Windows\Recent" -Recurse | ForEach-Object { Erase-OneFile `$_.FullName }
 Get-AutoEraseDirectories -Path "`$env:APPDATA\Microsoft\Windows\Recent" | Where-Object { `$_.Name -notin 'AutomaticDestinations','CustomDestinations' } | ForEach-Object { Erase-Dir `$_.FullName }
@@ -1490,14 +1528,14 @@ foreach ($drive in $drives) {
     $script:AutoEraseRemoved++
 }
 '@
-    'ntfsJournals'      = "`$fsTool = 'fs' + 'util'; Get-Volume -ErrorAction Stop | Where-Object { `$_.DriveLetter -and `$_.FileSystem -eq 'NTFS' } | ForEach-Object { & `$fsTool usn deletejournal /d (`$_.DriveLetter + ':') 2>`$null | Out-Null; if (`$LASTEXITCODE -ne 0) { `$script:AutoEraseFailed++ } }"
     'recycleBin'        = @"
 `$drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { `$_.DriveType -in 'Fixed','Removable' -and `$_.IsReady }
 foreach (`$drv in `$drives) {
     `$binRoot = Join-Path `$drv.RootDirectory.FullName '`$Recycle.Bin'
     if (Test-Path -LiteralPath `$binRoot) {
-        Get-ChildItem -LiteralPath `$binRoot -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            Get-ChildItem -LiteralPath `$_.FullName -Force -ErrorAction SilentlyContinue |
+        # Other accounts' bins are not readable here and are out of this run's scope.
+        Get-ChildItem -LiteralPath `$binRoot -Directory -Force -ErrorAction Ignore | ForEach-Object {
+            Get-ChildItem -LiteralPath `$_.FullName -Force -ErrorAction Ignore |
                 Where-Object { `$_.Name -like '`$I*' -or `$_.Name -like '`$R*' } |
                 ForEach-Object {
                     if (`$_.PSIsContainer) { Erase-Dir `$_.FullName } else { Erase-OneFile `$_.FullName | Out-Null }
@@ -1507,7 +1545,9 @@ foreach (`$drv in `$drives) {
     # Refresh the shell's Recycle Bin state only after recoverable content and
     # metadata have been overwritten. Calling this first would unlink the files
     # before Erase-OneFile could reach them.
-    try { Clear-RecycleBin -DriveLetter `$drv.Name.TrimEnd('\').TrimEnd(':') -Force -ErrorAction SilentlyContinue } catch {}
+    # Ignore (not SilentlyContinue): an already-empty bin reports an error that
+    # would otherwise mark the whole scheduled run as failed.
+    try { Clear-RecycleBin -DriveLetter `$drv.Name.TrimEnd('\').TrimEnd(':') -Force -ErrorAction Ignore } catch { if (`$Error.Count -gt 0) { `$Error.RemoveAt(0) } }
 }
 "@
 
@@ -1714,7 +1754,34 @@ foreach (`$pattern in `$officePatterns) {
 "@
     'embeddedWebCache'   = @"
 `$script:AutoEraseCoverageIncomplete = `$true
-Get-AutoEraseDirectories -Path "`$env:LOCALAPPDATA" -Recurse -Filter 'EBWebView' -Depth 4 | ForEach-Object { Erase-Dir `$_.FullName }
+# Find WebView profiles to depth 4 without following links: %LOCALAPPDATA%
+# holds Windows' legacy junctions (e.g. 'Application Data'), which must be
+# skipped rather than abort the run. WinCommander's own profile holds this
+# app's interface state and is never cleared.
+`$pending = [Collections.Generic.Queue[object]]::new()
+`$pending.Enqueue(@{ path = `$env:LOCALAPPDATA; depth = 0 })
+while (`$pending.Count) {
+    `$current = `$pending.Dequeue()
+    foreach (`$directory in @(Get-ChildItem -LiteralPath `$current.path -Directory -Force -ErrorAction Ignore)) {
+        if (`$directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if (`$directory.Name -eq 'EBWebView') {
+            if ((Split-Path `$current.path -Leaf) -like 'com.servalabs.*') { continue }
+            # A running WebView host would break if its profile were deleted
+            # piecemeal, so an in-use profile is removed at restart as a whole.
+            `$lock = Join-Path `$directory.FullName 'lockfile'
+            `$inUse = `$false
+            if (Test-Path -LiteralPath `$lock) {
+                try { ([IO.File]::Open(`$lock, 'Open', 'ReadWrite', 'None')).Dispose() }
+                catch { `$inUse = Test-AutoEraseFileHeld `$_.Exception; if (`$Error.Count -gt 0) { `$Error.RemoveAt(0) } }
+            }
+            if (-not `$inUse) { Erase-Dir `$directory.FullName; continue }
+            `$entries = @(Get-ChildItem -LiteralPath `$directory.FullName -Recurse -Force -ErrorAction Stop)
+            if (@(`$entries | Where-Object { `$_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { `$script:AutoEraseFailed++; continue }
+            `$ordered = @(`$entries | Where-Object { -not `$_.PSIsContainer }) + @(`$entries | Where-Object { `$_.PSIsContainer } | Sort-Object { `$_.FullName.Length } -Descending) + @(`$directory)
+            foreach (`$entry in `$ordered) { if (Request-AutoEraseRestartDelete `$entry.FullName) { `$script:AutoEraseDeferred++ } else { `$script:AutoEraseFailed++ } }
+        } elseif (`$current.depth -lt 4) { `$pending.Enqueue(@{ path = `$directory.FullName; depth = `$current.depth + 1 }) }
+    }
+}
 "@
     'p2pUpdateCache'     = @"
 Invoke-AutoEraseWithServices -Names DoSvc -Body {
@@ -1732,17 +1799,23 @@ if (Test-Path `$racDir) {
 "@
     'remoteAccessLogs' = @'
 $script:AutoEraseCoverageIncomplete = $true
-$roots = @(
-    (Join-Path $env:APPDATA 'TeamViewer'),
-    (Join-Path $env:APPDATA 'AnyDesk'),
-    (Join-Path $env:ProgramData 'AnyDesk'),
-    (Join-Path $env:APPDATA 'RealVNC'),
-    (Join-Path $env:LOCALAPPDATA 'Google\Chrome Remote Desktop')
+# Same sources and patterns as the Remote Access Logs scan.
+$common = @('Connections*.txt', '*.trace', '*.log')
+$anyDesk = @('Connections*.txt', 'connection_trace*.txt', '*.trace', '*.log')
+$sources = @(
+    @{ path = (Join-Path $env:APPDATA 'TeamViewer'); patterns = $common; recurse = $true },
+    @{ path = (Join-Path $env:ProgramData 'TeamViewer'); patterns = $common; recurse = $true },
+    @{ path = (Join-Path $env:APPDATA 'AnyDesk'); patterns = $anyDesk; recurse = $true },
+    @{ path = (Join-Path $env:ProgramData 'AnyDesk'); patterns = $anyDesk; recurse = $true },
+    @{ path = (Join-Path $env:APPDATA 'RealVNC'); patterns = $common; recurse = $true },
+    @{ path = (Join-Path $env:LOCALAPPDATA 'Google\Chrome Remote Desktop'); patterns = $common; recurse = $true }
 )
-foreach ($root in $roots) {
-    foreach ($pattern in @('Connections*.txt', '*.trace', '*.log')) {
-        Get-AutoEraseFiles -Path $root -Filter $pattern -Recurse | ForEach-Object { Erase-OneFile $_.FullName | Out-Null }
-    }
+foreach ($programRoot in @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | Select-Object -Unique)) {
+    $sources += @{ path = (Join-Path $programRoot 'TeamViewer'); patterns = $common; recurse = $false }
+}
+foreach ($source in $sources) {
+    $files = foreach ($pattern in $source.patterns) { Get-AutoEraseFiles -Path $source.path -Filter $pattern -Recurse:$source.recurse }
+    Erase-FileSet @($files | Where-Object { $_ })
 }
 '@
     'gameLauncherLogs' = @'
@@ -1828,14 +1901,6 @@ foreach ($root in @(
     if ($null -ne (Get-AutoEraseRegistryItem $root)) {
         Get-ChildItem -LiteralPath $root -ErrorAction Stop | ForEach-Object { Erase-RegistryTree $_.PSPath }
     }
-}
-'@
-    'shadowCopies' = @'
-$shadows = @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop)
-foreach ($shadow in $shadows) {
-    Remove-CimInstance -InputObject $shadow -ErrorAction Stop
-    if (@(Get-CimInstance Win32_ShadowCopy -Filter ("ID='" + $shadow.ID.Replace("'", "''") + "'") -ErrorAction Stop).Count) { throw 'Shadow copy deletion could not be verified.' }
-    $script:AutoEraseRemoved++
 }
 '@
     'amcache' = @'
@@ -1936,8 +2001,21 @@ Get-AutoEraseDirectories -Path (Join-Path $env:APPDATA 'JetBrains') | ForEach-Ob
 '@
     'sshState' = @'
 try {
-    if ((Invoke-WCSshAdd -Option '-D') -ne 0) { throw 'SSH agent identities could not be removed.' }
-    if ((Invoke-WCSshAdd -Option '-l') -ne 1) { throw 'SSH agent cleanup could not be verified.' }
+    # ssh-add -l: 0 = identities loaded, 1 = agent empty, 2 = no agent reachable.
+    # A stopped or disabled Windows agent (the default) holds nothing to clear.
+    try { $listed = Invoke-WCSshAdd -Option '-l' }
+    catch {
+        if ($_.Exception.Message -notmatch 'tooling is unavailable') { throw }
+        if ($Error.Count -gt 0) { $Error.RemoveAt(0) }
+        $listed = 1
+    }
+    if ($listed -eq 0) {
+        if ((Invoke-WCSshAdd -Option '-D') -ne 0) { throw 'SSH agent identities could not be removed.' }
+        if ((Invoke-WCSshAdd -Option '-l') -ne 1) { throw 'SSH agent cleanup could not be verified.' }
+    } elseif ($listed -ne 1) {
+        $service = if (-not $env:SSH_AUTH_SOCK) { Get-Service -Name 'ssh-agent' -ErrorAction Ignore } else { $null }
+        if ($service -and $service.Status -eq 'Running') { throw 'SSH agent state could not be read.' }
+    }
 } catch { $script:AutoEraseFailed++ }
 try {
     $knownHosts = Join-Path $env:USERPROFILE '.ssh\known_hosts'
@@ -2000,10 +2078,23 @@ $cache = @(& nbtstat.exe -c 2>&1)
 if ($LASTEXITCODE -ne 0 -or @($cache | Where-Object { $_ -match '<[0-9A-Fa-f]{2}>' }).Count) { throw 'NetBIOS-cache cleanup could not be verified.' }
 '@
     'geolocationCache' = @'
-# Location consent metadata is displayed by the scan but not cleared here.
-$script:AutoEraseCoverageIncomplete = $true
 Invoke-AutoEraseWithServices -Names lfsvc -Body {
     Erase-FileSet @(Get-AutoEraseFiles -Path (Join-Path $env:ProgramData 'Microsoft\Windows\LfSvc') -Recurse)
+}
+# Per-app location use (LastUsedTimeStart/Stop) lives in each user's hive; this
+# task runs as SYSTEM, so clear it in every loaded user hive. The 'Value'
+# entries are the users' location permissions and are kept. A profile whose
+# hive is not loaded (user signed out) cannot be reached: limited coverage.
+$profiles = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop |
+    Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' })
+foreach ($profile in $profiles) {
+    $sid = $profile.PSChildName
+    $consent = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location"
+    if (-not (Test-Path -LiteralPath "Registry::HKEY_USERS\$sid")) { $script:AutoEraseCoverageIncomplete = $true; continue }
+    if (-not (Test-Path -LiteralPath $consent)) { continue }
+    foreach ($key in @(Get-ChildItem -LiteralPath $consent -Recurse -ErrorAction Stop)) {
+        Erase-RegistryValues -Path $key.PSPath -NamePattern 'LastUsedTime*'
+    }
 }
 '@
     'vpnPhonebooks' = @'
@@ -2038,7 +2129,7 @@ $script:AutoEraseProtectedCategories = @(
 # never create these tasks, even when a client bypasses the UI. Keep this list
 # in sync with MANUAL_ONLY_SCHEDULE_IDS in cleanupManualPolicy.ts.
 $script:AutoEraseManualOnlyCategories = @(
-    'connectivityHistory', 'shadowCopies', 'amcache', 'searchIndex', 'srumData', 'recallDb',
+    'connectivityHistory', 'amcache', 'searchIndex', 'srumData', 'recallDb',
     'dockerDesktopData', 'virtualMachineArtifacts', 'developerCaches', 'networkWizardHistory', 'werHistory', 'stickyNotes', 'oneDriveMetadata',
     'spotlightCache', 'fontCache', 'legacyIconCache', 'gameCaptures', 'photosCache', 'xboxCache',
     'communicationCaches', 'editorHistory', 'sshState', 'remoteAccessLogs', 'passwordManagerCaches',
@@ -2050,21 +2141,36 @@ $script:AutoEraseUnsupportedCategories = [ordered]@{
     inactiveUserProtectionMetadata = 'Requires identity-bound recovery-key authorization.'
     cellularHistory = 'Requires locale-independent mobile-profile APIs.'
     gitActivity = 'Requires typed credential deletion and Git configuration verification.'
-    ntfsJournals = 'Requires the native fixed-volume journal reset, sizing preservation, and identity read-back.'
+}
+# Scheduled clearing of these categories is not part of WinCommander Free. Their
+# category codes stay in $script:AutoEraseCategoryCodes so a task or saved
+# schedule that an earlier version created is still recognized: setting one is
+# skipped (never an error), and the migration disables an existing task.
+$script:AutoEraseRetiredCategories = [ordered]@{
+    eventLogs = 'Scheduled clearing of this category is not part of WinCommander Free.'
+    ntfsJournals = 'Scheduled clearing of this category is not part of WinCommander Free.'
+    shadowCopies = 'Scheduled clearing of this category is not part of WinCommander Free.'
+}
+function New-AutoEraseRetiredResult {
+    param([string]$CategoryId)
+    # One line for the caller's log; the result carries no error.
+    $message = "Skipped '$CategoryId': $($script:AutoEraseRetiredCategories[$CategoryId])"
+    Write-Verbose $message
+    @{ status = 'skipped'; skipped = $true; categoryId = $CategoryId; message = $message }
 }
 function Get-AutoEraseSupportedCategories {
     $all = @($script:AutoEraseScripts.Keys | Where-Object { $_ -notin @('maintenanceTrim','diskCleanup') -and -not $script:AutoEraseUnsupportedCategories.Contains($_) } | ForEach-Object { if ($_ -eq 'clipboard') { 'clipboardHistory' } else { $_ } } | Sort-Object)
     @{
         categories = @($all | Where-Object { $_ -notin $script:AutoEraseProtectedCategories -and $_ -notin $script:AutoEraseManualOnlyCategories })
         schedulableCategories = $all
-        unsupportedCategories = @($script:AutoEraseUnsupportedCategories.Keys | ForEach-Object { @{ categoryId=$_; reason=$script:AutoEraseUnsupportedCategories[$_] } })
+        unsupportedCategories = @(@($script:AutoEraseUnsupportedCategories.Keys | ForEach-Object { @{ categoryId=$_; reason=$script:AutoEraseUnsupportedCategories[$_] } }) + @($script:AutoEraseRetiredCategories.Keys | ForEach-Object { @{ categoryId=$_; reason=$script:AutoEraseRetiredCategories[$_] } }))
     }
 }
 
 $script:AutoEraseSystemCategories = @(
-    'wlanProfiles', 'firewallLog', 'eventLogs', 'eventTranscript', 'servicingLogs', 'deviceInstallLogs',
+    'wlanProfiles', 'firewallLog', 'eventTranscript', 'servicingLogs', 'deviceInstallLogs',
     'usageTraceLogs', 'appLaunchHistory', 'reliabilityHistory', 'defenderHistory', 'maintenanceTrim',
-    'connectivityHistory', 'shadowCopies', 'amcache', 'searchIndex', 'srumData', 'branchCache',
+    'connectivityHistory', 'amcache', 'searchIndex', 'srumData', 'branchCache',
     'neighborCache', 'netbiosCache', 'bitsQueue', 'p2pUpdateCache', 'fontCache', 'geolocationCache'
 )
 $script:AutoEraseHourlyCategories = @(
@@ -2357,12 +2463,16 @@ function Resolve-AutoEraseProfileAccount {
     return $account
 }
 
-# Scheduler names are intentionally compact and live in one owned folder.
-# The mapping is documented in wincommander-pro/docs/engineering/SCHEDULED-TASK-MAP.md.
-$script:SystemMaintenanceTaskPath = '\System Maintenance\'
-$script:SystemMaintenanceTaskFolderPath = '\System Maintenance'
+# Every cleanup task lives in the admin/SYSTEM-only \WinCommander\ folder and
+# names its category. 3.6.x used compact SM-S-*/SM-U-* names under
+# \System Maintenance\; those are recognized only to migrate them here.
+$script:AutoEraseTaskPath = '\WinCommander\'
+$script:AutoEraseTaskFolderSddl = 'D:P(A;CI;FA;;;BA)(A;OI;0x1f019f;;;BA)(A;CI;FA;;;SY)(A;OI;0x1f019f;;;SY)(A;OICI;FR;;;AU)(A;OICIIO;FA;;;CO)'
+$script:LegacyAutoEraseTaskPath = '\System Maintenance\'
+$script:AutoEraseDescriptionPrefix = 'WinCommander scheduled cleanup'
+$script:LegacyAutoEraseDescriptionPrefix = 'System Maintenance scheduled cleanup'
 $script:AutoEraseCategoryCodes = [ordered]@{
-    maintenanceTrim = '01'; clipboard = '02'; rdpHistory = '03'; eventLogs = '04'
+    maintenanceTrim = '01'; clipboard = '02'; rdpHistory = '03'; eventLogs = '04'  # eventLogs, ntfsJournals, shadowCopies: retired, codes kept
     recentFiles = '05'; jumpLists = '06'; psHistory = '07'; dnsCache = '08'
     browserFootprints = '09'; prefetchFiles = '10'; shellBags = '11'; usbHistory = '12'
     execCache = '13'; wlanProfiles = '14'; netDrives = '15'; ntfsJournals = '16'
@@ -2399,39 +2509,56 @@ function Get-AutoEraseOwnerCode {
     finally { $hash.Dispose() }
 }
 
-function Initialize-SystemMaintenanceTaskFolder {
+function Initialize-AutoEraseTaskFolder {
     try {
         $service = New-Object -ComObject Schedule.Service
         $service.Connect()
-        $root = $service.GetFolder('\')
-        try { [void]$service.GetFolder($script:SystemMaintenanceTaskFolderPath) }
-        catch { [void]$root.CreateFolder('System Maintenance', $null) }
+        $folderPath = $script:AutoEraseTaskPath.TrimEnd('\')
+        try { $folder = $service.GetFolder($folderPath) } catch { $folder = $null }
+        # A pre-existing folder may carry a standard user's permissive ACL.
+        if ($null -eq $folder) { [void]$service.GetFolder('\').CreateFolder($folderPath.TrimStart('\'), $script:AutoEraseTaskFolderSddl) }
+        else { $folder.SetSecurityDescriptor($script:AutoEraseTaskFolderSddl, 0) }
     } catch {
-        throw "Windows could not prepare the System Maintenance task folder: $($_.Exception.Message)"
+        throw "Windows could not prepare the WinCommander task folder: $($_.Exception.Message)"
     }
 }
 
 function Get-AutoEraseTaskName {
     param([string]$CategoryId, [string]$OwnerSid)
     $code = Get-AutoEraseCategoryCode $CategoryId
+    if ($OwnerSid -eq 'S-1-5-18') { return "WinCommander Cleanup $code $CategoryId" }
+    "WinCommander Cleanup $code $CategoryId $(Get-AutoEraseOwnerCode $OwnerSid)"
+}
+
+function Get-LegacyAutoEraseTaskName {
+    param([string]$CategoryId, [string]$OwnerSid)
+    $code = Get-AutoEraseCategoryCode $CategoryId
     if ($OwnerSid -eq 'S-1-5-18') { return "SM-S-$code" }
     "SM-U-$code-$(Get-AutoEraseOwnerCode $OwnerSid)"
+}
+
+function Get-AutoEraseDescription {
+    param([switch]$ManualOptIn, [switch]$Managed)
+    if ($ManualOptIn) { return "$($script:AutoEraseDescriptionPrefix) v22 (manual opt-in)" }
+    if ($Managed) { return "$($script:AutoEraseDescriptionPrefix) v22 (managed)" }
+    "$($script:AutoEraseDescriptionPrefix) v22"
 }
 
 # Name alone is never ownership proof: require a supported category and our
 # protected script location (or a recognizable historical encoded payload).
 function Get-AutoEraseTaskIdentity {
     param($Task, [switch]$AllowUnknownOwner)
-    if ($Task.TaskPath -notin @('\', $script:SystemMaintenanceTaskPath)) { return $null }
+    if ($Task.TaskPath -notin @('\', $script:AutoEraseTaskPath, $script:LegacyAutoEraseTaskPath)) { return $null }
     $name = [string]$Task.TaskName
     $category = $null
     $oldNames = @{ WinCommander_ClipboardErase = 'clipboard'; WinCommander_RDPErase = 'rdpHistory'; WinCommander_EventLogErase = 'eventLogs' }
     if ($oldNames.ContainsKey($name)) { $category = $oldNames[$name] }
-    foreach ($candidate in $script:AutoEraseScripts.Keys) {
+    foreach ($candidate in @($script:AutoEraseScripts.Keys) + @($script:AutoEraseRetiredCategories.Keys)) {
         $legacyHash = Get-AutoEraseOwnerCode $candidate
         if ($name -match ('^(?:WinCommander|System)_AutoErase_' + [regex]::Escape($candidate) + '(?:_.+)?$') -or
             $name -match ('^SL-(?:SW|UW)-' + $legacyHash + '(?:-S-1-\d+(?:-\d+)+)?$') -or
-            $name -match ('^SM-(?:S|U)-' + (Get-AutoEraseCategoryCode $candidate) + '(?:-[A-F0-9]{8})?$')) {
+            $name -match ('^SM-(?:S|U)-' + (Get-AutoEraseCategoryCode $candidate) + '(?:-[A-F0-9]{8})?$') -or
+            $name -match ('^WinCommander Cleanup ' + (Get-AutoEraseCategoryCode $candidate) + ' ' + [regex]::Escape($candidate) + '(?: [A-F0-9]{8})?$')) {
             $category = $candidate; break
         }
     }
@@ -2449,7 +2576,7 @@ function Get-AutoEraseTaskIdentity {
         try {
             $payload = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
             $owned = $payload.Contains('function Erase-OneFile') -and
-                ($payload.Contains('WinCommander') -or $payload.Contains($script:AutoEraseScripts[$category]))
+                ($payload.Contains('WinCommander') -or ($script:AutoEraseScripts.ContainsKey($category) -and $payload.Contains($script:AutoEraseScripts[$category])))
         } catch { return $null }
     }
     if (-not $owned) { return $null }
@@ -2463,7 +2590,9 @@ function Get-AutoEraseTaskIdentity {
         throw
     }
     $canonical = Get-AutoEraseTaskName $category $sid
-    if (($name.StartsWith('SL-') -or $name.StartsWith('SM-')) -and $name -ne $canonical -and $Task.TaskPath -eq $script:SystemMaintenanceTaskPath) { return $null }
+    # A compact or current-format name encodes its owner; a mismatch is not ours.
+    if ($Task.TaskPath -eq $script:AutoEraseTaskPath -and $name -ne $canonical) { return $null }
+    if (($name.StartsWith('SL-') -or $name.StartsWith('SM-')) -and $name -ne (Get-LegacyAutoEraseTaskName $category $sid) -and $Task.TaskPath -eq $script:LegacyAutoEraseTaskPath) { return $null }
     @{ categoryId = $category; ownerSid = $sid; taskName = $canonical }
 }
 
@@ -2512,6 +2641,7 @@ function Set-AutoEraseScheduleCore {
     if ($CategoryId -in $script:AutoEraseProtectedCategories -and ($ManagedByAutoSet -or -not $AllowDefaultExcluded)) {
         return @{ error = $true; message = "Category '$CategoryId' requires explicit per-card authorization and cannot be auto-set" }
     }
+    if ($script:AutoEraseRetiredCategories.Contains($CategoryId)) { return New-AutoEraseRetiredResult $CategoryId }
     if ($script:AutoEraseUnsupportedCategories.Contains($CategoryId)) { return @{ error=$true; message=$script:AutoEraseUnsupportedCategories[$CategoryId] } }
     if (-not $script:AutoEraseScripts.ContainsKey($CategoryId)) {
         return @{ error = $true; message = "Category '$CategoryId' is not supported for auto-erase" }
@@ -2540,12 +2670,12 @@ function Set-AutoEraseScheduleCore {
         # this owner. Global migration still inspects every owned task.
         $migration = Invoke-AutoEraseMigrationCore -CategoryId $CategoryId -OwnerSid $ownerSid
         if ($migration.error) { throw $migration.message }
-        Initialize-SystemMaintenanceTaskFolder
+        Initialize-AutoEraseTaskFolder
         $taskName = Get-AutoEraseTaskName $CategoryId $ownerSid
         # Enumerate with terminating errors: suppressing a Scheduler access error
         # here could mistake an occupied name for an absent task and force-replace it.
         $existingTasksAtName = @(Get-ScheduledTask -ErrorAction Stop | Where-Object {
-            $_.TaskPath -eq $script:SystemMaintenanceTaskPath -and $_.TaskName -eq $taskName
+            $_.TaskPath -eq $script:AutoEraseTaskPath -and $_.TaskName -eq $taskName
         })
         if ($existingTasksAtName.Count -gt 1) { throw 'The existing task name could not be verified uniquely.' }
         $existing = if ($existingTasksAtName.Count -eq 1) { $existingTasksAtName[0] } else { $null }
@@ -2620,20 +2750,14 @@ function Set-AutoEraseScheduleCore {
             $principal = New-ScheduledTaskPrincipal -UserId $TargetUser -LogonType S4U -RunLevel Highest
         }
 
-        $description = if ($CategoryId -in $script:AutoEraseProtectedCategories) {
-            'System Maintenance scheduled cleanup v22 (manual opt-in)'
-        } elseif ($ManagedByAutoSet) {
-            'System Maintenance scheduled cleanup v22 (managed)'
-        } else {
-            'System Maintenance scheduled cleanup v22'
-        }
-        Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Action $action -Trigger $triggers `
+        $description = Get-AutoEraseDescription -ManualOptIn:($CategoryId -in $script:AutoEraseProtectedCategories) -Managed:$ManagedByAutoSet
+        Register-ScheduledTask -TaskPath $script:AutoEraseTaskPath -TaskName $taskName -Action $action -Trigger $triggers `
                                -Principal $principal -Settings $settings -Description $description -Force -ErrorAction Stop | Out-Null
 
         # A successful registration call alone is not proof that Scheduler retained
         # the requested task. Fail closed when its independent readback is missing
         # or differs; never delete a task in response to a failed verification.
-        $saved = Get-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -ErrorAction Stop
+        $saved = Get-ScheduledTask -TaskPath $script:AutoEraseTaskPath -TaskName $taskName -ErrorAction Stop
         $savedIdentity = if ($saved) { Get-AutoEraseTaskIdentity $saved } else { $null }
         $savedActions = @($saved.Actions)
         $savedTimeTriggers = @($saved.Triggers | Where-Object { $_.Repetition.Interval })
@@ -2649,7 +2773,7 @@ function Set-AutoEraseScheduleCore {
             [DateTimeOffset]::TryParse([string]$savedTimeTriggers[0].StartBoundary, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeLocal, [ref]$savedStart) -and
             $savedStart.UtcDateTime -eq $firstDue
         if (-not $savedIdentity -or $savedIdentity.categoryId -ne $CategoryId -or $savedIdentity.ownerSid -ne $ownerSid -or
-            $saved.TaskPath -ne $script:SystemMaintenanceTaskPath -or $saved.TaskName -ne $taskName -or
+            $saved.TaskPath -ne $script:AutoEraseTaskPath -or $saved.TaskName -ne $taskName -or
             $savedActions.Count -ne 1 -or [string]$savedActions[0].Execute -ne 'powershell.exe' -or
             [string]$savedActions[0].Arguments -ne $argument -or [string]$saved.Description -ne $description -or
             [string]$saved.Principal.LogonType -ne $expectedLogonType -or (-not $RunAsSystem -and [string]$saved.Principal.RunLevel -ne 'Highest') -or
@@ -2705,6 +2829,7 @@ function Set-ManagedAutoEraseSchedule {
     if ($CategoryId -in $script:AutoEraseProtectedCategories -or $CategoryId -in $script:AutoEraseManualOnlyCategories) {
         return @{ error = $true; message = "Category '$CategoryId' requires an individual schedule and cannot be auto-set" }
     }
+    if ($script:AutoEraseRetiredCategories.Contains($CategoryId)) { return New-AutoEraseRetiredResult $CategoryId }
     if ($script:AutoEraseUnsupportedCategories.Contains($CategoryId) -or -not $script:AutoEraseScripts.ContainsKey($CategoryId)) {
         return @{ error = $true; message = "Category '$CategoryId' is not supported for auto-erase" }
     }
@@ -2769,6 +2894,7 @@ function Set-MultiUserAutoEraseSchedule {
     if ($CategoryId -in $script:AutoEraseProtectedCategories -and ($ManagedByAutoSet -or -not $AllowDefaultExcluded)) {
         return @{ error = $true; message = "Category '$CategoryId' requires explicit per-card authorization and cannot be auto-set" }
     }
+    if ($script:AutoEraseRetiredCategories.Contains($CategoryId)) { return New-AutoEraseRetiredResult $CategoryId }
     if ($script:AutoEraseUnsupportedCategories.Contains($CategoryId)) { return @{ error=$true; message=$script:AutoEraseUnsupportedCategories[$CategoryId] } }
     if (-not $script:AutoEraseScripts.ContainsKey($CategoryId)) { return @{ error=$true; message="Category '$CategoryId' is not supported for auto-erase" } }
     if ($CategoryId -in $script:AutoEraseSystemCategories) { $RunAsSystem = $true }
@@ -2959,7 +3085,7 @@ function Remove-ManagedAutoEraseSchedule {
 
 function Test-AutoEraseManagedTask {
     param($Task)
-    return ($Task.Description -match '^System Maintenance scheduled cleanup v(?:[456789]|10|11|12|13|14|15|16|17|18|19|20|21|22) \(managed\)$' -or $Task.Description -like 'WinCommander Auto-set scheduled wipe*')
+    return ($Task.Description -match '^(?:System Maintenance|WinCommander) scheduled cleanup v(?:[456789]|10|11|12|13|14|15|16|17|18|19|20|21|22) \(managed\)$' -or $Task.Description -like 'WinCommander Auto-set scheduled wipe*')
 }
 
 function Test-AutoEraseTaskEnabled {
@@ -2997,7 +3123,7 @@ function Get-AutoEraseRecordedOutcome {
     param($Task, $Identity, [string]$CurrentSid, [int]$IntervalMinutes)
     try {
         if ($Identity.ownerSid -notin @($CurrentSid, 'S-1-5-18') -or $IntervalMinutes -lt 1) { return $null }
-        if ($Task.TaskPath -ne $script:SystemMaintenanceTaskPath -or $Task.TaskName -ne $Identity.taskName) { return $null }
+        if ($Task.TaskPath -ne $script:AutoEraseTaskPath -or $Task.TaskName -ne $Identity.taskName) { return $null }
         $arguments = [string]@($Task.Actions)[0].Arguments
         if ($arguments -notmatch '(?i)(?:^|\s)-File\s+"([^"]+)"\s*$') { return $null }
         $scriptPath = [IO.Path]::GetFullPath($Matches[1])
@@ -3087,7 +3213,7 @@ function Get-AutoEraseSchedules {
             $rows += [pscustomobject]@{
                 categoryId       = $identity.categoryId
                 taskName         = $t.TaskName
-                legacy           = ($t.TaskPath -ne $script:SystemMaintenanceTaskPath -or $t.TaskName -ne $identity.taskName)
+                legacy           = ($t.TaskPath -ne $script:AutoEraseTaskPath -or $t.TaskName -ne $identity.taskName)
                 state            = [string]$t.State
                 enabled          = (Test-AutoEraseTaskEnabled ([string]$t.State))
                 payloadVerified  = $payloadVerified
@@ -3314,7 +3440,7 @@ function Invoke-AutoEraseMigrationCore {
     $tasks = @(Get-ScheduledTask -ErrorAction Stop)
     try { Assert-AutoEraseKnownOwners -Tasks $tasks -CategoryId $CategoryId }
     catch { return @{ error = $true; status = 'failed'; migrated = @(); disabledProtected = @(); message = $_.Exception.Message } }
-    Initialize-SystemMaintenanceTaskFolder
+    Initialize-AutoEraseTaskFolder
     $migrated = @()
     $disabledProtected = @()
     $errors = @()
@@ -3323,15 +3449,17 @@ function Invoke-AutoEraseMigrationCore {
             $identity = Get-AutoEraseTaskIdentity $task -AllowUnknownOwner
             if ($identity.ownerUnknown) { continue }
             if (-not $identity -or ($CategoryId -and $identity.categoryId -ne $CategoryId) -or ($OwnerSid -and $identity.ownerSid -ne $OwnerSid)) { continue }
-            $manualOptIn = $task.Description -match '^System Maintenance scheduled cleanup v(?:[6789]|10|11|12|13|14|15|16|17|18|19|20|21|22) \(manual opt-in\)$'
-            if ($script:AutoEraseUnsupportedCategories.Contains($identity.categoryId) -or ($identity.categoryId -in $script:AutoEraseProtectedCategories -and -not $manualOptIn)) {
+            $manualOptIn = $task.Description -match '^(?:System Maintenance|WinCommander) scheduled cleanup v(?:[6789]|10|11|12|13|14|15|16|17|18|19|20|21|22) \(manual opt-in\)$'
+            if ($script:AutoEraseRetiredCategories.Contains($identity.categoryId) -or $script:AutoEraseUnsupportedCategories.Contains($identity.categoryId) -or ($identity.categoryId -in $script:AutoEraseProtectedCategories -and -not $manualOptIn)) {
                 Disable-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop | Out-Null
                 $protectedReadback = Get-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop
                 if ([string]$protectedReadback.State -ne 'Disabled') { throw 'A protected cleanup schedule could not be disabled.' }
                 $disabledProtected += $identity.categoryId
                 continue
             }
-            $currentPayload = $task.Description -match '^System Maintenance scheduled cleanup v22(?: \((?:manual opt-in|managed)\))?$'
+            $currentPayload = $task.Description -match '^(?:System Maintenance|WinCommander) scheduled cleanup v22(?: \((?:manual opt-in|managed)\))?$'
+            # The payload revision is unchanged; only the disguised prefix is retired.
+            $legacyDescription = ([string]$task.Description).StartsWith($script:LegacyAutoEraseDescriptionPrefix, [StringComparison]::Ordinal)
             $argument = [string](@($task.Actions)[0].Arguments)
             $upgradePayload = -not ($argument -like '*WinCommander\auto-erase\scripts*' -and $currentPayload)
             if (-not $upgradePayload -and -not (Test-AutoEraseCurrentPayload -Task $task -Identity $identity)) { $upgradePayload = $true }
@@ -3350,10 +3478,10 @@ function Invoke-AutoEraseMigrationCore {
                     throw "The $($identity.categoryId) schedule uses an incompatible Windows sign-in mode. Remove and recreate that individual schedule while signed in to its Windows account. The existing task was left unchanged."
                 }
             }
-            if ($task.TaskPath -eq $script:SystemMaintenanceTaskPath -and $task.TaskName -eq $identity.taskName -and -not $upgradePayload -and -not $makeVisible) { continue }
+            if ($task.TaskPath -eq $script:AutoEraseTaskPath -and $task.TaskName -eq $identity.taskName -and -not $upgradePayload -and -not $makeVisible -and -not $legacyDescription) { continue }
             if ([string]$task.State -eq 'Running') { throw 'An active scheduled cleanup must finish before its task can be migrated.' }
-            $renaming = $task.TaskName -ne $identity.taskName -or $task.TaskPath -ne $script:SystemMaintenanceTaskPath
-            if ($renaming -and (Get-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $identity.taskName -ErrorAction SilentlyContinue)) {
+            $renaming = $task.TaskName -ne $identity.taskName -or $task.TaskPath -ne $script:AutoEraseTaskPath
+            if ($renaming -and (Get-ScheduledTask -TaskPath $script:AutoEraseTaskPath -TaskName $identity.taskName -ErrorAction SilentlyContinue)) {
                 throw 'The replacement task name is occupied. Both existing tasks were left unchanged.'
             }
             if (-not $originalXml) { $originalXml = Export-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop }
@@ -3380,18 +3508,20 @@ function Invoke-AutoEraseMigrationCore {
                 $firstDue = $info.NextRunTime.ToUniversalTime()
                 $revision = 22
                 $xml.Task.Actions.Exec.Arguments = ConvertTo-AutoEraseTaskArgument -CategoryId $identity.categoryId -IntervalMinutes $minutes -Script $script:AutoEraseScripts[$identity.categoryId] -ExecutionScope $scope -FirstDueUtc $firstDue.ToString('o') -PayloadRevision $revision -AllowDefaultExcluded $manualOptIn
-                $xml.Task.RegistrationInfo.Description = if ($manualOptIn) { 'System Maintenance scheduled cleanup v22 (manual opt-in)' } elseif (Test-AutoEraseManagedTask $task) { 'System Maintenance scheduled cleanup v22 (managed)' } else { 'System Maintenance scheduled cleanup v22' }
+                $xml.Task.RegistrationInfo.Description = Get-AutoEraseDescription -ManualOptIn:$manualOptIn -Managed:(Test-AutoEraseManagedTask $task)
+            } elseif ($legacyDescription) {
+                $xml.Task.RegistrationInfo.Description = $script:AutoEraseDescriptionPrefix + ([string]$task.Description).Substring($script:LegacyAutoEraseDescriptionPrefix.Length)
             }
-            if ($xml.Task.RegistrationInfo.URI) { $xml.Task.RegistrationInfo.URI = "\$($identity.taskName)" }
+            if ($xml.Task.RegistrationInfo.URI) { $xml.Task.RegistrationInfo.URI = "$($script:AutoEraseTaskPath)$($identity.taskName)" }
             $enabled = Set-AutoEraseTaskXmlEnabled -Document $xml -Value $false
             $expected = ConvertTo-AutoEraseComparableTaskXml $xml
             # Register disabled so overdue or registration triggers cannot launch a
             # second wipe while the original task still exists.
-            $register = @{ TaskName = $identity.taskName; TaskPath = $script:SystemMaintenanceTaskPath; Xml = $expected.OuterXml; ErrorAction = 'Stop' }
+            $register = @{ TaskName = $identity.taskName; TaskPath = $script:AutoEraseTaskPath; Xml = $expected.OuterXml; ErrorAction = 'Stop' }
             if (-not $renaming) { $register.Force = $true }
             Register-ScheduledTask @register | Out-Null
             try {
-                [xml]$readback = Export-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $identity.taskName -ErrorAction Stop
+                [xml]$readback = Export-ScheduledTask -TaskPath $script:AutoEraseTaskPath -TaskName $identity.taskName -ErrorAction Stop
                 $readback = ConvertTo-AutoEraseComparableTaskXml $readback
                 foreach ($section in @('Actions', 'Triggers', 'Principals', 'Settings')) {
                     if ($readback.Task.$section.OuterXml -ne $expected.Task.$section.OuterXml) {
@@ -3401,11 +3531,11 @@ function Invoke-AutoEraseMigrationCore {
                 if ($renaming) {
                     Unregister-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -Confirm:$false -ErrorAction Stop
                 }
-                if ($enabled) { Enable-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $identity.taskName -ErrorAction Stop | Out-Null }
+                if ($enabled) { Enable-ScheduledTask -TaskPath $script:AutoEraseTaskPath -TaskName $identity.taskName -ErrorAction Stop | Out-Null }
             } catch {
                 # Restore the exact original before removing a staged replacement.
                 Register-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -Xml $originalXml -Force -ErrorAction Stop | Out-Null
-                if ($renaming) { Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $identity.taskName -Confirm:$false -ErrorAction Stop }
+                if ($renaming) { Unregister-ScheduledTask -TaskPath $script:AutoEraseTaskPath -TaskName $identity.taskName -Confirm:$false -ErrorAction Stop }
                 throw
             }
             $migrated += $identity.categoryId

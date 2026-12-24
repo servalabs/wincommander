@@ -184,8 +184,9 @@ function Get-SystemInfo {
         $gpuNames = if ($gpus) { $gpus.Name | Select-Object -Unique } else { @("Unknown") }
         $gpu = $gpuNames -join " / "
         
-        # Structured disk info for frontend progress bars
-        $disks = try {
+        # Structured disk info for frontend progress bars. @() keeps one fixed
+        # drive a list instead of an unrolled object.
+        $disks = @(try {
             $drives = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -EA SilentlyContinue
             $diskList = New-Object System.Collections.Generic.List[PSObject]
             if ($drives) {
@@ -206,7 +207,7 @@ function Get-SystemInfo {
             }
             $diskList.ToArray()
         }
-        catch { @() }
+        catch { })
 
         
         return @{

@@ -35,7 +35,8 @@ function Assert-IsServerSku {
 
 # --- PERSISTENT RDP ANIMATIONS ---
 
-$script:RdpAnimationTaskName = 'SM-RA'
+$script:RdpAnimationTaskName = 'WinCommander RDP Animation Effects'
+$script:LegacyRdpAnimationTaskName = 'SM-RA'
 $script:RdpAnimationDirectory = Join-Path $env:ProgramData 'WinCommander'
 $script:RdpAnimationScriptPath = Join-Path $script:RdpAnimationDirectory 'Keep-RdpAnimationEffects.ps1'
 
@@ -157,8 +158,7 @@ function Enable-PersistentRdpAnimations {
     Assert-IsServerSku
     try {
         $policyPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DWM'
-        if (!(Test-Path $policyPath)) { New-Item -Path $policyPath -Force | Out-Null }
-        Set-ItemProperty -Path $policyPath -Name 'DisallowAnimations' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $policyPath -Name 'DisallowAnimations' -Value 0 -Type DWord
 
         Invoke-ForLoadedRdpUserProfiles ${function:Set-RdpAnimationValuesForRegistryRoot}
         Invoke-ForDefaultRdpUserProfile ${function:Set-RdpAnimationValuesForRegistryRoot}
@@ -180,9 +180,10 @@ function Enable-PersistentRdpAnimations {
         $remoteTrigger.Delay = 'PT2S'
         $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-        Initialize-SystemMaintenanceTaskFolder
-        Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:RdpAnimationTaskName -Action $action -Trigger @($logonTrigger, $remoteTrigger) -Principal $principal -Settings $settings -Force | Out-Null
+        Initialize-WinCommanderTaskFolder
+        Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:RdpAnimationTaskName -Description 'WinCommander RDP Animation Effects: re-applies the animation settings you chose for Remote Desktop sessions at sign-in and reconnect.' -Action $action -Trigger @($logonTrigger, $remoteTrigger) -Principal $principal -Settings $settings -Force | Out-Null
 
+        Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:LegacyRdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
         & $script:RdpAnimationScriptPath
         @{ status = 'enabled'; scope = 'server'; taskName = $script:RdpAnimationTaskName }
     }
@@ -193,19 +194,22 @@ function Disable-PersistentRdpAnimations {
     Assert-IsAdmin
     Assert-IsServerSku
     try {
-        Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:RdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:RdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:LegacyRdpAnimationTaskName -Confirm:$false -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $script:RdpAnimationScriptPath -Force -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DWM' -Name 'DisallowAnimations' -Force -ErrorAction SilentlyContinue
 
         Invoke-ForLoadedRdpUserProfiles ${function:Reset-RdpAnimationValuesForRegistryRoot}
         Invoke-ForDefaultRdpUserProfile ${function:Reset-RdpAnimationValuesForRegistryRoot}
+        # Last, so a Group Policy refusal does not skip the profile restores.
+        Remove-RegistryValueGuarded -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DWM' -Name 'DisallowAnimations'
         @{ status = 'disabled'; scope = 'windows-managed' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
 
 function Get-PersistentRdpAnimationsStatus {
-    $task = Get-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $script:RdpAnimationTaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $script:RdpAnimationTaskName -ErrorAction SilentlyContinue
+    if (-not $task) { $task = Get-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName $script:LegacyRdpAnimationTaskName -ErrorAction SilentlyContinue }
     $policy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DWM' -Name 'DisallowAnimations' -ErrorAction SilentlyContinue
     $visualEffects = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' -Name 'VisualFXSetting' -ErrorAction SilentlyContinue
     $windowMetrics = Get-ItemProperty -Path 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name 'MinAnimate' -ErrorAction SilentlyContinue
@@ -254,8 +258,7 @@ function Disable-CtrlAltDelLogon {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name 'DisableCAD' -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name 'DisableCAD' -Value 1 -Type DWord
         @{ status = 'disabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -265,8 +268,7 @@ function Enable-CtrlAltDelLogon {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name 'DisableCAD' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name 'DisableCAD' -Value 0 -Type DWord
         @{ status = 'enabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -278,8 +280,7 @@ function Enable-HideLastSignedInUser {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name 'DontDisplayLastUserName' -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name 'DontDisplayLastUserName' -Value 1 -Type DWord
         @{ status = 'enabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -289,8 +290,7 @@ function Disable-HideLastSignedInUser {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name 'DontDisplayLastUserName' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name 'DontDisplayLastUserName' -Value 0 -Type DWord
         @{ status = 'disabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -308,8 +308,7 @@ function Enable-ConsoleInactivityLock {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name 'InactivityTimeoutSecs' -Value $script:ServerInactivityTimeoutSecs -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name 'InactivityTimeoutSecs' -Value $script:ServerInactivityTimeoutSecs -Type DWord
         @{ status = 'enabled'; timeoutSeconds = $script:ServerInactivityTimeoutSecs }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -321,8 +320,7 @@ function Disable-ConsoleInactivityLock {
         # 0 means "never lock" — the documented off value. Writing 0 rather than
         # deleting keeps the setting explicit for drift detection.
         $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name 'InactivityTimeoutSecs' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name 'InactivityTimeoutSecs' -Value 0 -Type DWord
         @{ status = 'disabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -338,9 +336,8 @@ function Disable-ShutdownEventTracker {
     Assert-IsServerSku
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Reliability'
-        if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty -Path $path -Name 'ShutdownReasonOn' -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $path -Name 'ShutdownReasonUI' -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name 'ShutdownReasonOn' -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $path -Name 'ShutdownReasonUI' -Value 0 -Type DWord
         @{ status = 'disabled' }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -435,7 +432,7 @@ function Block-WDigestCredentials {
         $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest'
         if (!(Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
         Set-ItemProperty -Path $path -Name 'UseLogonCredential' -Value 0 -Type DWord -Force
-        @{ status = 'blocked'; requiresRestart = $true }
+        @{ status = 'applied'; state = 'blocked'; requiresRestart = $true }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }
@@ -494,7 +491,7 @@ function Block-LegacyNtlm {
     try {
         $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
         Set-ItemProperty -Path $path -Name 'LmCompatibilityLevel' -Value 5 -Type DWord -Force
-        @{ status = 'blocked'; requiresRestart = $true }
+        @{ status = 'applied'; state = 'blocked'; requiresRestart = $true }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
 }

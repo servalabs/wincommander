@@ -123,9 +123,11 @@ max_severity: string, };
 /**
  * Argus security-signal sample sent by an agent. Carries NO filenames, paths,
  * URLs, printer names, document names, or usernames — only kind + class +
- * magnitude + severity + a disclosure-notice version. `consent_version` is
- * retained for wire compatibility (hardcoded `1`, never read); there is no
- * consent gate and a disclosure-version mismatch is recorded, not refused.
+ * magnitude + severity + a disclosure-notice version. `consent_version` is a
+ * legacy wire field kept for compatibility (always `1`). `disclosure_version`
+ * names the version of the on-device privacy notice in force when the signal
+ * was collected; a version that differs from the server's is recorded with
+ * the signal rather than refused.
  * kind ∈ {"dlp_exfil","tamper","print","removable_media"}.
  * class = sub-type label (e.g. "usb_large_transfer", "log_cleared").
  * magnitude = aggregate scalar (bytes / pages / count).
@@ -342,21 +344,6 @@ rule_id: string, rule_revision: number, severity: Severity, actions_attempted: A
  * can distinguish a rejected policy gate from an endpoint execution failure.
  */
 export type CommandFailureStage = "resolve" | "gate" | "dispatch" | "execute" | "report";
-
-/**
- * Discoverable, AV-safe catalog metadata for one remote command. Mirrors an
- * entry in commander-pro's `fleet_dispatch::COMMAND_CATALOG` but deliberately
- * excludes `feature_id` (the AV-flagged Pro handler name) — only
- * `catalog_id` + `action_class` + a human-safe `summary` + an optional
- * hand-authored `payload_schema` cross the wire to integrators.
- */
-export type CommandMeta = { catalog_id: string, action_class: ActionClass, summary: string,
-/**
- * Compact JSON-Schema-ish literal string, or `None` for parameterless
- * commands. Kept as a JSON *string* (not a parsed `Value`) so this
- * struct — and the `COMMAND_METADATA` table below — stays a `const`.
- */
-payload_schema: string | null, };
 
 /**
  * Admin request to create a remote command. `catalog_id` references a
@@ -601,9 +588,9 @@ category_totals: JsonValue, };
 
 /**
  * Agent → server live resource telemetry, folded into the SAME check-in
- * round-trip as `posture`/`productivity`/`argus`. Always-on (no consent
- * gate) — this is aggregate device-health data, not user-activity data,
- * treated the same as `PostureReport`. Latest-snapshot-only: the server
+ * round-trip as `posture`/`productivity`/`argus`. Always sent — this is
+ * aggregate device-health data, not user-activity data, treated the same as
+ * `PostureReport`. Latest-snapshot-only: the server
  * overwrites the prior sample rather than accumulating history. No process
  * list, no filenames — aggregate scalars only.
  */
@@ -1031,9 +1018,10 @@ color: string, };
 /**
  * Aggregate productivity sample sent by an agent. Carries NO raw titles, URLs,
  * or keystrokes — only scalars + category scores (raw signals stay AES-GCM
- * encrypted on the device). `consent_version` remains a legacy wire field for
- * compatibility; ingest records the active `disclosure_version` and does not
- * treat either version as a consent gate.
+ * encrypted on the device). `consent_version` is a legacy wire field kept for
+ * compatibility. `disclosure_version` names the version of the on-device
+ * privacy notice that was in force when the sample was collected, and is
+ * stored with the sample as a record of that notice.
  */
 export type ProductivitySample = { window_start: string, window_end: string, active_seconds: number, idle_seconds: number,
 /**

@@ -63,6 +63,16 @@ function Get-ItemProperty { param($Path,$LiteralPath,$Name,$ErrorAction) return 
 $script:restored=$null
 $result=Enable-StartupItem -Name 'Same' -Location $machineRun
 if ($result.success -or $script:restored) { throw 'Restore overwrote a newly registered launcher' }
+function Resolve-WcStartupTarget { param($Name,$Location) @{ Item = [pscustomobject]@{ Location = $Location }; ApprovedPath = $null; ValueName = $Name } }
+function Test-Path { param($Path,$LiteralPath) return $false }
+function Get-ItemProperty { param($Path,$LiteralPath,$Name,$ErrorAction) return [pscustomobject]@{Hard='hard.exe'} }
+$script:remaining=$null
+$script:backupSavedFirst=$false
+function Remove-ItemSecure { $script:backupSavedFirst = ($null -ne $script:remaining); throw 'Shred failed - registry value still present: fixture' }
+$result=Disable-StartupItem -Name 'Hard' -Location $userRun
+if ($result.success) { throw 'A failed hard removal was reported as success' }
+if (-not $script:backupSavedFirst) { throw 'The startup backup was written only after the erase, so a failed erase left no backup' }
+if (@($script:remaining).Count -ne 1 -or $script:remaining[0].Command -ne 'hard.exe') { throw 'The startup backup did not keep the original command' }
 Write-Output 'PASS'
 `;
   const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8" });

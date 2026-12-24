@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import type { SearchContextAction, SearchContextTarget } from "@/hooks/useSearchResultContextMenu";
+import { isFeatureShown } from "../lib/rolloutPolicy";
+import { useRolloutAccess } from "../lib/rolloutStore";
 
 interface Props {
   target: SearchContextTarget;
@@ -20,7 +22,16 @@ const COMPACT_ROWS: Array<Array<{ id: SearchContextAction; label: string; icon: 
   [{ id: "delete", label: "Delete", icon: "trash", danger: true }, { id: "shred", label: "Shred", icon: "flame", danger: true }],
 ];
 
+/** The menu rows to draw. Shred is left out while policy hides it from staff (the backend refuses it too). */
+export function visibleCompactRows(shredShown: boolean): typeof COMPACT_ROWS {
+  return shredShown
+    ? COMPACT_ROWS
+    : COMPACT_ROWS.map((row) => row.filter((action) => action.id !== "shred"));
+}
+
 export default function SearchResultContextMenu({ target, onAction, onClose }: Props) {
+  const rollout = useRolloutAccess();
+  const compactRows = visibleCompactRows(isFeatureShown(rollout, "shred"));
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(target.label);
   const renameInputRef = useRef<HTMLInputElement>(null);
@@ -142,7 +153,7 @@ export default function SearchResultContextMenu({ target, onAction, onClose }: P
               </button>
             ))}
           </div>
-          {COMPACT_ROWS.map((row) => (
+          {compactRows.map((row) => (
             <div key={row[0].id} className="esb-shortcut-context-row">
               {row.map((action) => (
                 <button

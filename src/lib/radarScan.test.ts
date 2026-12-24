@@ -22,7 +22,8 @@ function makeSettings(
 
 describe("radar scan filtering", () => {
   test("service profile follows Windows state instead of a lost or expired run timestamp", () => {
-    const settings = makeSettings({ tweaks: true });
+    const settings = makeSettings({ tweaks: true }, {}, "secure");
+    settings.app.density = "expert";
     settings.app.firstRunComplete = true;
     settings.ideal = { tweaks: { maintenanceRuns: {} } };
     const healthy = buildRadarReport({ appSettings: settings, serviceProfile: { applied: true, checkedCount: 4, driftCount: 0 } });
@@ -32,6 +33,20 @@ describe("radar scan filtering", () => {
     expect(drift.findings.some((f) => f.id === "services-profile")).toBe(true);
     const unknown = buildRadarReport({ appSettings: settings });
     expect(unknown.findings.some((f) => f.id === "services-profile")).toBe(false);
+  });
+
+  test("offers the service profile only to Secure + Expert", () => {
+    const offered = (persona: "casual" | "secure", density: "guided" | "expert") => {
+      const settings = makeSettings({ tweaks: true }, {}, persona);
+      settings.app.density = density;
+      settings.app.firstRunComplete = true;
+      const report = buildRadarReport({ appSettings: settings, serviceProfile: { applied: false, checkedCount: 4, driftCount: 1 } });
+      return report.findings.some((f) => f.id === "services-profile");
+    };
+    expect(offered("casual", "guided")).toBe(false);
+    expect(offered("casual", "expert")).toBe(false);
+    expect(offered("secure", "guided")).toBe(false);
+    expect(offered("secure", "expert")).toBe(true);
   });
 
   test("does not surface findings for disabled modules", () => {
@@ -49,9 +64,28 @@ describe("radar scan filtering", () => {
     expect(report.findings).toEqual([]);
   });
 
-  test("does not probe browser hardening unless privacy is enabled", () => {
-    expect(shouldProbeBrowserHardening(makeSettings({ privacy: false }))).toBe(false);
-    expect(shouldProbeBrowserHardening(makeSettings({ privacy: true }))).toBe(true);
+  test("never offers browser hardening in Needs Attention or Fix All", () => {
+    const report = buildRadarReport({
+      appSettings: makeSettings({ privacy: true, network: false, tweaks: false, cleanup: false }),
+      browserHardening: [
+        { Name: "Microsoft Edge", Hardened: false },
+        { Name: "Google Chrome", Hardened: false },
+      ],
+    });
+
+    expect(report.findings.filter((f) => f.id.startsWith("browser-hardening:"))).toEqual([]);
+  });
+
+  test("does not probe browser hardening unless privacy is enabled and the Expert section is shown", () => {
+    const expert = (modules: Record<string, boolean>) => {
+      const settings = makeSettings(modules);
+      settings.app.density = "expert";
+      return settings;
+    };
+    expect(shouldProbeBrowserHardening(expert({ privacy: false }))).toBe(false);
+    expect(shouldProbeBrowserHardening(expert({ privacy: true }))).toBe(true);
+    // Browser Hardening is an Expert-only card, so Guided users never get it as a finding.
+    expect(shouldProbeBrowserHardening(makeSettings({ privacy: true }))).toBe(false);
   });
 
   test("marks recommendation-only toggle findings as drift when ideal and current differ", () => {
@@ -113,7 +147,7 @@ describe("radar scan filtering", () => {
     expect(ids).not.toContain("disableSearchHistory");
   });
 
-  test("secure persona recommends Clipboard History disable, hide-recent, hide-frequent, disable-search", () => {
+  test("secure persona recommends hide-recent, hide-frequent, disable-search but not the Privacy clipboard copy", () => {
     const settings = makeSettings(
       { privacy: true, network: false, tweaks: false, cleanup: false },
       {
@@ -128,7 +162,7 @@ describe("radar scan filtering", () => {
     const report = buildRadarReport({ appSettings: settings, networkBlocklistStatus: { applied: [] } });
     const ids = report.findings.map((f) => f.id);
 
-    expect(ids).toContain("clipboardHistory");
+    expect(ids).not.toContain("clipboardHistory");
     expect(ids).toContain("hideQuickAccessRecent");
     expect(ids).toContain("hideQuickAccessFrequent");
     expect(ids).toContain("disableSearchHistory");
@@ -172,6 +206,8 @@ describe("radar scan filtering", () => {
       { privacy: false, network: false, tweaks: true, cleanup: false },
       { tweaks: { server: { isServerSku: false, wdigestBlocked: false, smb1Disabled: false } } },
     );
+    // The Server rows are Expert-only, like the panel.
+    clientSettings.app.density = "expert";
     const clientReport = buildRadarReport({ appSettings: clientSettings, networkBlocklistStatus: { applied: [] } });
     expect(clientReport.findings.some((f) => f.id === "serverWdigest")).toBe(false);
     expect(clientReport.findings.some((f) => f.id === "serverSmb1")).toBe(false);
@@ -181,6 +217,7 @@ describe("radar scan filtering", () => {
       { privacy: false, network: false, tweaks: true, cleanup: false },
       { tweaks: { server: { isServerSku: true, wdigestBlocked: false, smb1Disabled: false } } },
     );
+    serverSettings.app.density = "expert";
     const serverReport = buildRadarReport({ appSettings: serverSettings, networkBlocklistStatus: { applied: [] } });
     expect(serverReport.findings.some((f) => f.id === "serverWdigest")).toBe(true);
     expect(serverReport.findings.some((f) => f.id === "serverSmb1")).toBe(true);

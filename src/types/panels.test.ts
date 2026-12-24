@@ -16,6 +16,7 @@ describe("panel IA manifest", () => {
   test("capability tier entries obey the resolver while primary cover IA stays stable", () => {
     const guided: VisibilityCtx = {
       density: "guided",
+      persona: "casual",
       profiles: new Set(),
       dependencies: new Set(),
     };

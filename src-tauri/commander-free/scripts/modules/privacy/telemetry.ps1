@@ -19,120 +19,88 @@ function Remove-RegistryValueSafe {
     }
 }
 
+# Block Telemetry changes exactly these values; Enable-Telemetry removes each
+# one. Values a dedicated toggle owns (Advertising ID, Jump Lists, Suggestions,
+# Tailored Experiences, AI Control's Office connected experiences) stay out, so
+# one Fix All click never changes or locks a feature its label doesn't name.
+$Script:WC_TELEMETRY_REGISTRY_VALUES = @(
+    # Windows diagnostic data
+    @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection"; Name = "AllowTelemetry"; Value = 0 },
+    @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "AllowTelemetry"; Value = 0 },
+    @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "AllowTelemetry"; Value = 0 },
+    @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DoNotShowFeedbackNotifications"; Value = 1 },
+    @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "LimitDiagnosticLogCollection"; Value = 1 },
+    @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "LimitDiagnosticLogCollection"; Value = 1 },
+    @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DisableOneSettingsDownloads"; Value = 1 },
+    @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DisableOneSettingsDownloads"; Value = 1 },
+    @{ Path = "HKCU:\SOFTWARE\Microsoft\SQMClient\Windows"; Name = "CEIPEnable"; Value = 0 },
+    @{ Path = "HKLM:\SOFTWARE\Microsoft\SQMClient\Windows"; Name = "CEIPEnable"; Value = 0 },
+    # Error reports are not sent. These are the preference values, not the
+    # policy, and the Windows Error Reporting service is left running.
+    @{ Path = "HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "Disabled"; Value = 1 },
+    @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "Disabled"; Value = 1 },
+    @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "DontSendAdditionalData"; Value = 1 },
+    # Application telemetry and inventory collection
+    @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "AITEnable"; Value = 0 },
+    @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "AITEnable"; Value = 0 },
+    @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "DisableInventory"; Value = 1 },
+    @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "DisableInventory"; Value = 1 },
+    # MRT infection reporting. Defender's Spynet (cloud protection and sample
+    # submission) policy is deliberately NOT written here: it weakens antivirus
+    # protection and locks those Windows Security switches.
+    @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\MRT"; Name = "DontReportInfectionInformation"; Value = 1 },
+    @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\MRT"; Name = "DontReportInfectionInformation"; Value = 1 },
+    # Office diagnostic data, CEIP, telemetry-agent logging and feedback. Office
+    # connected experiences (Designer, Editor, Translator, online pictures and
+    # templates) are not touched.
+    @{ Path = "HKCU:\Software\Microsoft\Office\Common\ClientTelemetry"; Name = "DisableTelemetry"; Value = 1 },
+    @{ Path = "HKLM:\Software\Microsoft\Office\Common\ClientTelemetry"; Name = "DisableTelemetry"; Value = 1 },
+    @{ Path = "HKCU:\Software\Policies\Microsoft\Office\Common\ClientTelemetry"; Name = "SendTelemetry"; Value = 3 },
+    @{ Path = "HKLM:\Software\Policies\Microsoft\Office\Common\ClientTelemetry"; Name = "SendTelemetry"; Value = 3 },
+    @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "QMEnable"; Value = 0 },
+    @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "QMEnable"; Value = 0 },
+    @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "UpdateReliabilityData"; Value = 0 },
+    @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "UpdateReliabilityData"; Value = 0 },
+    @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "Enablelogging"; Value = 0 },
+    @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "Enablelogging"; Value = 0 },
+    @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "EnableUpload"; Value = 0 },
+    @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "EnableUpload"; Value = 0 },
+    @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Feedback"; Name = "Enabled"; Value = 0 },
+    @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Feedback"; Name = "Enabled"; Value = 0 }
+)
+
+# DiagTrack uploads the diagnostic data. Troubleshooting (diagsvc), error
+# reporting (WerSvc), MDM push (dmwappushservice), media sharing and Visual
+# Studio diagnostics are not telemetry services and are left alone.
+$Script:WC_TELEMETRY_SERVICE = 'DiagTrack'
+
+$Script:WC_TELEMETRY_TASKS = @(
+    '\Microsoft\Windows\Autochk\Proxy',
+    '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
+    '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
+    '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
+    '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
+    '\Microsoft\Windows\Application Experience\ProgramDataUpdater',
+    '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
+)
+
 function Disable-Telemetry {
     Assert-IsAdmin
     try {
-        # 1. Registry Keys - Deep Privacy Hardening
-        $telemetryKeys = @(
-            # System-wide Telemetry
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection"; Name = "AllowTelemetry"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "AllowTelemetry"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "AllowTelemetry"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DoNotShowFeedbackNotifications"; Value = 1; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "LimitDiagnosticLogCollection"; Value = 1; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "LimitDiagnosticLogCollection"; Value = 1; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DisableOneSettingsDownloads"; Value = 1; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DisableOneSettingsDownloads"; Value = 1; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Privacy"; Name = "TailoredExperiencesWithDiagnosticDataEnabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Privacy"; Name = "TailoredExperiencesWithDiagnosticDataEnabled"; Value = 0; Type = "DWord" },
-            
-            # Advertising and Personalization
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo"; Name = "DisabledByGroupPolicy"; Value = 1; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo"; Name = "Enabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo"; Name = "Enabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Microsoft\SQMClient\Windows"; Name = "CEIPEnable"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\SQMClient\Windows"; Name = "CEIPEnable"; Value = 0; Type = "DWord" },
-            
-            # Error Reporting and Diag
-            @{ Path = "HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "Disabled"; Value = 1; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "Disabled"; Value = 1; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "DontSendAdditionalData"; Value = 1; Type = "DWord" },
-            
-            # App and Shell Telemetry
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"; Name = "Start_TrackProgs"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; Name = "ContentDeliveryAllowed"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; Name = "OemPreInstalledAppsEnabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; Name = "PreInstalledAppsEnabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; Name = "SilentInstalledAppsEnabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; Name = "SystemPaneSuggestionsEnabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Windows\CloudContent"; Name = "DisableTailoredExperiencesWithDiagnosticData"; Value = 1; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "AITEnable"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "AITEnable"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "DisableInventory"; Value = 1; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "DisableInventory"; Value = 1; Type = "DWord" },
-
-            # Defender / MRT telemetry reporting
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SpyNetReporting"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SpyNetReporting"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SubmitSamplesConsent"; Value = 2; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SubmitSamplesConsent"; Value = 2; Type = "DWord" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\MRT"; Name = "DontReportInfectionInformation"; Value = 1; Type = "DWord" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\MRT"; Name = "DontReportInfectionInformation"; Value = 1; Type = "DWord" }
-        )
-        
-        foreach ($key in $telemetryKeys) {
-            Set-RegistryValueSafe -Path $key.Path -Name $key.Name -Value $key.Value -Type $key.Type
+        foreach ($key in $Script:WC_TELEMETRY_REGISTRY_VALUES) {
+            Set-RegistryValueSafe -Path $key.Path -Name $key.Name -Value $key.Value -Type DWord
         }
 
-        # 2. Services - Core Tracking
-        $services = @(
-            "DiagTrack",          # Connected User Experiences and Telemetry (CRITICAL)
-            "dmwappushservice",   # WAP Push Message Routing Service
-            "WerSvc",             # Windows Error Reporting Service
-            "WMPNetworkSvc",      # Windows Media Player Network Sharing Service
-            "diagsvc",            # Diagnostic Service Host
-            "diagnosticshub.standardcollector.service" # Microsoft (R) Diagnostics Hub Standard Collector Service
-        )
-        foreach ($svc in $services) {
-            if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
-                Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
-                Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
-            }
+        if (Get-Service -Name $Script:WC_TELEMETRY_SERVICE -ErrorAction SilentlyContinue) {
+            Stop-Service -Name $Script:WC_TELEMETRY_SERVICE -Force -ErrorAction SilentlyContinue
+            Set-Service -Name $Script:WC_TELEMETRY_SERVICE -StartupType Disabled -ErrorAction SilentlyContinue
         }
 
-        # 3. Scheduled Tasks - Comprehensive Cleanup
-        $tasks = @(
-            '\Microsoft\Windows\Autochk\Proxy',
-            '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
-            '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
-            '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
-            '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
-            '\Microsoft\Windows\Application Experience\ProgramDataUpdater',
-            '\Microsoft\Windows\Application Experience\StartupAppScan',
-            '\Microsoft\Windows\Application Experience\PcaPatchDbTask',
-            '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
-        )
-        foreach ($task in $tasks) {
+        foreach ($task in $Script:WC_TELEMETRY_TASKS) {
             Disable-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue | Out-Null
         }
-        
-        # ── PowerShell 7 telemetry opt-out ────────────────────────────
-        [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '1', 'Machine')
 
-        # ── Office telemetry ───────────────────────────────────────────
-        $officeKeys = @(
-            @{ Path = "HKCU:\Software\Microsoft\Office\Common\ClientTelemetry"; Name = "DisableTelemetry"; Value = 1; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Microsoft\Office\Common\ClientTelemetry"; Name = "DisableTelemetry"; Value = 1; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\Common\ClientTelemetry"; Name = "SendTelemetry"; Value = 3; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\Common\ClientTelemetry"; Name = "SendTelemetry"; Value = 3; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "QMEnable"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "QMEnable"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "UpdateReliabilityData"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "UpdateReliabilityData"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "Enablelogging"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "Enablelogging"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "EnableUpload"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "EnableUpload"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Feedback"; Name = "Enabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Feedback"; Name = "Enabled"; Value = 0; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "ControllerConnectedServicesEnabled"; Value = 2; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "ControllerConnectedServicesEnabled"; Value = 2; Type = "DWord" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "DownloadContentDisabled"; Value = 2; Type = "DWord" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "DownloadContentDisabled"; Value = 2; Type = "DWord" }
-        )
-        foreach ($k in $officeKeys) {
-            Set-RegistryValueSafe -Path $k.Path -Name $k.Name -Value $k.Value -Type $k.Type
-        }
+        [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '1', 'Machine')
 
         return @{ status = 'disabled' }
     }
@@ -141,106 +109,130 @@ function Disable-Telemetry {
     }
 }
 
+# True when another toggle that is still on wants this shared value or task
+# kept, so undoing Block Telemetry never silently turns that toggle off.
+function Test-TelemetrySharedItemOwned {
+    param([Parameter(Mandatory = $true)][string]$Item)
+    switch ($Item) {
+        # Disable Office Logging writes the same machine OSM policy values.
+        'OfficeOsmPolicy' {
+            $readback = Get-PrivacyPolicyReadback -Keys $Script:WC_OFFICE_LOGGING_KEYS
+            return ($readback.keysMatched -eq $readback.keysTotal)
+        }
+        # Disable-TelemetryRunner redirects CompatTelRunner.exe and disables these tasks.
+        'CompatibilityTasks' {
+            $ifeo = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\CompatTelRunner.exe' -Name 'Debugger' -ErrorAction SilentlyContinue
+            return ($null -ne $ifeo)
+        }
+        # The Windows Error Reporting policy (Disable-ErrorReporting, Restrict
+        # Internet Comms) keeps the report upload task off.
+        'ErrorReportingTask' {
+            $wer = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting' -Name 'Disabled' -ErrorAction SilentlyContinue
+            return ($null -ne $wer -and $wer.Disabled -eq 1)
+        }
+        # Disable System Traces also disables the disk diagnostic task; its
+        # autologgers (which Block Telemetry never touches) show it is on.
+        'DiskDiagnosticTask' {
+            $present = 0
+            foreach ($logger in $Script:WC_DIAG_ETW_LOGGERS) {
+                $autologger = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\WMI\Autologger\$logger" -ErrorAction SilentlyContinue
+                if ($null -eq $autologger) { continue }
+                $present++
+                if ($null -ne $autologger.PSObject.Properties['Start'] -and [int]$autologger.Start -ne 0) { return $false }
+            }
+            return ($present -gt 0)
+        }
+        # The .NET telemetry opt-out also sets the PowerShell opt-out.
+        'PowerShellOptOut' {
+            return ([Environment]::GetEnvironmentVariable('DOTNET_CLI_TELEMETRY_OPTOUT', 'Machine') -eq '1')
+        }
+        # Windows AI Control's policy step sets the same per-user Office value
+        # and restores it from its own backup.
+        'OfficeConnectedExperiences' {
+            return (Test-Path -LiteralPath (Join-Path $env:ProgramData 'WinCommander\AIControl\policies-registry.json'))
+        }
+    }
+    throw "Unknown shared telemetry item: $Item"
+}
+
 function Enable-Telemetry {
     Assert-IsAdmin
     try {
-        # Reverse the telemetry-SPECIFIC registry values Disable-Telemetry set.
-        # Deliberately excludes keys OWNED by other toggles — AdvertisingInfo
-        # (advertisingId), Start_TrackProgs (jumpLists), ContentDeliveryManager
-        # (suggestions), Tailored-Experiences/CloudContent (tailoredExp) — so a
-        # telemetry re-enable never silently clears a still-active sibling
-        # toggle. Removing a value returns Windows to its default (telemetry on).
-        $telemetrySpecificRemovals = @(
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection"; Name = "AllowTelemetry" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "AllowTelemetry" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "AllowTelemetry" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DoNotShowFeedbackNotifications" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "LimitDiagnosticLogCollection" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "LimitDiagnosticLogCollection" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DisableOneSettingsDownloads" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Name = "DisableOneSettingsDownloads" },
-            @{ Path = "HKCU:\SOFTWARE\Microsoft\SQMClient\Windows"; Name = "CEIPEnable" },
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\SQMClient\Windows"; Name = "CEIPEnable" },
-            @{ Path = "HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "Disabled" },
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "Disabled" },
-            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"; Name = "DontSendAdditionalData" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "AITEnable" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "AITEnable" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "DisableInventory" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat"; Name = "DisableInventory" },
+        $officeOsmOwned = Test-TelemetrySharedItemOwned -Item 'OfficeOsmPolicy'
+        # A value that cannot be removed must not stop the service and task
+        # restore below; the leftovers are reported once everything else is done.
+        $notRemoved = @()
+        foreach ($r in $Script:WC_TELEMETRY_REGISTRY_VALUES) {
+            if ($officeOsmOwned -and $r.Path -like 'HKLM:*\Office\16.0\OSM') { continue }
+            try { Remove-RegistryValueSafe -Path $r.Path -Name $r.Name }
+            catch {
+                if ($_.Exception.Message -like 'Not changed:*') { throw }
+                $notRemoved += "$($r.Name) ($($_.Exception.Message))"
+            }
+        }
+
+        # Values versions up to 3.6.9 wrote that no other toggle writes or reads.
+        # Removing them (never writing an allow value) is what unlocks Windows
+        # Security and Office. Values another toggle shows as its own state
+        # (Advertising ID policy, Start_TrackProgs, ContentDeliveryManager,
+        # per-user Tailored Experiences) stay; that toggle shows and undoes them.
+        $legacyRemovals = @(
             @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SpyNetReporting" },
             @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SpyNetReporting" },
             @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SubmitSamplesConsent" },
             @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet"; Name = "SubmitSamplesConsent" },
-            @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\MRT"; Name = "DontReportInfectionInformation" },
-            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\MRT"; Name = "DontReportInfectionInformation" }
+            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "ControllerConnectedServicesEnabled" },
+            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "DownloadContentDisabled" },
+            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "DownloadContentDisabled" },
+            @{ Path = "HKLM:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo"; Name = "Enabled" },
+            @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Privacy"; Name = "TailoredExperiencesWithDiagnosticDataEnabled" }
         )
-        foreach ($r in $telemetrySpecificRemovals) {
-            Remove-RegistryValueSafe -Path $r.Path -Name $r.Name
+        if (-not (Test-TelemetrySharedItemOwned -Item 'OfficeConnectedExperiences')) {
+            $legacyRemovals += @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "ControllerConnectedServicesEnabled" }
+        }
+        # A value a domain GPO now owns is the organization's, not a leftover:
+        # leave it and carry on with the undo.
+        foreach ($r in $legacyRemovals) {
+            try { Remove-RegistryValueSafe -Path $r.Path -Name $r.Name }
+            catch { if ($_.Exception.Message -notlike 'Not changed:*') { $notRemoved += "$($r.Name) ($($_.Exception.Message))" } }
         }
 
-        # Restore the 6 services Disable-Telemetry stopped+disabled to their
-        # Windows defaults (only DiagTrack is Automatic; the rest are Manual/
-        # trigger-start), and start DiagTrack — the primary telemetry service.
-        $serviceDefaults = @{
-            "DiagTrack"                                 = "Automatic"
-            "dmwappushservice"                          = "Manual"
-            "WerSvc"                                    = "Manual"
-            "WMPNetworkSvc"                             = "Manual"
-            "diagsvc"                                   = "Manual"
-            "diagnosticshub.standardcollector.service"  = "Manual"
+        if (Get-Service -Name $Script:WC_TELEMETRY_SERVICE -ErrorAction SilentlyContinue) {
+            Set-Service -Name $Script:WC_TELEMETRY_SERVICE -StartupType Automatic -ErrorAction SilentlyContinue
+            Start-Service -Name $Script:WC_TELEMETRY_SERVICE -ErrorAction SilentlyContinue
         }
-        foreach ($svc in $serviceDefaults.Keys) {
-            if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
-                Set-Service -Name $svc -StartupType $serviceDefaults[$svc] -ErrorAction SilentlyContinue
+        # Older versions also disabled these. Only a still-Disabled one goes back
+        # to its Windows default, so a startup type chosen later is kept. The
+        # Diagnostics Hub collector stays as it is: the Maintenance service
+        # profile disables it on purpose.
+        foreach ($svc in @('diagsvc', 'WerSvc', 'dmwappushservice', 'WMPNetworkSvc')) {
+            $service = Get-Service -Name $svc -ErrorAction SilentlyContinue
+            if ($service -and [string]$service.StartType -eq 'Disabled') {
+                Set-Service -Name $svc -StartupType Manual -ErrorAction SilentlyContinue
             }
         }
-        Start-Service -Name "DiagTrack" -ErrorAction SilentlyContinue
 
-        # Re-enable the 9 scheduled tasks Disable-Telemetry disabled.
-        $tasks = @(
-            '\Microsoft\Windows\Autochk\Proxy',
-            '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
-            '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
-            '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
-            '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
-            '\Microsoft\Windows\Application Experience\ProgramDataUpdater',
+        $sharedTasks = @{
+            '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector' = 'DiskDiagnosticTask'
+            '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser'      = 'CompatibilityTasks'
+            '\Microsoft\Windows\Application Experience\ProgramDataUpdater'                     = 'CompatibilityTasks'
+            '\Microsoft\Windows\Windows Error Reporting\QueueReporting'                        = 'ErrorReportingTask'
+        }
+        # Older versions also disabled StartupAppScan and PcaPatchDbTask.
+        $tasks = @($Script:WC_TELEMETRY_TASKS) + @(
             '\Microsoft\Windows\Application Experience\StartupAppScan',
-            '\Microsoft\Windows\Application Experience\PcaPatchDbTask',
-            '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
+            '\Microsoft\Windows\Application Experience\PcaPatchDbTask'
         )
         foreach ($task in $tasks) {
+            if ($sharedTasks.ContainsKey($task) -and (Test-TelemetrySharedItemOwned -Item $sharedTasks[$task])) { continue }
             Enable-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue | Out-Null
         }
 
-        # ── Re-enable PowerShell 7 telemetry ─────────────────────────
-        [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', $null, 'Machine')
-
-        # ── Re-enable Office telemetry ───────────────────────────────
-        $officeRemovals = @(
-            @{ Path = "HKCU:\Software\Microsoft\Office\Common\ClientTelemetry"; Name = "DisableTelemetry" },
-            @{ Path = "HKLM:\Software\Microsoft\Office\Common\ClientTelemetry"; Name = "DisableTelemetry" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\Common\ClientTelemetry"; Name = "SendTelemetry" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\Common\ClientTelemetry"; Name = "SendTelemetry" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "QMEnable" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "QMEnable" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "UpdateReliabilityData" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common"; Name = "UpdateReliabilityData" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "Enablelogging" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "Enablelogging" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "EnableUpload" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\OSM"; Name = "EnableUpload" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Feedback"; Name = "Enabled" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Feedback"; Name = "Enabled" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "ControllerConnectedServicesEnabled" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "ControllerConnectedServicesEnabled" },
-            @{ Path = "HKCU:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "DownloadContentDisabled" },
-            @{ Path = "HKLM:\Software\Policies\Microsoft\Office\16.0\Common\Privacy"; Name = "DownloadContentDisabled" }
-        )
-        foreach ($r in $officeRemovals) {
-            Remove-RegistryValueSafe -Path $r.Path -Name $r.Name
+        if (-not (Test-TelemetrySharedItemOwned -Item 'PowerShellOptOut')) {
+            [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', $null, 'Machine')
         }
 
+        if ($notRemoved.Count) { throw "Telemetry services and tasks are restored, but these values could not be removed: $($notRemoved -join '; ')" }
         return @{ status = 'enabled' }
     }
     catch {
@@ -437,6 +429,31 @@ function Invoke-WithAdditionalPermissionMutex {
     } finally { if ($acquired) { $mutex.ReleaseMutex() }; $mutex.Dispose() }
 }
 
+# Presence sensing is a device-wide setting that Microsoft documents for Windows
+# 11 builds 10.0.25000 and later on Pro, Enterprise, Education and IoT Enterprise.
+# Returns $null when the build or edition cannot be read, which counts as unsupported.
+function Get-AdditionalPermissionPlatform {
+    try {
+        $build = Get-AdditionalPermissionRegistryValue 'Machine' 'SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'CurrentBuildNumber'
+        $edition = Get-AdditionalPermissionRegistryValue 'Machine' 'SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID'
+        if (-not $build.exists -or $build.kind -ne 'String' -or -not $edition.exists -or $edition.kind -ne 'String') { return $null }
+        $number = 0
+        if (-not [int]::TryParse([string]$build.value, [ref]$number)) { return $null }
+        return @{ build = $number; edition = [string]$edition.value }
+    } catch { return $null }
+}
+
+# Returns '' when the category can be changed in this scope, otherwise a short reason.
+function Get-AdditionalPermissionUnsupportedReason {
+    param([string]$Capability, [string]$Scope)
+    if ($Capability -ne 'humanPresence') { return '' }
+    if ($Scope -ne 'Machine') { return 'Presence sensing is a setting for this PC, not for one account.' }
+    $platform = Get-AdditionalPermissionPlatform
+    if ($null -eq $platform) { return 'Windows did not report its version or edition, so presence sensing cannot be confirmed.' }
+    if ($platform.build -lt 25000) { return 'Presence sensing needs a newer Windows 11 build.' }
+    if ($platform.edition -notmatch '^(Professional|Enterprise|Education|IoTEnterprise)') { return 'Presence sensing control is not offered on this Windows edition.' }
+    return ''
+}
 function Get-AdditionalPermissionState {
     param([string]$Capability, [string]$Scope)
     $key = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$Capability"
@@ -453,6 +470,7 @@ function Get-AdditionalPermissionState {
     $snapshotPresent = $phase.exists -or $previous.exists -or $hadValue.exists
     $pendingChanged = $pending -and (($hadValue.value -eq 0 -and $current.exists) -or ($hadValue.value -eq 1 -and (-not $current.exists -or $current.kind -ne 'String' -or $current.value -cne $previous.value)))
     $conflict = ($snapshotPresent -and -not $validSnapshot) -or ($owned -and (-not $current.exists -or $current.kind -ne 'String' -or $current.value -cne 'Deny')) -or $pendingChanged
+    $unsupported = Get-AdditionalPermissionUnsupportedReason $Capability $Scope
     $managed = $false
     if ($Capability -eq 'humanPresence') {
         foreach ($policyScope in @('Machine', 'User')) {
@@ -464,7 +482,8 @@ function Get-AdditionalPermissionState {
     }
     return @{
         capability = $Capability; scope = $Scope
-        available = [bool]($machine.keyExists -or $user.keyExists)
+        available = [bool](($owned -or $pending) -or (($machine.keyExists -or $user.keyExists) -and -not $unsupported))
+        unavailableReason = if ($owned -or $pending) { '' } elseif ($unsupported) { $unsupported } elseif (-not ($machine.keyExists -or $user.keyExists)) { 'Windows has not exposed this permission on this PC.' } else { '' }
         value = if (-not $current.exists) { 'Unset' } elseif ($current.kind -eq 'String' -and $current.value -cin @('Allow', 'Deny', 'Prompt')) { [string]$current.value } else { 'Unknown' }
         owned = [bool]$owned; pending = [bool]$pending; conflict = [bool]$conflict; managed = [bool]$managed
         previousPresent = if ($validSnapshot) { [bool]($hadValue.value -eq 1) } else { $null }
@@ -497,7 +516,9 @@ function Set-AdditionalAppPermission {
         if ($state.conflict) { throw 'The setting or its backup changed outside WinCommander. No setting was changed.' }
         if ($state.managed -and -not ($Mode -eq 'restore' -and $state.pending)) { throw 'An administrator policy controls this permission. No setting was changed.' }
         if ($Mode -eq 'deny') {
-            if (-not $state.available) { throw 'Windows has not exposed this permission on this PC.' }
+            $unsupported = Get-AdditionalPermissionUnsupportedReason $Capability $Scope
+            if ($unsupported) { throw ($unsupported + ' No setting was changed. An interrupted earlier change can still be cancelled.') }
+            if (-not $state.available) { throw ($(if ($state.unavailableReason) { $state.unavailableReason } else { 'Windows has not exposed this permission on this PC.' }) + ' No setting was changed.') }
             if ($state.value -eq 'Unknown') { throw 'Windows returned an unsupported permission value.' }
             if ($state.value -eq 'Deny' -and -not $state.owned) { throw 'This default was already blocked outside WinCommander.' }
             if (-not $state.owned -and -not $state.pending) {
@@ -621,6 +642,8 @@ function Set-AppCapabilityAccess {
     try {
         $touched = 0
         $isDeny = ($Access -eq 'Deny')
+        # Set when Group Policy holds a value against the requested access.
+        $refused = $null
 
         # ── Layer 0: Capability-specific OS policy (HKCU + HKLM) ──
         # Camera.admx AllowCamera locks the top-level "Camera access" toggle.
@@ -632,10 +655,15 @@ function Set-AppCapabilityAccess {
                     if ($isDeny) {
                         Set-RegistryValueSafe -Path $hive -Name 'AllowCamera' -Value 0 -Type DWord
                     } else {
-                        Remove-ItemProperty -Path $hive -Name 'AllowCamera' -ErrorAction SilentlyContinue
+                        Remove-RegistryValueGuarded -Path $hive -Name 'AllowCamera'
                     }
                     $touched++
-                } catch {}
+                } catch {
+                    if ($_.Exception.Message -like 'Not changed:*') {
+                        $held = (Get-ItemProperty -Path $hive -Name 'AllowCamera' -ErrorAction SilentlyContinue).AllowCamera
+                        if (($held -eq 0) -ne $isDeny) { $refused = $_.Exception.Message }
+                    }
+                }
             }
         }
 
@@ -650,10 +678,15 @@ function Set-AppCapabilityAccess {
                     if ($isDeny) {
                         Set-RegistryValueSafe -Path $hive -Name $valueName -Value 2 -Type DWord
                     } else {
-                        Remove-ItemProperty -Path $hive -Name $valueName -ErrorAction SilentlyContinue
+                        Remove-RegistryValueGuarded -Path $hive -Name $valueName
                     }
                     $touched++
-                } catch {}
+                } catch {
+                    if ($_.Exception.Message -like 'Not changed:*') {
+                        $held = (Get-ItemProperty -Path $hive -Name $valueName -ErrorAction SilentlyContinue).$valueName
+                        if (($held -eq 2) -ne $isDeny) { $refused = $_.Exception.Message }
+                    }
+                }
             }
         }
 
@@ -732,6 +765,16 @@ public class WC_PolicyRefresh {
             }
         }
         $effectiveAccess = if ($effective.disabled) { 'Deny' } else { 'Allow' }
+        if ($refused) {
+            return @{
+                error          = $true
+                message        = $refused
+                capability     = $Capability
+                requestedValue = $Access
+                value          = $effectiveAccess
+                entriesTouched = $touched
+            }
+        }
         if ($effectiveAccess -ne $Access) {
             return @{
                 error          = $true
@@ -963,10 +1006,9 @@ function Get-SetupCompletionNagsStatus {
 function Disable-ActivityHistory {
     Assert-IsAdmin
     foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-        if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
-        Set-ItemProperty -Path $p -Name "EnableActivityFeed" -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $p -Name "PublishUserActivities" -Value 0 -Type DWord -Force
-        Set-ItemProperty -Path $p -Name "UploadUserActivities" -Value 0 -Type DWord -Force
+        Set-RegistryValueSafe -Path $p -Name "EnableActivityFeed" -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $p -Name "PublishUserActivities" -Value 0 -Type DWord
+        Set-RegistryValueSafe -Path $p -Name "UploadUserActivities" -Value 0 -Type DWord
     }
     return @{ status = 'disabled' }
 }
@@ -974,9 +1016,9 @@ function Disable-ActivityHistory {
 function Enable-ActivityHistory {
     Assert-IsAdmin
     foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-        Remove-ItemProperty -Path $p -Name "EnableActivityFeed" -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $p -Name "PublishUserActivities" -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $p -Name "UploadUserActivities" -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $p -Name "EnableActivityFeed"
+        Remove-RegistryValueGuarded -Path $p -Name "PublishUserActivities"
+        Remove-RegistryValueGuarded -Path $p -Name "UploadUserActivities"
     }
     return @{ status = 'enabled' }
 }
@@ -990,11 +1032,14 @@ function Enable-ActivityHistory {
 # service master value AND restarts lfsvc so the change takes effect now.
 function Set-LocationServiceMaster {
     param([Parameter(Mandatory = $true)][ValidateSet("Deny", "Allow")][string]$Access)
-    $status = "HKLM:\SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration\Status"
-    if (!(Test-Path $status)) { New-Item -Path $status -Force | Out-Null }
-    # Configuration\Status\Value: 1 = location on, 0 = off (the value the
-    # Settings "Location services" switch itself writes).
-    Set-ItemProperty -Path $status -Name "Value" -Value ($(if ($Access -eq 'Deny') { 0 } else { 1 })) -Type DWord -Force
+    $configuration = "HKLM:\SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration"
+    if (!(Test-Path $configuration)) { New-Item -Path $configuration -Force | Out-Null }
+    # Configuration value Status: 1 = location on, 0 = off. Windows does not
+    # create it until the switch is first changed.
+    Set-ItemProperty -Path $configuration -Name "Status" -Value ($(if ($Access -eq 'Deny') { 0 } else { 1 })) -Type DWord -Force
+    # Older versions wrote a Configuration\Status subkey that lfsvc never reads.
+    $legacyStatusKey = "$configuration\Status"
+    if (Test-Path $legacyStatusKey) { Remove-Item -Path $legacyStatusKey -Force -ErrorAction SilentlyContinue }
 
     # The Service Manager tweak's "Recommended profile" (service-manager.ps1,
     # $Global:WincmdServiceRecommendations) sets lfsvc's startup type to
@@ -1029,8 +1074,7 @@ function Disable-LocationTracking {
 
     # HKCU+HKLM policy — triggers "Managed by your organization" in Settings > Location
     foreach ($gp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors")) {
-        if (!(Test-Path $gp)) { New-Item -Path $gp -Force | Out-Null }
-        Set-ItemProperty -Path $gp -Name "DisableLocation" -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $gp -Name "DisableLocation" -Value 1 -Type DWord
     }
 
     $path2 = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Sensor\Overrides\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}"
@@ -1091,15 +1135,13 @@ function Get-LocationTrackingStatus {
             @{ hive='HKLM'; path='SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'; name='Value'; kind='consent' },
             @{ hive='HKCU'; path='SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'; name='Value'; kind='consent' },
             @{ hive='HKLM'; path='SOFTWARE\Microsoft\Windows NT\CurrentVersion\Sensor\Overrides\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}'; name='SensorPermissionState'; kind='sensor' },
-            @{ hive='HKLM'; path='SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration\Status'; name='Value'; kind='master' }
+            # Absent until the Settings switch is first changed; absent means on.
+            @{ hive='HKLM'; path='SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration'; name='Status'; kind='master' }
         )
         $blocked = $false
         foreach ($check in $checks) {
             $reading = Read-LocationRegistryValue -Hive $check.hive -Path $check.path -Name $check.name
-            if (-not $reading.present) {
-                if ($check.kind -eq 'master') { throw 'Location master state is absent' }
-                continue
-            }
+            if (-not $reading.present) { continue }
             $value = $reading.value
             if ($check.kind -eq 'consent') {
                 if ($value -isnot [string] -or $value -notin @('Allow', 'Deny', 'Prompt')) { throw 'Invalid location consent' }
@@ -1127,7 +1169,7 @@ function Enable-LocationTracking {
 
     # Remove policy keys from both hives so Settings banner disappears
     foreach ($gp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors")) {
-        Remove-ItemProperty -Path $gp -Name "DisableLocation" -Force -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $gp -Name "DisableLocation"
     }
 
     $path2 = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Sensor\Overrides\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}"
@@ -1190,6 +1232,8 @@ function Get-PrivacyPolicyReadback {
 
 function Set-PrivacyPolicyValuesVerified {
     param([Parameter(Mandatory = $true)][array]$Keys, [Parameter(Mandatory = $true)][bool]$Disable)
+    # Checked for the whole set first, so a refusal leaves no partial change.
+    foreach ($key in $Keys) { Assert-WCNotDomainPolicy -Path $key.Path -Name $key.Name }
     foreach ($key in $Keys) {
         if ($Disable) {
             if (-not (Test-Path -LiteralPath $key.Path -ErrorAction Stop)) {
@@ -1223,7 +1267,7 @@ function Disable-RecallSnapshots {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_RECALL_POLICY_KEYS -Disable $true
         @{ status = 'disabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Enable-RecallSnapshots {
@@ -1232,7 +1276,7 @@ function Enable-RecallSnapshots {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_RECALL_POLICY_KEYS -Disable $false
         @{ status = 'enabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm the Recall policy change. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 # ============================================================================
@@ -1318,7 +1362,7 @@ function Disable-InternetCommunication {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_INTERNET_COMM_KEYS -Disable $true
         @{ status = 'disabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Enable-InternetCommunication {
@@ -1327,7 +1371,7 @@ function Enable-InternetCommunication {
         Set-PrivacyPolicyValuesVerified -Keys $Script:WC_INTERNET_COMM_KEYS -Disable $false
         @{ status = 'enabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm removal of all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm removal of all Internet communication restrictions. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Get-InternetCommunicationStatus {
@@ -1437,6 +1481,10 @@ function Enable-WMIAutologgers {
 function Disable-RSoPLogging {
     Assert-IsAdmin
     try {
+        # This stops background Group Policy refresh, which a domain PC relies on.
+        if ((Get-WCDomainPolicyState).joined -ne $false) {
+            throw "Not changed: this PC is on a domain, or that could not be checked. Turning this off would stop your organization's Group Policy from refreshing."
+        }
         Set-RegistryValueSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableBkGndGroupPolicy" -Value 1 -Type DWord
         Set-RegistryValueSafe -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Name "DisableLogonBackgroundImage" -Value 0 -Type DWord
         @{ status = "disabled" }
@@ -1817,8 +1865,29 @@ function Get-OfficeTelemetryTasks {
     })
 }
 
+# Office setup writes these values. Key existence alone proves nothing:
+# Disable-OfficeLogging itself creates ...\ClickToRun\Configuration.
+$Script:WC_OFFICE_INSTALL_MARKERS = @(
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration'; Name = 'ProductReleaseIds' },
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Office\15.0\ClickToRun\Configuration'; Name = 'ProductReleaseIds' },
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Office\16.0\Common\InstallRoot'; Name = 'Path' },
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Office\15.0\Common\InstallRoot'; Name = 'Path' },
+    @{ Path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\16.0\Common\InstallRoot'; Name = 'Path' },
+    @{ Path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\15.0\Common\InstallRoot'; Name = 'Path' }
+)
+
+function Test-OfficeInstalled {
+    foreach ($marker in $Script:WC_OFFICE_INSTALL_MARKERS) {
+        $item = Get-ItemProperty -LiteralPath $marker.Path -ErrorAction SilentlyContinue
+        if ($null -ne $item -and $null -ne $item.PSObject.Properties[$marker.Name] -and "$($item.($marker.Name))" -ne '') { return $true }
+    }
+    $false
+}
+
 function Get-OfficeLoggingStatus {
     try {
+        # Without Office there is no Office logging to report or change.
+        if (-not (Test-OfficeInstalled)) { return @{ disabled = $null; notApplicable = $true; verified = $true } }
         $readback = Get-PrivacyPolicyReadback -Keys $Script:WC_OFFICE_LOGGING_KEYS
         $enabledTasks = @(Get-OfficeTelemetryTasks | Where-Object { $_.State -ne 'Disabled' })
         @{ disabled = ($readback.keysMatched -eq $readback.keysTotal -and $enabledTasks.Count -eq 0); verified = $true }
@@ -1850,10 +1919,15 @@ function Set-OfficeLoggingVerified {
 function Disable-OfficeLogging {
     try {
         Assert-IsAdmin
+        # Writing Office policy keys on a PC without Office changes nothing
+        # useful and leaves policy behind for a later Office install.
+        if (-not (Test-OfficeInstalled)) {
+            return @{ status = 'notApplicable'; notApplicable = $true; verified = $true; message = 'Microsoft Office is not installed, so there is no Office logging to turn off.' }
+        }
         Set-OfficeLoggingVerified -Disable $true
         @{ status = 'disabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm all Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm all Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 function Enable-OfficeLogging {
@@ -1862,7 +1936,7 @@ function Enable-OfficeLogging {
         Set-OfficeLoggingVerified -Disable $false
         @{ status = 'enabled'; verified = $true }
     }
-    catch { @{ error = $true; verified = $false; message = 'Windows could not confirm restoration of Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } }
+    catch { @{ error = $true; verified = $false; message = if ($_.Exception.Message -like 'Not changed:*') { $_.Exception.Message } else { 'Windows could not confirm restoration of Office logging settings and telemetry tasks. Administrator permission is required; refresh status before retrying.' } } }
 }
 
 # ============================================================================
@@ -2028,20 +2102,13 @@ function Disable-DiagnosticEventTracing {
         $missing = 0
         $errors  = [System.Collections.Generic.List[hashtable]]::new()
 
+        # Stopping live sessions is best effort. A service-owned session (for
+        # example Diagtrack-Listener under DiagTrack) is recreated by its
+        # service, so it is reported, not treated as a failed apply.
         try {
             $sessionResult = _WC-StopDiagnosticEtwSessions
         } catch {
             $sessionResult = @{ ok = $false; remaining = @(); error = $_.Exception.Message }
-        }
-        if (-not $sessionResult.ok) {
-            $failed++
-            if ($sessionResult.error) {
-                $errors.Add(@{ operation = 'query-sessions'; error = $sessionResult.error })
-            } else {
-                foreach ($name in $sessionResult.remaining) {
-                    $errors.Add(@{ logger = $name; operation = 'stop-session'; error = 'The ETW session remains active after the stop request.' })
-                }
-            }
         }
 
         foreach ($logger in $Script:WC_DIAG_ETW_LOGGERS) {
@@ -2064,7 +2131,7 @@ function Disable-DiagnosticEventTracing {
                 }
             } catch {
                 $failed++
-                $errors.Add(@{ task = "$($t.Path)$($t.Name)"; operation = 'disable-task'; error = $_.Exception.Message })
+                $errors.Add(@{ task = "$($t.Path)\$($t.Name)"; operation = 'disable-task'; error = $_.Exception.Message })
             }
         }
 
@@ -2073,10 +2140,17 @@ function Disable-DiagnosticEventTracing {
             $failed++
             $errors.Add(@{ operation = 'verify-disabled'; error = if ($effective.error) { $effective.message } else { 'Windows still reports diagnostic tracing enabled.' } })
         }
+        $stillRunning = @($(if ($effective.error) { $sessionResult.remaining } else { $effective.activeSessions }) | Where-Object { $_ })
 
         @{
             status         = if ($failed -gt 0) { 'partial' } else { 'disabled' }
             error          = ($failed -gt 0)
+            message        = if ($failed -gt 0) { _WC-FormatDiagnosticTracingErrors -Action 'disabled' -Errors $errors } else { $null }
+            note           = if ($failed -eq 0 -and $stillRunning.Count -gt 0) {
+                "Tracing will not start again at boot. Still running now: $($stillRunning -join ', '). They stop after a restart unless the Windows service that owns them restarts them (Diagtrack-Listener follows the Telemetry setting)."
+            } else { $null }
+            requiresReboot = ($failed -eq 0 -and $stillRunning.Count -gt 0)
+            activeSessions = @($stillRunning)
             loggersTouched = $touched
             loggersFailed  = $failed
             loggersMissing = $missing
@@ -2084,6 +2158,7 @@ function Disable-DiagnosticEventTracing {
             errors         = @($errors)
             effectiveState = if ($effective.error) { $null } else { $effective }
             sessionsStopped = $sessionResult.ok
+            sessionError   = $sessionResult.error
         }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -2114,7 +2189,7 @@ function Enable-DiagnosticEventTracing {
                 }
             } catch {
                 $failed++
-                $errors.Add(@{ task = "$($t.Path)$($t.Name)"; operation = 'enable-task'; error = $_.Exception.Message })
+                $errors.Add(@{ task = "$($t.Path)\$($t.Name)"; operation = 'enable-task'; error = $_.Exception.Message })
             }
         }
 
@@ -2126,6 +2201,7 @@ function Enable-DiagnosticEventTracing {
         @{
             status         = if ($failed -gt 0) { 'partial' } else { 'enabled' }
             error          = ($failed -gt 0)
+            message        = if ($failed -gt 0) { _WC-FormatDiagnosticTracingErrors -Action 'enabled' -Errors $errors } else { $null }
             loggersTouched = $touched
             loggersFailed  = $failed
             loggersMissing = $missing
@@ -2134,6 +2210,18 @@ function Enable-DiagnosticEventTracing {
         }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
+}
+
+# The dashboard shows only `message`; without it a failed apply surfaced as
+# the bare boolean `error`, which the UI rendered as "could not be confirmed".
+function _WC-FormatDiagnosticTracingErrors {
+    param([string]$Action, $Errors)
+    $parts = @(foreach ($e in @($Errors)) {
+        $subject = if ($e.logger) { "$($e.logger) autologger" } elseif ($e.task) { "task $($e.task)" } else { $e.operation }
+        $detail = if ($e.error) { $e.error } elseif ($e.reason) { $e.reason } else { 'failed' }
+        "${subject}: $detail"
+    })
+    "Diagnostic tracing was not fully $Action. " + ($parts -join '; ')
 }
 
 function _WC-GetActiveDiagnosticEtwSessions {
@@ -2199,12 +2287,16 @@ function Get-DiagnosticEventTracingStatus {
             }
         }
 
-        $activeSessions = @(_WC-GetActiveDiagnosticEtwSessions)
+        # Live sessions are informational. Windows services recreate their own
+        # sessions (DiagTrack restarts Diagtrack-Listener even with Start=0),
+        # so requiring zero sessions made the setting impossible to confirm.
+        $sessionQueryError = $null
+        try { $activeSessions = @(_WC-GetActiveDiagnosticEtwSessions) }
+        catch { $sessionQueryError = $_.Exception.Message }
 
         $disabled = (
             $offCount -eq $Script:WC_DIAG_ETW_LOGGERS.Count -and
-            $taskOffCount -eq $Script:WC_DIAG_ETW_TASKS.Count -and
-            $activeSessions.Count -eq 0
+            $taskOffCount -eq $Script:WC_DIAG_ETW_TASKS.Count
         )
         @{
             disabled       = $disabled
@@ -2216,6 +2308,7 @@ function Get-DiagnosticEventTracingStatus {
             tasksTotal     = $Script:WC_DIAG_ETW_TASKS.Count
             sessionsActive = $activeSessions.Count
             activeSessions = $activeSessions
+            sessionQueryError = $sessionQueryError
         }
     }
     catch {

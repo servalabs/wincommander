@@ -1,0 +1,17 @@
+[package]
+name = "wincmd-fileindex"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.0"
+license = "AGPL-3.0-or-later"
+description = "Whole-volume file name index: NTFS file-table scan and ranked name search"
+
+[dependencies]
+memchr = "2"
+rayon = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO",
+    "Win32_System_Ioctl", "Win32_Security",
+] }

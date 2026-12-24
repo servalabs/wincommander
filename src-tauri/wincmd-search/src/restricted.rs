@@ -2,7 +2,6 @@
 use std::path::{Component, Path};
 
 use crate::{
-    crawler::build_globset,
     error::Result,
     index::path_in_roots,
     types::{Chunk, ContentHit, ContentQuery, DocId},
@@ -44,7 +43,9 @@ impl SearchEngine {
             )
             && (self.config.skip_paths.is_empty()
                 || !path_in_roots(&path.to_string_lossy(), &self.config.skip_paths))
-            && build_globset(&self.config.exclusions)
+            && self
+                .exclusion_set
+                .as_ref()
                 .map(|globs| !path.components().any(|c| globs.is_match(c.as_os_str())))
                 .unwrap_or(false)
             && safe_path(path)

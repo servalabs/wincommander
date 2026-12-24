@@ -36,10 +36,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("experimen
 
 [dependencies]
 wincmd-shared = { path = "../wincmd-shared" }
+wincmd-netpolicy = { path = "../wincmd-netpolicy" }
 wincmd-pq-experiment = { path = "../wincmd-pq-experiment", optional = true }
 fleet-proto = { path = "../fleet-proto", features = ["windows-v2-hybrid"] }
 fleet-agent-core = { path = "../fleet-agent-core", default-features = false, features = ["types", "required-hybrid-tls"] }
 wincmd-volume = { path = "../wincmd-volume" }
+wincmd-fileindex = { path = "../wincmd-fileindex" }
 # Clipboard Guard's rule engine (plan §4.1): pure matcher/compiler shared with
 # Fleet and commander-pro, so the per-user helper's on-device matching
 # (Phase 2) behaves identically to what validated in the fleet-server
@@ -75,6 +77,9 @@ windows-service = "0.8"
 # Low-level Windows APIs: security, pipes, tokens.
 # Match the MAJOR version already in Cargo.lock (0.61.x) so no duplicate.
 windows-sys = { version = "0.61", features = [
+  # NtOpenFile: the caller's folder-listing check for file-name search.
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
   "Win32_System_Registry",
   "Win32_Foundation",
   "Win32_System_Time",
@@ -99,7 +104,12 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Com",
 ] }
 windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Storage_EnhancedStorage",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
 ] }

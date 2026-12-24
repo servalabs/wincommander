@@ -145,6 +145,17 @@ export default function BackgroundPollers({
   const privacyShieldAutostartRef = useRef(privacyShieldAutostart);
   const hasPaidRef = useRef(hasPaid);
   const appSettingsRef = useRef(appSettings);
+  // The parent passes new callback identities whenever its own state changes.
+  // Reading them through refs keeps the registration effect below from
+  // tearing down and re-adding every native listener for each such change.
+  const onPanelChangeRef = useRef(onPanelChange);
+  const onShredRequestRef = useRef(onShredRequest);
+  onPanelChangeRef.current = onPanelChange;
+  onShredRequestRef.current = onShredRequest;
+  // Startup one-shots run once per app session even if the effect restarts.
+  const driverScanRanRef = useRef(false);
+  const ramdiskAutostartRanRef = useRef(false);
+  const privacyShieldAutostartRanRef = useRef(false);
   const onboardingPreloadStartedRef = useRef(false);
   const diskCleanupStatusPreloadStartedRef = useRef(false);
   useEffect(() => {
@@ -210,11 +221,11 @@ export default function BackgroundPollers({
 
   useEffect(() => {
     // ── Event: navigate to Apps panel ────────────────────────────────────
-    const handleAppsInstallMissing = () => onPanelChange("apps");
+    const handleAppsInstallMissing = () => onPanelChangeRef.current("apps");
     window.addEventListener("apps-install-missing", handleAppsInstallMissing as EventListener);
     const handleOpenPackageUpdates = () => {
       window.__pendingAppsPackageUpdates = true;
-      onPanelChange("apps");
+      onPanelChangeRef.current("apps");
       requestAnimationFrame(() => window.dispatchEvent(new Event("apps-package-updates-ready")));
     };
     window.addEventListener("apps-open-package-updates", handleOpenPackageUpdates);
@@ -238,7 +249,7 @@ export default function BackgroundPollers({
         const paths = shredBuffer.current;
         shredBuffer.current = [];
         shredTimer.current = null;
-        if (paths.length > 0) onShredRequest(paths);
+        if (paths.length > 0) onShredRequestRef.current(paths);
       }, 500);
     });
 
@@ -626,6 +637,8 @@ export default function BackgroundPollers({
     // restarts (the section itself only starts it on user toggle). Delay
     // ~6s to clear the splash storm. Best-effort — never blocks startup.
     const driverScanTimer = setTimeout(async () => {
+      if (driverScanRanRef.current) return;
+      driverScanRanRef.current = true;
       const drivers = appSettingsRef.current?.ideal?.security?.drivers;
       try {
         if (drivers?.scanOnStartup) {
@@ -650,6 +663,8 @@ export default function BackgroundPollers({
     //   • ImDisk isn't installed (no point trying)
     // The backend reuses a matching mounted disk and removes stale duplicates.
     const ramdiskAutostartTimer = setTimeout(async () => {
+      if (ramdiskAutostartRanRef.current) return;
+      ramdiskAutostartRanRef.current = true;
       const cfg = ramdiskAutostartRef.current;
       if (!cfg?.enabled) return;
       try {
@@ -720,6 +735,8 @@ export default function BackgroundPollers({
     //     the same probes the card uses (Get-PrivacyShieldStatus.cameraAvailable
     //     + getAIDependenciesStatus.installed).
     const privacyShieldAutostartTimer = setTimeout(async () => {
+      if (privacyShieldAutostartRanRef.current) return;
+      privacyShieldAutostartRanRef.current = true;
       if (!privacyShieldAutostartRef.current) return;
       if (!isModuleEnabled(modulesRef.current, 'privacyShield')) return;
       if (!hasPaidRef.current) return;
@@ -790,7 +807,7 @@ export default function BackgroundPollers({
       clearTimeout(privacyShieldAutostartTimer);
       if (shredTimer.current) clearTimeout(shredTimer.current);
     };
-  }, [startPrivacyShield, invokeProductivityEngineMaintenance, onShredRequest, onPanelChange, testRamDiskInstalled, createRamDisk, getAIDependenciesStatus]);
+  }, [startPrivacyShield, invokeProductivityEngineMaintenance, testRamDiskInstalled, createRamDisk, getAIDependenciesStatus]);
 
   // This component renders nothing — it's purely for side effects
   return null;

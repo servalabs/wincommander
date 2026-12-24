@@ -21,7 +21,7 @@ describe("System Cleanup scheduler catalogue", () => {
   });
   test("every clearable card has a schedule or a named execution blocker", () => {
     const blockedIds = new Set([
-      "cloudPlaceholders", "inactiveUserProtectionMetadata", "cellularHistory", "credentialManager", "gitActivity", "ntfsJournals",
+      "cloudPlaceholders", "inactiveUserProtectionMetadata", "cellularHistory", "credentialManager", "gitActivity", "ntfsJournals", "eventLogs", "shadowCopies",
     ]);
     const cards = [...STANDARD_CATEGORIES, ...DEEP_DFIR_CATEGORIES];
     for (const category of cards) {

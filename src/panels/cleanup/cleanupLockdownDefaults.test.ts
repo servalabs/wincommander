@@ -61,7 +61,7 @@ describe("System Cleanup and Lockdown default exclusions", () => {
     const cleanupSettings = await Bun.file("src-tauri/commander-free/src/settings.rs").text();
     const cleanupCategories = await Bun.file("src/panels/cleanup/cleanupCategories.ts").text();
     const lockdownUi = await Bun.file("src/types/lockdownSteps.ts").text();
-    const lockdownRust = await Bun.file("src-tauri/commander-free/src/action_steps.rs").text();
+    const lockdownRust = await Bun.file("src-tauri/commander-free/src/lockdown_steps.rs").text();
 
     const expectedCleanupIds = Object.keys(CLEANUP_EXCLUSION_TO_LOCKDOWN_STEP);
     const uiCleanupIds = readQuotedValues(
@@ -96,7 +96,7 @@ describe("System Cleanup and Lockdown default exclusions", () => {
 
   test("sparse Lockdown settings do not uninstall WinCommander or erase its app data", async () => {
     const lockdownUi = await Bun.file("src/types/lockdownSteps.ts").text();
-    const lockdownRust = await Bun.file("src-tauri/commander-free/src/action_steps.rs").text();
+    const lockdownRust = await Bun.file("src-tauri/commander-free/src/lockdown_steps.rs").text();
 
     const uiEntry = lockdownUi
       .split(/\r?\n/)
@@ -113,7 +113,7 @@ describe("System Cleanup and Lockdown default exclusions", () => {
 
   test("Lockdown defaults leave user content and broad cleanup steps off", async () => {
     const lockdownUi = await Bun.file("src/types/lockdownSteps.ts").text();
-    const lockdownRust = await Bun.file("src-tauri/commander-free/src/action_steps.rs").text();
+    const lockdownRust = await Bun.file("src-tauri/commander-free/src/lockdown_steps.rs").text();
 
     for (const lockdownId of NON_TRACE_OR_USER_DATA_STEPS) {
       const uiEntry = lockdownUi

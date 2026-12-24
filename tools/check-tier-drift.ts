@@ -6,7 +6,7 @@
 //
 // Tier classification is hand-maintained in TWO places that must agree:
 //   - src/registry/*.toggles.ts   (ToggleDef.tier + enableCmd/disableCmd)
-//   - src-tauri/commander-free/src/backend.rs (SENSITIVE_COMMANDS tilde-split
+//   - src-tauri/commander-free/src/backend.rs (SENSITIVE_COMMANDS
 //     const + the get_command_tier() fallback match arms — the runtime gate
 //     that actually decides whether a PowerShell command executes)
 //
@@ -90,13 +90,7 @@ function extractBalanced(
   throw new Error(`check-tier-drift: unbalanced '${open}'/'${close}' starting at ${start}`);
 }
 
-// ── 1. SENSITIVE_COMMANDS: tilde-split `parts` arrays ────────────────────
-// Reconstructs names via the exact join_parts() logic in
-// wincmd-shared/src/command_strings.rs: strip every '~', concatenate.
-function joinParts(parts: string[]): string {
-  return parts.map((p) => p.replace(/~/g, "")).join("");
-}
-
+// ── 1. SENSITIVE_COMMANDS: plain `name` fields ─────────────────────────
 function parseSensitiveCommands(rawSrc: string): Map<string, Tier> {
   const src = stripLineComments(rawSrc);
   const marker = "const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[";
@@ -109,19 +103,16 @@ function parseSensitiveCommands(rawSrc: string): Map<string, Tier> {
   const map = new Map<string, Tier>();
   // Each entry looks like:
   //   SensitiveCommand {
-  //       parts: &["Disable~-", "UAC~"],
+  //       name: "Disable-UAC",
   //       frontend_module: ...,
   //       backend_module: ...,
   //       tier: CommandTier::Paid,
   //   },
   const entryRe =
-    /parts:\s*&\[([^\]]*)\][\s\S]*?tier:\s*CommandTier::(Free|Paid)/g;
+    /name:\s*"([^"]+)"[\s\S]*?tier:\s*CommandTier::(Free|Paid)/g;
   let m: RegExpExecArray | null;
   while ((m = entryRe.exec(body)) !== null) {
-    const partsRaw = m[1];
-    const parts = Array.from(partsRaw.matchAll(/"([^"]*)"/g)).map((mm) => mm[1]);
-    if (parts.length === 0) continue;
-    const name = joinParts(parts);
+    const name = m[1];
     const tier: Tier = m[2] === "Paid" ? "paid" : "free";
     map.set(name, tier);
   }

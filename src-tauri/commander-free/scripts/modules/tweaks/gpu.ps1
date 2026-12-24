@@ -56,7 +56,7 @@ function _Set-GpuValueForVendor {
     )
     $keys = _Get-GpuDeviceKeys -Vendor $Vendor
     if (!$keys -or $keys.Count -eq 0) {
-        return @{ status = "no-gpu"; vendor = $Vendor }
+        return @{ status = "no-gpu"; vendor = $Vendor; message = "No $Vendor graphics adapter was found. Nothing was changed." }
     }
     foreach ($k in $keys) {
         foreach ($name in $Values.Keys) {
@@ -73,7 +73,7 @@ function _Remove-GpuValueForVendor {
     )
     $keys = _Get-GpuDeviceKeys -Vendor $Vendor
     if (!$keys -or $keys.Count -eq 0) {
-        return @{ status = "no-gpu"; vendor = $Vendor }
+        return @{ status = "no-gpu"; vendor = $Vendor; message = "No $Vendor graphics adapter was found. Nothing was changed." }
     }
     foreach ($k in $keys) {
         foreach ($n in $Names) {

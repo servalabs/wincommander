@@ -23,6 +23,8 @@ const UNMOUNT: &str = "svc.vault.unmount";
 const ENROLL_PERSONAL_SYNCTHING: &str = "svc.vault.enroll_personal_syncthing";
 const RELEASE_ORPHANED_DRIVE_LETTERS: &str = "svc.vault.release_orphaned_drive_letters";
 const LIST_AUTHORIZED: &str = "svc.vault.list_authorized";
+const RENAME: &str = "svc.vault.rename";
+const DISPLAY_NAMES: &str = "svc.vault.display_names";
 const DRIVE_LETTERS: &str = "svc.vault.drive_letters";
 const LIST_PRINCIPALS: &str = "svc.vault.list_principals";
 const CAPABILITIES: &str = "svc.vault.capabilities";
@@ -388,10 +390,7 @@ pub async fn vault_mount_entry(
         volume_role: volume_role.unwrap_or_default(),
         hidden_protection_password,
     };
-    let payload = serde_json::to_value(&request);
-    // The service-call payload now owns the only remaining copy. Clear the
-    // command-local copy before the potentially long engine wait begins.
-    request.password.zeroize();
+    let payload = mount_request_payload(&mut request);
     let payload = match payload {
         Ok(payload) => payload,
         Err(_) => {
@@ -616,6 +615,57 @@ pub async fn vault_release_orphaned_drive_letters() -> Result<Value, String> {
     crate::svc_client::call(RELEASE_ORPHANED_DRIVE_LETTERS, json!({})).await
 }
 
+fn mount_request_payload(
+    request: &mut wincmd_shared::vault_access::VaultMountRequest,
+) -> serde_json::Result<Value> {
+    let payload = serde_json::to_value(&*request);
+    // The service-call payload now owns the only remaining copy. Clear the
+    // command-local copy before the potentially long engine wait begins.
+    request.password.zeroize();
+    request.hidden_protection_password.zeroize();
+    payload
+}
+
+/// Renames the container file. The service checks the password through the
+/// session broker and renames the file in the caller's own token. The password
+/// is sent once and cleared from this command's copy before the wait begins.
+#[tauri::command]
+pub async fn vault_rename(
+    container_path: String,
+    new_name: String,
+    mut password: String,
+    pim: Option<String>,
+    keyfiles: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let payload = rename_payload(container_path, new_name, &password, pim, keyfiles);
+    password.zeroize();
+    crate::svc_client::call(RENAME, payload).await
+}
+
+fn rename_payload(
+    container_path: String,
+    new_name: String,
+    password: &str,
+    pim: Option<String>,
+    keyfiles: Option<Vec<String>>,
+) -> Value {
+    let mut payload = json!({
+        "container_path": container_path,
+        "new_name": new_name,
+        "password": password,
+        "keyfiles": keyfiles.unwrap_or_default(),
+    });
+    if let Some(pim) = pim.filter(|pim| !pim.trim().is_empty()) {
+        payload["pim"] = Value::String(pim);
+    }
+    payload
+}
+
+#[tauri::command]
+pub async fn vault_display_names() -> Result<Value, String> {
+    crate::svc_client::call(DISPLAY_NAMES, json!({})).await
+}
+
 #[tauri::command]
 pub async fn vault_list_authorized_entries() -> Result<Value, String> {
     crate::svc_client::call(LIST_AUTHORIZED, json!({})).await
@@ -763,6 +813,28 @@ mod tests {
             "svc.vault.enroll_personal_syncthing"
         );
         assert_eq!(LIST_AUTHORIZED, "svc.vault.list_authorized");
+        assert_eq!(RENAME, "svc.vault.rename");
+        assert_eq!(DISPLAY_NAMES, "svc.vault.display_names");
+        assert_eq!(
+            rename_payload(r"D:\Vaults\notes.hc".into(), "Taxes".into(), "pw", None, None),
+            json!({ "container_path": r"D:\Vaults\notes.hc", "new_name": "Taxes", "password": "pw", "keyfiles": [] })
+        );
+        assert_eq!(
+            rename_payload(
+                r"D:\Vaults\notes.hc".into(),
+                "Taxes".into(),
+                "",
+                Some("600".into()),
+                Some(vec![r"D:\k.key".into()])
+            ),
+            json!({
+                "container_path": r"D:\Vaults\notes.hc",
+                "new_name": "Taxes",
+                "password": "",
+                "keyfiles": [r"D:\k.key"],
+                "pim": "600",
+            })
+        );
         assert_eq!(DRIVE_LETTERS, "svc.vault.drive_letters");
         assert_eq!(CAPABILITIES, "svc.vault.capabilities");
         assert_eq!(RECONCILE_ACCESS_GROUPS, "svc.vault.reconcile_access_groups");
@@ -853,6 +925,21 @@ mod tests {
             value.get("volume_role"),
             Some(&serde_json::Value::String("outer".into()))
         );
+    }
+
+    #[test]
+    fn mount_payload_clears_both_command_local_passwords() {
+        let mut request = wincmd_shared::vault_access::VaultMountRequest {
+            entry_id: "shared".into(),
+            password: "canary".into(),
+            volume_role: wincmd_shared::vault_access::VaultVolumeRole::Outer,
+            hidden_protection_password: Some("hidden-canary".into()),
+        };
+        let payload = mount_request_payload(&mut request).unwrap();
+        assert_eq!(payload["password"], "canary");
+        assert_eq!(payload["hidden_protection_password"], "hidden-canary");
+        assert!(request.password.is_empty());
+        assert_eq!(request.hidden_protection_password, None);
     }
 
     #[test]

@@ -25,7 +25,7 @@ function Import-TestFunctions {
     }
 }
 Import-TestFunctions (Join-Path $moduleRoot 'privacy/telemetry.ps1') @('Get-AdditionalPermissionRegistryValue','Set-AdditionalPermissionRegistryValue','Remove-AdditionalPermissionRegistryValue') -Rename
-Import-TestFunctions (Join-Path $moduleRoot 'privacy/telemetry.ps1') @('Get-AdditionalPermissionState','Set-AdditionalAppPermission')
+Import-TestFunctions (Join-Path $moduleRoot 'privacy/telemetry.ps1') @('Get-AdditionalPermissionUnsupportedReason','Get-AdditionalPermissionState','Set-AdditionalAppPermission')
 Import-TestFunctions (Join-Path $moduleRoot 'tweaks/system.ps1') @('Get-UpdateRestartRegistryValue','Set-UpdateRestartRegistryValue','Remove-UpdateRestartRegistryValue') -Rename -RedirectMachine
 Import-TestFunctions (Join-Path $moduleRoot 'tweaks/system.ps1') @('Get-UpdateRestartPolicyState','Set-UpdateRestartPolicy')
 Import-TestFunctions (Join-Path $moduleRoot 'tweaks/ui.ps1') @('Get-ShellVisibilityValue','Set-ShellVisibilityValue','Remove-ShellVisibilityValue') -Rename -RedirectMachine
@@ -42,6 +42,7 @@ function Get-TestKey([string]$Scope, [string]$Key) {
 }
 function Test-IsAdmin { return $true }
 function Assert-IsAdmin {}
+function Assert-WCNotDomainPolicy { param([string]$Path, [string]$Name) }
 $script:failPermission = $false; $script:failShell = $false; $script:eligible = $true
 function Get-ShellVisibilityPlatform { return $script:eligible }
 function Invoke-WithAdditionalPermissionMutex { param([scriptblock]$Action) & $Action }

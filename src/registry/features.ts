@@ -44,7 +44,7 @@ export interface FeatureDef {
   needsAdmin: boolean;
   irreversible: boolean;
   reducesSecurity: boolean;
-  defenderFlagged: boolean;
+  proOnly: boolean;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -67,7 +67,7 @@ export interface BlocklistFeature extends FeatureDef {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// THE 13 BLOCKLISTS — single source of truth
+// THE 15 BLOCKLISTS — single source of truth
 // ═══════════════════════════════════════════════════════════════════════
 //
 // All free per user comment ("hostsfile rewrite is trivial; competing with
@@ -84,7 +84,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     icon: "ban-circle",
     logo: software["anydesk.png"],
   },
@@ -97,7 +97,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "📡",
     logo: companyLogos["nvidia-logo.svg"],
   },
@@ -110,7 +110,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "🤖",
     logo: companyLogos["openai-logo.svg"],
   },
@@ -123,7 +123,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "🧲",
     icon: "ban-circle",
   },
@@ -136,7 +136,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "🎨",
     logo: companyLogos["adobe-logo.png"],
   },
@@ -149,7 +149,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "📐",
     logo: software["autocad.png"],
   },
@@ -162,7 +162,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "🔧",
     logo: software["altium-designer.svg"],
   },
@@ -175,7 +175,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "⚙️",
     logo: software["solidworks.svg"],
   },
@@ -188,7 +188,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "🖌️",
     logo: software["coreldraw.png"],
   },
@@ -201,7 +201,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "🔥",
     logo: software["glasswire.png"],
   },
@@ -214,7 +214,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "💡",
     logo: software["lightburn.png"],
   },
@@ -227,7 +227,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "💾",
     logo: software["easeus.png"],
   },
@@ -240,7 +240,7 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "🎬",
     logo: software["wondershare.svg"],
   },
@@ -253,9 +253,22 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    defenderFlagged: false,
+    proOnly: false,
     emoji: "☁️",
     logo: saas["gdrive.svg"],
+  },
+  {
+    id: "blocklist.social-media",
+    panel: "network",
+    label: "Social Media",
+    description: "Block Facebook, Instagram, Threads, TikTok, X/Twitter, Snapchat, Pinterest and Reddit by name. YouTube, LinkedIn and WhatsApp are not listed.",
+    tier: "free",
+    needsAdmin: true,
+    irreversible: false,
+    reducesSecurity: false,
+    proOnly: false,
+    emoji: "💬",
+    icon: "ban-circle",
   },
 ];
 

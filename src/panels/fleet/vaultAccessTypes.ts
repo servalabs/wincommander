@@ -54,6 +54,14 @@ export const VAULT_MOUNT_REASONS = [
   "acl_apply_failed",
   "acl_readback_failed",
   "dismount_failed",
+  "container_too_large",
+  "hidden_too_large",
+  "format_files_open",
+  "create_timeout",
+  "wrong_password",
+  "new_password_collides",
+  "weak_new_password",
+  "engine_failed",
 ] as const;
 export type VaultMountReason = typeof VAULT_MOUNT_REASONS[number];
 
@@ -66,7 +74,7 @@ const VAULT_MOUNT_REASON_LABELS: Record<VaultMountReason, string> = {
   invalid_request: "The Vault request is invalid",
   already_mounted: "This Vault is already mounted. Open the existing drive, or dismount it before changing its mount settings",
   broker_unavailable: "The secure Vault service is unavailable",
-  broker_rejected: "The secure Vault service rejected the request",
+  broker_rejected: "The secure Vault service rejected the request. If Pro was installed or updated outside WinCommander, open WinCommander as administrator once or reinstall Pro from Settings",
   broker_identity_rejected: "The secure Vault helper identity could not be verified",
   broker_handshake_rejected: "The secure Vault helper handshake could not be verified",
   broker_reply_rejected: "The secure Vault helper reply could not be verified",
@@ -87,6 +95,14 @@ const VAULT_MOUNT_REASON_LABELS: Record<VaultMountReason, string> = {
   acl_apply_failed: "Windows permissions could not be applied to this Vault. Check the filesystem inside the Vault: exFAT and FAT32 cannot enforce these permissions; NTFS supports them. Other Windows access problems can also cause this error. Back up your files before moving them to an NTFS Vault",
   acl_readback_failed: "Windows permissions could not be verified for this Vault",
   dismount_failed: "The Vault could not be safely unmounted",
+  container_too_large: "The Vault is larger than the free space on the chosen drive",
+  hidden_too_large: "The hidden volume is too large for the outer volume",
+  format_files_open: "Another program held the new Vault open while it was prepared",
+  create_timeout: "Creating the Vault took longer than the time allowed",
+  wrong_password: "The current password, PIM, or keyfiles did not open this Vault",
+  new_password_collides: "The new password is the same as the other password of this decoy vault. Choose a different one",
+  weak_new_password: "The new password is too weak. Use a longer password",
+  engine_failed: "The encrypted-volume engine could not change this Vault's password",
 };
 
 export interface VaultGrantInput {

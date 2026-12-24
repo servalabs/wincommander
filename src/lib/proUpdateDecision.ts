@@ -18,3 +18,19 @@ export function shouldAutomaticallyReplacePro(
   }
   return false;
 }
+
+/**
+ * Probes the update flow needs. Only the visible flow can add a Defender
+ * exclusion; the background flow replaces an approved install and never reads
+ * Defender, so it must not start that probe on every launch.
+ */
+export function updateFlowProbePolicy(
+  canUpdatePro: boolean,
+  automaticProInstallConsent: boolean | null,
+): { status: boolean; manifest: boolean; defender: boolean } {
+  return {
+    status: canUpdatePro,
+    manifest: canUpdatePro,
+    defender: canUpdatePro && automaticProInstallConsent !== false,
+  };
+}

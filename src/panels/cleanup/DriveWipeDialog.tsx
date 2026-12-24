@@ -21,9 +21,9 @@ function mediaLabel(entry: WipeDriveEntry): string {
 
 function wipeMethodLabel(entry: WipeDriveEntry): string {
   if (entry.isRemovable || entry.mediaType === "SSD" || entry.mediaType === "NVMe") {
-    return "cipher /w + TRIM";
+    return "free-space overwrite + TRIM";
   }
-  return "cipher /w (DoD 3-pass)";
+  return "free-space overwrite (3-pass)";
 }
 
 // What we pass to the Pro handler as MediaType

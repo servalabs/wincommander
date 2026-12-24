@@ -47,9 +47,21 @@ try {
     Invoke-Expression $payload
     if ($script:AutoEraseFailed -ne 0 -or -not $script:erased) { throw 'Complete SSH cleanup was not recorded.' }
 
+    # No agent reachable (exit 2): failure only while the Windows agent service runs.
+    $script:agentRunning = $true
+    function Get-Service { param($Name, $ErrorAction) [pscustomobject]@{ Name = 'ssh-agent'; Status = $(if ($script:agentRunning) { 'Running' } else { 'Stopped' }) } }
+    $savedSock = $env:SSH_AUTH_SOCK; $env:SSH_AUTH_SOCK = $null
     $script:AutoEraseFailed = 0; $script:agentDenied = $true; $script:erased = $false
     Invoke-Expression $payload
     if ($script:AutoEraseFailed -eq 0 -or -not $script:erased) { throw 'Agent failure must still clear known_hosts and report incomplete.' }
+
+    # A stopped or disabled agent (the Windows default) holds nothing to clear.
+    $script:agentRunning = $false
+    $script:AutoEraseFailed = 0; $script:erased = $false
+    Invoke-Expression $payload
+    if ($script:AutoEraseFailed -ne 0 -or -not $script:erased) { throw 'A stopped SSH agent must not fail the scheduled cleanup.' }
+    $script:agentRunning = $true
+    $env:SSH_AUTH_SOCK = $savedSock
 
     $script:AutoEraseFailed = 0; $script:agentDenied = $false; $script:toolAvailable = $false; $script:erased = $false
     Invoke-Expression $payload

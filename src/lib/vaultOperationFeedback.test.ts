@@ -135,12 +135,12 @@ test("busy letters and Windows access denial have actionable messages", () => {
   expect(vaultOperationError("unknown", "dismount")).toContain("Close files");
 });
 
-test("mounted-root access denial explains automatic ordinary-Vault recovery", () => {
+test("mounted-root access denial does not promise an automatic permission repair", () => {
   const message = vaultOperationError("vault_caller_access_denied");
   expect(message).toContain("inside the mounted Vault");
-  expect(message).toContain("automatically repairs");
-  expect(message).toContain("Fleet-managed Vault");
-  expect(message).toContain("Secure Storage > My vaults");
+  expect(message).not.toContain("automatically repairs");
+  expect(message).toContain("saved permissions");
+  expect(message).toContain("Secure Storage > Vault permissions");
   expect(message).not.toContain("take ownership");
   expect(vaultOperationError(new Error("vault_caller_access_denied"))).toBe(message);
 });
@@ -152,7 +152,7 @@ test("registered ownership and Fleet denial give policy recovery rather than fil
   expect(owner).toContain("authorized administrator");
   expect(owner).toContain("Secure Storage > Vault permissions");
   const fleet = vaultOperationError("vault_policy_access_denied");
-  expect(fleet).toContain("Secure Storage > My vaults");
+  expect(fleet).toContain("Secure Storage > Vault permissions");
   for (const message of [owner, fleet]) {
     expect(message).not.toContain("Properties > Security");
     expect(message).not.toContain("take ownership");

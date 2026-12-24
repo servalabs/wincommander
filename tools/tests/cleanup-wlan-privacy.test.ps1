@@ -11,6 +11,7 @@ function ConvertTo-JsonOutput { param($Value) $Value }
 $script:secretRequests = 0
 function Get-WCWlanSnapshot { @{ InterfaceCount=1; Profiles=@(@{ Name='Synthetic Network'; InterfaceId='synthetic'; Flags=0 }) } }
 function Assert-WCWlanSnapshot { param($Snapshot) }
+function Test-WCWlanNotInstalled { $false }
 function Get-WCWlanKey { param($InterfaceId, $Name) $script:secretRequests++; 'synthetic-only' }
 $savedCommand = $env:WINCMD_COMMAND; $savedParams = $env:WINCMD_PARAMS_JSON
 try {

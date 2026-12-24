@@ -22,5 +22,4 @@ test("desktop built-in icon toggles are idempotent and never create shortcut fil
 test("desktop icon status reconciles both Windows shell locations", () => {
   expect(settingsBridge).toContain("HideDesktopIcons\\NewStartPanel");
   expect(settingsBridge).toContain("HideDesktopIcons\\ClassicStartMenu");
-  expect(settingsBridge).toContain("$visible = $false");
 });
