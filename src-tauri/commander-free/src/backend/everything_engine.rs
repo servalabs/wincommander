@@ -8,6 +8,8 @@ const DATABASE_PROBE: [&str; 6] = ["-timeout", "500", "-n", "1", "-get-result-co
 const UNAVAILABLE: &str = "Filename search engine is still loading or not responding. Wait for Everything to finish indexing, then retry the search. If this continues, start the Everything service and reopen Everything under this Windows account.";
 const QUERY_TIMEOUT: &str =
     "Filename search timed out. The engine is responding; try a narrower query or fewer filters.";
+#[cfg(windows)]
+pub(super) const ELEVATED_ES_REFUSED: &str = "Filename search is unavailable while WinCommander runs as administrator: es.exe must be signed by voidtools and installed in an administrator-only folder such as Program Files.";
 static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,13 +91,25 @@ pub(super) async fn search(
     args: &[String],
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
-    search_with(&ProcessExecutor(executable), args, timeout).await
+    search_with(&ProcessExecutor(executable, true), args, timeout).await
 }
 
-struct ProcessExecutor<'a>(&'a str);
+/// The flag requires an elevated process to verify `es.exe` before each spawn;
+/// only tests that stand in a shell for the CLI turn it off.
+struct ProcessExecutor<'a>(&'a str, bool);
 
 impl Executor for ProcessExecutor<'_> {
     async fn run(&self, args: &[String], timeout: Duration) -> Result<Vec<u8>, Failure> {
+        // Held until this query finishes so the checked file is what runs.
+        #[cfg(windows)]
+        let _pinned = if !self.1 || crate::process_privileges::current_process_elevation() == Ok(false) {
+            None
+        } else {
+            Some(
+                super::everything_startup::verify_for_elevated_spawn(std::path::Path::new(self.0))
+                    .ok_or_else(|| Failure::Other(ELEVATED_ES_REFUSED.into()))?,
+            )
+        };
         let mut command = tokio::process::Command::new(self.0);
         command
             .args(args)

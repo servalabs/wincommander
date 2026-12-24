@@ -4,6 +4,13 @@ use std::io::Write;
 use std::process::{Child, Output};
 use std::time::Duration;
 
+/// Deadline for one panel `Install-WingetApps` call. winget runs installers one
+/// at a time (its cross-process install lock), so a call dispatched alongside
+/// others can legitimately wait behind their installers. The script bounds each
+/// app's own work and reports a too-long wait itself, inside this deadline
+/// (passed to it as `WINCMD_SCRIPT_DEADLINE_SECS`).
+pub(super) const WINGET_INSTALL_DEADLINE: Duration = Duration::from_secs(2 * 60 * 60);
+
 pub(super) fn ui_script_timeout(command: &str) -> Option<Duration> {
     match command {
         // These are read-only status checks polled by the dashboard/Shield.
@@ -11,6 +18,7 @@ pub(super) fn ui_script_timeout(command: &str) -> Option<Duration> {
         "Get-AppCapabilityAccessStatus" | "Get-PrivacyShieldStatus" => {
             Some(Duration::from_secs(15))
         }
+        "Install-WingetApps" => Some(WINGET_INSTALL_DEADLINE),
         _ => None,
     }
 }
@@ -185,6 +193,16 @@ mod tests {
             Some(Duration::from_secs(15))
         );
         assert_eq!(ui_script_timeout("Start-PrivacyShield"), None);
+    }
+
+    #[test]
+    fn queued_winget_installs_are_not_cut_off_by_the_general_deadline() {
+        assert_eq!(
+            ui_script_timeout("Install-WingetApps"),
+            Some(WINGET_INSTALL_DEADLINE)
+        );
+        assert!(WINGET_INSTALL_DEADLINE > Duration::from_secs(20 * 60));
+        assert_eq!(ui_script_timeout("Upgrade-App"), None);
     }
 
     fn fixture(command: &str) -> Child {

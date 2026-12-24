@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { useAppState } from "../context/AppContext";
-import { useEffect, useRef, useState, useCallback, type MouseEvent } from "react";
+import { memo, useEffect, useRef, useState, useCallback, type MouseEvent } from "react";
 import { useSovereigntyScore } from "../hooks/useSovereigntyScore";
 import { getDisplayBranding } from "../lib/branding";
 import useProInstall from "../hooks/useProInstall";
@@ -292,4 +292,4 @@ function TitleBar({ activePanel }: TitleBarProps) {
   );
 }
 
-export default TitleBar;
+export default memo(TitleBar);

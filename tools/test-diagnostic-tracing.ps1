@@ -137,15 +137,52 @@ if (@($script:mockTasks | Where-Object State -eq 'Disabled').Count -ne 0) {
     throw 'A diagnostic tracing scheduled task remained disabled after re-enable.'
 }
 
+# A service-owned session (DiagTrack recreates Diagtrack-Listener) cannot be
+# stopped for good by this toggle. The durable boot configuration is applied
+# and verified, so the change is confirmed and the live session is reported.
 Reset-MockTracingState
-[void]$script:mockSessions.Add('SleepStudy')
-[void]$script:stuckSessions.Add('SleepStudy')
+[void]$script:mockSessions.Add('Diagtrack-Listener')
+[void]$script:stuckSessions.Add('Diagtrack-Listener')
+$serviceOwned = Disable-DiagnosticEventTracing
+if ($serviceOwned.error -or $serviceOwned.status -ne 'disabled' -or -not $serviceOwned.effectiveState.disabled) {
+    throw 'A session recreated by its owning service made a verified boot configuration unconfirmable.'
+}
+if (-not $serviceOwned.requiresReboot -or @($serviceOwned.activeSessions) -notcontains 'Diagtrack-Listener' -or $serviceOwned.note -notmatch 'Diagtrack-Listener') {
+    throw 'A still-running trace session was not reported to the user.'
+}
+$status = Get-DiagnosticEventTracingStatus
+if ($status.error -or $status.disabled -ne $true -or $status.sessionsActive -ne 1) {
+    throw 'The status probe did not report disabled configuration with the live session listed separately.'
+}
+
+# A session query failure must not hide a verified configuration.
+$realLogman = ${function:logman}
+function logman { $global:LASTEXITCODE = 5 }
+$queryFailed = Get-DiagnosticEventTracingStatus
+${function:logman} = $realLogman
+if ($queryFailed.error -or $queryFailed.disabled -ne $true -or -not $queryFailed.sessionQueryError) {
+    throw 'A logman query failure discarded the autologger and task readback.'
+}
+
+# A registry write that does not persist is a real failure and must be named.
+Reset-MockTracingState
 $failedLoggerPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\WMI\Autologger\WdiContextLog'
 [void]$script:ignoreWrites.Add($failedLoggerPath)
 $partial = Disable-DiagnosticEventTracing
 if (-not $partial.error -or $partial.status -ne 'partial' -or $partial.effectiveState.disabled) {
-    throw 'A stuck session or unverifiable registry write was reported as a successful disable.'
+    throw 'An unverifiable registry write was reported as a successful disable.'
 }
-if ($partial.errors.Count -lt 2) { throw 'The partial disable did not report both actionable failures.' }
+if ($partial.errors.Count -lt 2) { throw 'The partial disable did not report the write and verification failures.' }
+if ($partial.message -isnot [string] -or $partial.message -notmatch 'WdiContextLog autologger' -or $partial.message -notmatch 'Expected Start=0') {
+    throw "The partial disable did not give the UI a specific reason: $($partial.message)"
+}
 
-Write-Output 'Diagnostic tracing transition contract passed: successful disable/re-enable and partial failure were verified with mocks.'
+# A scheduled task that cannot be disabled is named too.
+Reset-MockTracingState
+function Disable-ScheduledTask { param([string]$TaskPath, [string]$TaskName) throw 'Access is denied.' }
+$taskFailed = Disable-DiagnosticEventTracing
+if (-not $taskFailed.error -or $taskFailed.message -notlike '*task \Microsoft\Windows\Power Efficiency Diagnostics\AnalyzeSystem: Access is denied*') {
+    throw "A task failure was not reported specifically: $($taskFailed.message)"
+}
+
+Write-Output 'Diagnostic tracing transition contract passed: successful disable/re-enable, service-owned sessions and specific partial failures were verified with mocks.'

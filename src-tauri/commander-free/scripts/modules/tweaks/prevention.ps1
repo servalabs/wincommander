@@ -15,49 +15,26 @@ function Get-ActivityReductionStatus {
     $werKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
     $racKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TelemetryController\Racagent'
 
+    # Windows PowerShell 5.1 has no ?. operator; a missing value reads as null.
     @{
         auditReductionActive = ($auditpol -match 'No Auditing') -and ($auditpol -notmatch 'Success and Failure')
         bamDisabled = ((Get-ItemProperty $bamKey -Name SequenceNumber -ErrorAction SilentlyContinue) -eq $null) -or
                       ((Get-ItemProperty $bamKey -Name 'ServiceCurrentControlSet' -ErrorAction SilentlyContinue) -eq $null)
-        shimCacheDisabled = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
-                                -Name DisableShimCache -ErrorAction SilentlyContinue)?.DisableShimCache -eq 1
-        scriptBlockLoggingDisabled = (Get-ItemProperty $psLogKey -Name EnableScriptBlockLogging `
-                                          -ErrorAction SilentlyContinue)?.EnableScriptBlockLogging -eq 0
-        werDisabled = (Get-ItemProperty $werKey -Name Disabled -ErrorAction SilentlyContinue)?.Disabled -eq 1
+        shimCacheDisabled = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name DisableShimCache -ErrorAction SilentlyContinue).DisableShimCache -eq 1
+        scriptBlockLoggingDisabled = (Get-ItemProperty -Path $psLogKey -Name EnableScriptBlockLogging -ErrorAction SilentlyContinue).EnableScriptBlockLogging -eq 0
+        werDisabled = (Get-ItemProperty -Path $werKey -Name Disabled -ErrorAction SilentlyContinue).Disabled -eq 1
         telemetryRunnerDisabled = -not (Get-ScheduledTask -TaskName 'Microsoft Compatibility Appraiser' `
                                             -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })
-        reliabilityMonitorDisabled = (Get-ItemProperty $racKey -Name Start -ErrorAction SilentlyContinue)?.Start -eq 4
-        recentFilesDisabled = (Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' `
-                                   -Name Start_TrackDocs -ErrorAction SilentlyContinue)?.Start_TrackDocs -eq 0
-        ssidLoggingDisabled = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc' `
-                                   -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue)?.fBlockNetworkSsidUi -eq 1
+        reliabilityMonitorDisabled = (Get-ItemProperty -Path $racKey -Name Start -ErrorAction SilentlyContinue).Start -eq 4
+        recentFilesDisabled = (Get-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name Start_TrackDocs -ErrorAction SilentlyContinue).Start_TrackDocs -eq 0
+        ssidLoggingDisabled = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc' -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue).fBlockNetworkSsidUi -eq 1
     }
 }
 
-# ── 1. Audit Policy Reduction ────────────────────────────────────────────────
-# Cuts the sub-categories that produce the most cleanupally-relevant events
-# while keeping enough auditing for basic accountability.
-
-function Disable-AuditLogging {
-    Assert-IsAdmin
-    try {
-        # Disable sub-categories that produce high-value cleanup events
-        $reductions = @(
-            'Process Creation', 'Process Termination',
-            'Detailed File Share', 'File Share',
-            'Other Object Access Events', 'Removable Storage',
-            'Logon', 'Logoff', 'Special Logon',
-            'Account Lockout',
-            'Plug and Play Events'
-        )
-        foreach ($cat in $reductions) {
-            auditpol /set /subcategory:"$cat" /success:disable /failure:disable 2>$null | Out-Null
-        }
-        @{ success = $true }
-    } catch {
-        @{ error = $true; message = $_.Exception.Message }
-    }
-}
+# ── 1. Audit Policy Restore ──────────────────────────────────────────────────
+# Restore-only. Free does not turn Windows security audit logging off; earlier
+# versions offered a reduction, and this puts the Windows defaults back for
+# anyone who applied it.
 
 function Enable-AuditLogging {
     Assert-IsAdmin
@@ -213,8 +190,7 @@ function Disable-SsidHistory {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc'
-        if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty $path -Name fBlockNetworkSsidUi -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name fBlockNetworkSsidUi -Value 1 -Type DWord
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -225,7 +201,7 @@ function Enable-SsidHistory {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WlanSvc'
-        Remove-ItemProperty $path -Name fBlockNetworkSsidUi -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $path -Name fBlockNetworkSsidUi
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -284,8 +260,7 @@ function Disable-RecentActivityTracking {
         Set-ItemProperty $explorerKey -Name DisableThumbnailCache -Value 1 -Type DWord -Force
         # Suppress search suggestions DB (WordWheel)
         $policies = 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
-        if (-not (Test-Path $policies)) { New-Item -Path $policies -Force | Out-Null }
-        Set-ItemProperty $policies -Name NoSearchInternetInStartMenu -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $policies -Name NoSearchInternetInStartMenu -Value 1 -Type DWord
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -300,7 +275,7 @@ function Enable-RecentActivityTracking {
         $explorerKey = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer'
         Remove-ItemProperty $explorerKey -Name DisableThumbnailCache -ErrorAction SilentlyContinue
         $policies = 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
-        Remove-ItemProperty $policies -Name NoSearchInternetInStartMenu -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $policies -Name NoSearchInternetInStartMenu
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -388,9 +363,8 @@ function Disable-ErrorReporting {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-        Set-ItemProperty $path -Name Disabled -Value 1 -Type DWord -Force
-        Set-ItemProperty $path -Name DontSendAdditionalData -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $path -Name Disabled -Value 1 -Type DWord
+        Set-RegistryValueSafe -Path $path -Name DontSendAdditionalData -Value 1 -Type DWord
         Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Error Reporting\' `
             -TaskName 'QueueReporting' -ErrorAction SilentlyContinue | Out-Null
         @{ success = $true }
@@ -403,10 +377,10 @@ function Enable-ErrorReporting {
     Assert-IsAdmin
     try {
         $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        Remove-ItemProperty $path -Name Disabled -ErrorAction SilentlyContinue
-        Remove-ItemProperty $path -Name DontSendAdditionalData -ErrorAction SilentlyContinue
         Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Error Reporting\' `
             -TaskName 'QueueReporting' -ErrorAction SilentlyContinue | Out-Null
+        Remove-RegistryValueGuarded -Path $path -Name Disabled
+        Remove-RegistryValueGuarded -Path $path -Name DontSendAdditionalData
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -427,8 +401,7 @@ function Disable-CrashDumps {
         Set-ItemProperty $cc -Name DumpType          -Value 0 -Type DWord -Force
 
         $wer = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        if (-not (Test-Path $wer)) { New-Item -Path $wer -Force | Out-Null }
-        Set-ItemProperty $wer -Name Disabled -Value 1 -Type DWord -Force
+        Set-RegistryValueSafe -Path $wer -Name Disabled -Value 1 -Type DWord
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -443,42 +416,25 @@ function Enable-CrashDumps {
         Set-ItemProperty $cc -Name CrashDumpEnabled -Value 1 -Type DWord -Force
         Set-ItemProperty $cc -Name DumpType          -Value 1 -Type DWord -Force
         $wer = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-        Remove-ItemProperty $wer -Name Disabled -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $wer -Name Disabled
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
     }
 }
 
-# ── 12. PowerShell Script Block + Module Logging ─────────────────────────────
-# When enabled, Windows logs every PS script block to the event log (event 4104).
-# Disabling prevents new log entries; existing entries in the event log remain.
-
-function Disable-ScriptBlockLogging {
-    Assert-IsAdmin
-    try {
-        $sbKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'
-        if (-not (Test-Path $sbKey)) { New-Item -Path $sbKey -Force | Out-Null }
-        Set-ItemProperty $sbKey -Name EnableScriptBlockLogging -Value 0 -Type DWord -Force
-        Set-ItemProperty $sbKey -Name EnableScriptBlockInvocationLogging -Value 0 -Type DWord -Force
-
-        $modKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging'
-        if (-not (Test-Path $modKey)) { New-Item -Path $modKey -Force | Out-Null }
-        Set-ItemProperty $modKey -Name EnableModuleLogging -Value 0 -Type DWord -Force
-        @{ success = $true }
-    } catch {
-        @{ error = $true; message = $_.Exception.Message }
-    }
-}
+# ── 12. PowerShell Script Block + Module Logging Restore ─────────────────────
+# Restore-only. Free does not turn PowerShell logging off; earlier versions
+# offered a reduction, and this removes the policy values it wrote.
 
 function Enable-ScriptBlockLogging {
     Assert-IsAdmin
     try {
         $sbKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'
-        Remove-ItemProperty $sbKey -Name EnableScriptBlockLogging -ErrorAction SilentlyContinue
-        Remove-ItemProperty $sbKey -Name EnableScriptBlockInvocationLogging -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $sbKey -Name EnableScriptBlockLogging
+        Remove-RegistryValueGuarded -Path $sbKey -Name EnableScriptBlockInvocationLogging
         $modKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging'
-        Remove-ItemProperty $modKey -Name EnableModuleLogging -ErrorAction SilentlyContinue
+        Remove-RegistryValueGuarded -Path $modKey -Name EnableModuleLogging
         @{ success = $true }
     } catch {
         @{ error = $true; message = $_.Exception.Message }
@@ -530,14 +486,15 @@ function Enable-TelemetryRunner {
     }
 }
 
-# ── DN-01: App history trace removal ─────────────────────────────────────────
+# ── App history trace removal ─────────────────────────────────────────
 # Belt-and-suspenders: the app runs PS in -NonInteractive -NoProfile mode so
 # PSReadLine never writes history. This function cleans any stale app-related
 # entries that a prior interactive PS session may have recorded.
 
 function Remove-AppHistoryTraces {
     try {
-        $histPath = (Get-PSReadLineOption -ErrorAction SilentlyContinue)?.HistorySavePath
+        $readLine = Get-PSReadLineOption -ErrorAction SilentlyContinue
+        $histPath = if ($readLine) { $readLine.HistorySavePath } else { $null }
         if ($histPath -and (Test-Path $histPath)) {
             $lines = Get-Content $histPath -ErrorAction SilentlyContinue
             if ($lines) {

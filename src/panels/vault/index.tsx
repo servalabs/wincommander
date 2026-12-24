@@ -1,16 +1,22 @@
-import { vaultLetterReportMessage, type VaultLetterReport } from "@/lib/vaultLetterCleanup";
+import { freedLettersSummary, vaultLetterReportMessage, type VaultLetterReport } from "@/lib/vaultLetterCleanup";
 import { Button, Icon, Dialog, FormGroup, InputGroup, Tooltip, CheckboxControl } from "@/components/ui/bp";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { DURATION_S, EASE } from "../../components/shared/motion";
 import { staggerDelay } from "../../components/shared/AnimatedList";
 import useBackend from "../../hooks/useBackend";
+import useVaultAccess from "../../hooks/useVaultAccess";
+import { shouldOfferAccessRepair } from "./repairAccessOffer";
 import useVaultDriveLetters from "../../hooks/useVaultDriveLetters";
 import type { EncryptionStatus, MountVolumeParams, MountVolumeResult } from "../../hooks/useBackend";
 import { useAppState } from "../../context/AppContext";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTheme } from "../../context/ThemeContext";
 import CreateVolumeWizard from "./CreateVolumeWizard";
+import { VaultFileMoreMenu } from "./VaultFileActionButtons";
+import useVaultNames from "../../hooks/useVaultNames";
+import useVaultFileActions from "../../hooks/useVaultFileActions";
+import { findVaultName } from "@/lib/vaultRename";
 import VolumeActionsMenu from "./VolumeActionsMenu";
 import SystemEncryptionSection from "./SystemEncryptionSection";
 import RamDisksSection from "./RamDisksSection";
@@ -114,6 +120,10 @@ interface EncryptedVolumesTabProps {
   statusError: string | null;
 }
 
+function VaultName({ name }: { name: string | null }) {
+  return name ? <strong className="vault-volume-name">{name}</strong> : null;
+}
+
 // Encrypted Volumes tab: the card body (header, install-prompt, action row,
 // volumes table) plus the Mount Encrypted Volume dialog — its state/handlers
 // used to live on the whole panel; they now live here with the tab that
@@ -130,6 +140,8 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
   const [mountRemovable, setMountRemovable] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [createWizardOpen, setCreateWizardOpen] = useState(false);
+  const { names: vaultNames } = useVaultNames();
+  const { actions: vaultFileActions, dialogs: vaultFileDialogs } = useVaultFileActions();
   const { letters: availableLetters, loading: mountLettersLoading, unavailable: mountLettersUnavailable,
     refresh: refreshMountLetters } = useVaultDriveLetters();
   const [mountType, setMountType] = useState<'file' | 'partition'>('file');
@@ -139,6 +151,9 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
   const [mountedVolume, setMountedVolume] = useState<MountVolumeResult | null>(null);
   const [openingMountedVolume, setOpeningMountedVolume] = useState(false);
   const [mountFailure, setMountFailure] = useState("");
+  const [repairOffered, setRepairOffered] = useState(false);
+  const { getOwnerPolicyFragment } = useVaultAccess<never, never>();
+  const { state: processElevation } = useProcessElevation();
   const [volumeActionFailure, setVolumeActionFailure] = useState("");
   const [releasingOrphanedLetters, setReleasingOrphanedLetters] = useState(false);
   const letterCleanupInFlight = useRef(false);
@@ -185,6 +200,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
     setMountLetter(availableLetters.includes("Y") ? "Y" : availableLetters[0] ?? "");
     setMountType('file');
     setPartitionDiscoveryError("");
+    setRepairOffered(false);
   }, [availableLetters]);
 
   const releaseOrphanedMountLetters = useCallback(async () => {
@@ -201,11 +217,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
       setLetterReports(result.data.letters);
       const refreshed = await refreshMountLetters();
       if (!refreshed) { showError("Cleanup returned a result, but current drive availability could not be refreshed. Check status before mounting."); return; }
-      showSuccess(
-        result.data.released === 0
-          ? "Drive letters checked. No stale Vault mappings were released."
-          : `Cleared ${result.data.released} stale Vault drive mapping${result.data.released === 1 ? "" : "s"}.`,
-      );
+      showSuccess(freedLettersSummary(result.data.letters) ?? "Drive letters checked. No stale Vault mappings were released.");
     } finally {
       setReleasingOrphanedLetters(false);
       letterCleanupInFlight.current = false;
@@ -310,7 +322,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
     }
   };
 
-  const handleMountVolume = useCallback(async () => {
+  const handleMountVolume = useCallback(async (repairAccess = false) => {
     if (mountInFlight.current) return;
     mountInFlight.current = true;
     mountDialogRevision.current++;
@@ -319,6 +331,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
     setMounting(true);
     setMountStage("checking");
     setMountFailure("");
+    setRepairOffered(false);
     try {
       recordDiagnostic({ operationId, feature: "vault", action: "mount", stage: "request",
         lifecycle: "requested", outcome: "started", severity: "info", retryability: "automatic",
@@ -338,8 +351,9 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
         // explicit, per-mount choice and is never remembered.
         readOnly: mountReadOnly,
         removable: mountRemovable,
-        // The service automatically repairs root access for an elevated local
-        // administrator only after confirming this is not Fleet-managed.
+        // An ordinary mount never rewrites the permissions stored inside the
+        // Vault; only the explicit Repair access button asks for that.
+        ...(repairAccess ? { repairCurrentAccountAccess: true } : {}),
         protectHidden: false,
         hiddenKeyfiles: [],
         scope: "machine",
@@ -379,7 +393,12 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
         suggestedNextAction: "none", privacyClass: "local_sensitive" });
     } catch (e) {
       // Operational volume result → Notifications tab, not System Alerts.
-      const message = boundedMountError(e);
+      let message = boundedMountError(e);
+      const offer = await shouldOfferAccessRepair(
+        { errorCode: vaultMountErrorCode(e), containerPath: mountPath, readOnly: mountReadOnly,
+          administrator: processElevation === "administrator" }, getOwnerPolicyFragment);
+      if (offer === "listed") message = "This Vault has saved permissions on this PC. Open it from Secure Storage > Vault permissions.";
+      setRepairOffered(offer === "offer" && !repairAccess);
       setMountFailure(message);
       void refreshVault(true);
       recordDiagnostic({ operationId, feature: "vault", action: "mount", stage: "windows_readback",
@@ -391,7 +410,10 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
       setMountPassword("");
       setMounting(false);
     }
-  }, [refreshMountLetters, mountKeyfile, mountLetter, mountPassword, mountPim, mountPath, mountReadOnly, mountRemovable, mountVolume, refreshVault, resetMountForm, verifyVaultDrive]);
+  }, [refreshMountLetters, mountKeyfile, mountLetter, mountPassword, mountPim, mountPath, mountReadOnly, mountRemovable, mountVolume, refreshVault, resetMountForm, verifyVaultDrive, getOwnerPolicyFragment, processElevation]);
+
+  // A repair offer belongs to the container that was just denied.
+  useEffect(() => { setRepairOffered(false); }, [mountPath, mountReadOnly]);
 
   const handleOpenMountedVolume = useCallback(async () => {
     if (!mountedVolume) return;
@@ -496,6 +518,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
               onClick={() => openMountDialog()}
               className="vault-action-btn"
             />
+            {vaultFileActions && <VaultFileMoreMenu actions={vaultFileActions} />}
           </TierGate>
         </div>
 
@@ -549,6 +572,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
                       </td>
                       <td role="cell"><span className={`type-badge${vol.type === "Hidden" ? " type-badge--hidden" : ""}`}>{vol.accessible === false ? "Unavailable" : vol.type}</span></td>
                       <td className="path-cell" role="cell">
+                        <VaultName name={findVaultName(vaultNames, vol.path)} />
                         <span className="truncate-path" title={vol.path || undefined}>{vol.path || "Path unavailable"}</span>
                         {vol.accessible === false && <span className="vault-volume-unavailable">{vol.dismountAllowed === true
                           ? "This drive is not available in this sign-in. Choose Dismount to clean up its verified mount state, then mount it again."
@@ -588,6 +612,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
         onClose={() => setCreateWizardOpen(false)}
         onCreated={() => { setCreateWizardOpen(false); refreshVault(true); }}
       />
+      {vaultFileDialogs}
       <Dialog
         isOpen={mountDialogOpen}
         onClose={closeMountDialog}
@@ -611,6 +636,7 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
             }} />
           </div>}
           <VaultOperationNotice message={mountFailure} />
+          {repairOffered && !mounting && <p role="status">This Vault is not in this PC's saved Vault permissions. Repair access adds your Windows account to the permissions stored inside the Vault. It does not delete files. Type the password again, then choose Repair access and mount at the bottom.</p>}
           {mounting && <MountProgress stage={mountStage} customPim={Boolean(mountPim)} />}
           <fieldset disabled={mounting} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           {/* Mount source toggle. The previous Button-with-active pattern
@@ -824,10 +850,11 @@ function EncryptedVolumesTab({ volumes, refreshVault, initialLoading, statusUnav
             minimal
             className="modal-cancel-btn"
           />
+          {repairOffered && !mounting && <Button text="Repair access and mount" onClick={() => void handleMountVolume(true)} disabled={!canMount} />}
           <Button
             icon="unlock"
             text="MOUNT VOLUME"
-            onClick={handleMountVolume}
+            onClick={() => void handleMountVolume()}
             loading={mounting}
             disabled={!canMount}
             className="modal-primary-btn"

@@ -7,6 +7,7 @@ import {
   eraseMethodLabel,
   escrowRiskOf,
   expectedAckToken,
+  readBitLockerVolumes,
   requiresNuclear,
   targetSubject,
   type EncryptedTarget,
@@ -155,13 +156,17 @@ describe("eraseConsequences", () => {
 
   it("adds the escrow revocation consequence when a recovery key is backed up", () => {
     const [t] = buildTargets([], [bl({ recoveryPasswordPresent: true })], "C:");
-    expect(eraseConsequences(t).some((c) => c.includes("escrowed"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("until you revoke it"))).toBe(true);
+    const [none] = buildTargets([], [bl({})], "C:");
+    expect(eraseConsequences(none).some((c) => c.includes("until you revoke it"))).toBe(false);
   });
 
-  it("always states that the data becomes unreadable and a backup does not help", () => {
+  it("states the data is unreadable only while no other copy of the key exists, and names the copies that still work", () => {
     const [t] = buildTargets([], [bl({})], "C:");
-    expect(eraseConsequences(t).some((c) => c.includes("permanently unreadable"))).toBe(true);
-    expect(eraseConsequences(t).some((c) => c.includes("does not help"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("unreadable only while"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("may still unlock the drive"))).toBe(true);
+    expect(eraseConsequences(t).some((c) => c.includes("permanently unreadable"))).toBe(false);
+    expect(eraseConsequences(t).some((c) => c.includes("does not help"))).toBe(false);
   });
 });
 
@@ -174,5 +179,26 @@ describe("escrowRiskOf", () => {
   });
   it("is false for a TPM-only volume", () => {
     expect(escrowRiskOf(bl({}))).toBe(false);
+  });
+});
+
+describe("readBitLockerVolumes", () => {
+  it("reads the wrapped list the backend returns, including one or zero volumes", () => {
+    expect(readBitLockerVolumes({ volumes: [bl({}), bl({ mountPoint: "E:" })] })).toHaveLength(2);
+    expect(readBitLockerVolumes({ volumes: [bl({})] })).toEqual([bl({})]);
+    expect(readBitLockerVolumes({ volumes: [] })).toEqual([]);
+  });
+
+  it("accepts the pre-serialized JSON string older backends returned instead of failing the picker", () => {
+    expect(readBitLockerVolumes(JSON.stringify([bl({})]))).toEqual([bl({})]);
+    expect(readBitLockerVolumes(JSON.stringify(bl({})))).toEqual([bl({})]);
+    expect(readBitLockerVolumes("[]")).toEqual([]);
+    expect(readBitLockerVolumes([bl({})])).toEqual([bl({})]);
+  });
+
+  it("rejects malformed output instead of presenting it as an empty volume list", () => {
+    for (const raw of ["not json", "{}", {}, null, 7, { volumes: "C:" }, [{ mountPoint: "C:" }], { volumes: [{ ...bl({}), backupUsed: "yes" }] }]) {
+      expect(readBitLockerVolumes(raw)).toBeNull();
+    }
   });
 });

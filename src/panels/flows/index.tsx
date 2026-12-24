@@ -17,6 +17,7 @@ import useEntitlements from "@/hooks/useEntitlements";
 import { useFlowsV2, type FlowLogEntry } from "@/hooks/useFlowsV2";
 import { useSettingsQuery } from "@/hooks/queries/useSettingsQuery";
 import RuleEditor from "./RuleEditor";
+import RunNowButton from "./RunNowButton";
 import { buildFlowSettingOptions } from "./settingsCatalog";
 import {
   RULE_TEMPLATES,
@@ -62,7 +63,7 @@ function flowActivityLabel(entry: FlowLogEntry | undefined): string {
 
 export default function FlowsPanel() {
   const { hasPaid } = useEntitlements();
-  const { rules, commands, loading, error, log, saveRule, deleteRule, setEnabled } = useFlowsV2(hasPaid);
+  const { rules, commands, loading, error, log, saveRule, deleteRule, setEnabled, fireNow } = useFlowsV2(hasPaid);
   const { data: settings } = useSettingsQuery();
   const [editing, setEditing] = useState<Rule | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -157,9 +158,7 @@ export default function FlowsPanel() {
                         <span className={`flow-chip flow-chip--risk-${rule.riskLevel}`}>{rule.riskLevel}</span>
                       )}
                       <span className="flow-card__actions">
-                        <button type="button" disabled title="Run now is unavailable. Enabled rules still run from their configured triggers." aria-label={`Run ${rule.name} now (unavailable)`}>
-                          <Icon icon="play" size={13} />
-                        </button>
+                        <RunNowButton rule={rule} onRun={fireNow} />
                         <button type="button" title={`Edit ${rule.name}`} aria-label={`Edit ${rule.name}`} onClick={() => setEditing(rule)}>
                           <Icon icon="edit" size={13} />
                         </button>

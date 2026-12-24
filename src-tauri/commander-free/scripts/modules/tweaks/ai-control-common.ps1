@@ -75,7 +75,10 @@ function Restore-AIControlRegistrySnapshot {
     $path = Join-Path (Get-AIControlDataRoot) "$Name-registry.json"
     if (-not (Test-Path -LiteralPath $path)) { throw "No $Name registry backup is available." }
     $snapshot = @(Get-Content -Raw -LiteralPath $path | ConvertFrom-Json)
+    $refused = @()
     foreach ($entry in $snapshot) {
+        try { Assert-WCNotDomainPolicy -Path $entry.path -Name $entry.name }
+        catch { $refused += $_.Exception.Message; continue }
         if ($entry.existed) {
             if (-not (Test-Path -LiteralPath $entry.path)) {
                 New-Item -Path $entry.path -Force | Out-Null
@@ -84,6 +87,16 @@ function Restore-AIControlRegistrySnapshot {
         } elseif (Test-Path -LiteralPath $entry.path) {
             Remove-ItemProperty -LiteralPath $entry.path -Name $entry.name -Force -ErrorAction SilentlyContinue
         }
+    }
+    Assert-AIControlNothingRefused -Refused $refused
+}
+
+# Values a domain Group Policy owns are skipped, the rest still change, and the
+# refusal is raised afterwards.
+function Assert-AIControlNothingRefused {
+    param([array]$Refused)
+    if ($Refused.Count) {
+        throw "$($Refused[0]) Settings skipped for this reason: $($Refused.Count). The others were changed."
     }
 }
 
@@ -98,12 +111,16 @@ function Set-AIControlRegistryEntries {
         return
     }
     Save-AIControlRegistrySnapshot -Name $Snapshot -Entries $Entries
+    $refused = @()
     foreach ($entry in $Entries) {
+        try { Assert-WCNotDomainPolicy -Path $entry.Path -Name $entry.Name }
+        catch { $refused += $_.Exception.Message; continue }
         if (-not (Test-Path -LiteralPath $entry.Path)) {
             New-Item -Path $entry.Path -Force | Out-Null
         }
         New-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value $entry.Disabled -PropertyType $entry.Type -Force | Out-Null
     }
+    Assert-AIControlNothingRefused -Refused $refused
 }
 
 function Backup-AIControlRegistryKeys {

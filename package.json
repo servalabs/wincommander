@@ -1,12 +1,12 @@
 {
   "name": "wincommander-free",
   "private": true,
-  "version": "3.6.7",
+  "version": "3.7.0",
   "license": "AGPL-3.0",
   "description": "WinCommander Free — open-source primary",
   "type": "module",
   "overrides": {
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.12"
   },
   "patchedDependencies": {
     "eslint-plugin-react@7.37.5": "patches/eslint-plugin-react@7.37.5.patch"

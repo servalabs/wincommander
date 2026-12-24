@@ -11,10 +11,6 @@
 # copy of Set-AppCapabilityAccess inside its encrypted telemetry.ps1; lifting a
 # self-contained copy here lets Pro run the *same* four-layer enforcement
 # without dot-sourcing Free's encrypted modules (which don't exist on disk).
-#
-# AV-clean: none of the function names or registry strings below appear in
-# tools/strings-grep-forbidden.txt, so embedding this verbatim in the Free
-# binary (wincmd-shared links into both) keeps `lint:strings-free` green.
 
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -36,6 +32,8 @@ function Set-RegistryValueSafe {
         [ValidateSet("DWord", "String", "QWord", "Binary", "MultiString", "ExpandString")]
         [string]$Type = "DWord"
     )
+    # Defined in domain-policy-guard.ps1, which is composed ahead of this file.
+    Assert-WCNotDomainPolicy -Path $Path -Name $Name
     if (!(Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
     Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type $Type -Force
 }
@@ -67,6 +65,8 @@ function Set-AppCapabilityAccess {
     try {
         $touched = 0
         $isDeny = ($Access -eq 'Deny')
+        # Set when Group Policy holds a value against the requested access.
+        $refused = $null
 
         # ── Layer 0: Capability-specific OS policy (HKCU + HKLM) ──
         if ($Capability -eq 'webcam') {
@@ -75,10 +75,16 @@ function Set-AppCapabilityAccess {
                     if ($isDeny) {
                         Set-RegistryValueSafe -Path $hive -Name 'AllowCamera' -Value 0 -Type DWord
                     } else {
+                        Assert-WCNotDomainPolicy -Path $hive -Name 'AllowCamera'
                         Remove-ItemProperty -Path $hive -Name 'AllowCamera' -ErrorAction SilentlyContinue
                     }
                     $touched++
-                } catch {}
+                } catch {
+                    if ($_.Exception.Message -like 'Not changed:*') {
+                        $held = (Get-ItemProperty -Path $hive -Name 'AllowCamera' -ErrorAction SilentlyContinue).AllowCamera
+                        if (($held -eq 0) -ne $isDeny) { $refused = $_.Exception.Message }
+                    }
+                }
             }
         }
 
@@ -90,10 +96,16 @@ function Set-AppCapabilityAccess {
                     if ($isDeny) {
                         Set-RegistryValueSafe -Path $hive -Name $valueName -Value 2 -Type DWord
                     } else {
+                        Assert-WCNotDomainPolicy -Path $hive -Name $valueName
                         Remove-ItemProperty -Path $hive -Name $valueName -ErrorAction SilentlyContinue
                     }
                     $touched++
-                } catch {}
+                } catch {
+                    if ($_.Exception.Message -like 'Not changed:*') {
+                        $held = (Get-ItemProperty -Path $hive -Name $valueName -ErrorAction SilentlyContinue).$valueName
+                        if (($held -eq 2) -ne $isDeny) { $refused = $_.Exception.Message }
+                    }
+                }
             }
         }
 
@@ -160,6 +172,16 @@ public class WC_PolicyRefresh {
             }
         }
         $effectiveAccess = if ($effective.disabled) { 'Deny' } else { 'Allow' }
+        if ($refused) {
+            return @{
+                error          = $true
+                message        = $refused
+                capability     = $Capability
+                requestedValue = $Access
+                value          = $effectiveAccess
+                entriesTouched = $touched
+            }
+        }
         if ($effectiveAccess -ne $Access) {
             return @{
                 error          = $true

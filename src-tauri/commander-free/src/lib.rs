@@ -8,7 +8,7 @@ use tauri::{
     Emitter, Listener, Manager, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-mod action_steps;
+mod lockdown_steps;
 #[cfg(feature = "amcache-snapshot-experimental")]
 mod amcache_reader;
 #[cfg(feature = "amcache-snapshot-experimental")]
@@ -34,7 +34,7 @@ pub fn run_internal_amcache_scan() -> Result<serde_json::Value, String> {
 }
 mod activity_watch_autostart;
 mod advisor;
-mod appearance;
+mod decoy_mode;
 mod argus;
 mod attend_watch;
 mod authz;
@@ -53,7 +53,6 @@ mod backend;
 mod child_jobs;
 pub mod cli;
 mod ipc_boundary;
-pub use wincmd_shared::command_strings;
 mod auth_anomaly;
 #[cfg(all(feature = "autonomous-test", debug_assertions))]
 pub mod autonomous_agent_test;
@@ -62,6 +61,7 @@ pub mod autonomous_test;
 mod bluetooth_control;
 mod calculator_handoff;
 mod camera_presence;
+mod dashboard_status;
 mod canary_tokens;
 #[cfg(windows)]
 mod capture_protection;
@@ -71,6 +71,8 @@ mod context_menu_shred;
 mod context_scrub_failure;
 mod context_scrub_notification;
 mod context_scrub_outcome;
+mod contingency_key;
+mod contingency_settings;
 mod datastore;
 #[cfg(all(windows, feature = "experimental-settings-generation"))]
 pub mod settings_generation_lab;
@@ -107,12 +109,16 @@ mod fleet_contact_relay;
 mod fleet_local_arming;
 mod fleet_state_wake;
 mod flow_bridge;
-mod flow_bundle;
-mod flow_capabilities;
-mod flow_engine;
-mod flow_health;
+mod flow_camera;
+mod flow_manual;
+mod flow_probe;
+mod flow_world;
 mod glasses_detector;
 mod gpo_policy;
+mod rollout_admin;
+mod rollout_policy;
+mod rollout_provision;
+mod rollout_update;
 #[cfg(all(
     windows,
     any(
@@ -123,8 +129,7 @@ mod gpo_policy;
 #[allow(clippy::duplicate_mod)] // the same file is deliberately included under more than one module path
 #[path = "updater/hybrid_free_anchor.rs"]
 mod hybrid_update_anchor;
-mod inactivity_timer;
-mod investigator_install;
+mod dead_mans_switch;
 mod license;
 mod local_clipboard_rules;
 mod log;
@@ -141,14 +146,14 @@ mod net;
 mod net_traffic_alert;
 mod network_guard;
 mod network_maintenance;
-mod network_toggle;
+mod internet_kill_switch;
 mod package_updates;
 mod paste_monitor;
 mod path_identity;
 mod paths;
 mod payments;
 mod port_monitor;
-mod print_log;
+mod print_audit;
 mod pro_install;
 mod process_privileges;
 mod ransomware_monitor;
@@ -157,11 +162,15 @@ mod rdp_session_watch;
 mod reboot_usb;
 pub mod recovery_wipe_plan;
 mod registry_hygiene;
-mod remote_sessions;
+mod remote_access_detect;
 mod routine_cleaner;
 mod runtime_visibility;
 mod safe_clip;
-mod screen_privacy;
+mod screen_capture_detect;
+mod scrub_content_type;
+mod scrub_file_listing;
+mod scrub_file_outcomes;
+mod scrub_reason;
 mod search_actions;
 mod security_data;
 mod selective_erase;
@@ -183,7 +192,8 @@ mod file_package_picker;
 mod file_package_identity;
 mod shared_shortcut_claim;
 mod shield_quota;
-mod shortcut_actions;
+mod shield_sensitivity;
+mod lockdown_phrases;
 mod shortcut_cleaner;
 mod sidecar;
 mod sidecar_process_auth;
@@ -221,6 +231,12 @@ pub(crate) use log::{
     LOG_SRC_PRO,
 };
 
+/// First call in `main`: restrict DLL search before anything loads a DLL.
+#[cfg(windows)]
+pub fn restrict_dll_search_when_elevated() {
+    process_privileges::restrict_dll_search_when_elevated();
+}
+
 /// Dispatch the signed, headless UAC helper before the GUI runtime starts.
 /// `main.rs` is a separate binary crate, so this narrow public bridge keeps
 /// the updater implementation private to the library.
@@ -228,33 +244,56 @@ pub fn run_machine_pro_update_if_requested(args: &[String]) -> Option<i32> {
     pro_install::run_machine_pro_update_if_requested(args)
 }
 
+/// The installer's post-install step: record an installed Pro image for the
+/// vault service (see `pro_install::record`).
+pub fn run_verify_pro_install_if_requested(args: &[String]) -> Option<i32> {
+    #[cfg(windows)]
+    {
+        pro_install::run_verify_pro_install_if_requested(args)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        None
+    }
+}
+
 /// Release the current device's paid seat without constructing the desktop
 /// runtime. NSIS invokes this only for an explicit uninstall, never `/UPDATE`.
-/// A failed release deliberately returns non-zero so the uninstaller retains
-/// the installed token and the user can retry rather than strand the seat.
+/// A failed release returns a classified non-zero code (see
+/// `license::ReleaseFailureKind`) so the uninstaller can retry, continue, or
+/// abort; the one-line result is also written for it to log.
 pub fn run_license_seat_release_if_requested(args: &[String]) -> Option<i32> {
     if !args.iter().any(|arg| arg == "--release-license-seat") {
         return None;
     }
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    let outcome = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("Could not initialise licence-release runtime: {error}");
-            return Some(1);
-        }
+        Ok(runtime) => runtime.block_on(license::release_license_seat_if_present()),
+        Err(error) => Err(license::ReleaseFailure::other(format!(
+            "Could not initialise licence-release runtime: {error}"
+        ))),
     };
-    Some(
-        match runtime.block_on(license::release_license_seat_if_present()) {
-            Ok(_) => 0,
-            Err(error) => {
-                eprintln!("Could not release this device's licence seat: {error}");
-                1
-            }
-        },
-    )
+    let (code, line) = license::release_report(&outcome);
+    license::write_release_result_file(&line);
+    if let Err(failure) = &outcome {
+        eprintln!("Could not release this device's licence seat: {}", failure.message);
+    }
+    Some(code)
+}
+
+/// `--provision`: the unattended licence / update / Pro / enrolment pass for AD rollouts (Lane 2).
+/// Handled before any window or CLI starts; returns the exit code.
+pub fn run_provision_if_requested(args: &[String]) -> Option<i32> {
+    rollout_provision::run_provision_if_requested(args)
+}
+
+/// `--policy-report`: print what the policy engine sees on this PC as JSON. Read-only, no window, no
+/// administrator rights needed. Handled before any window or CLI starts; returns the exit code.
+pub fn run_policy_report(args: &[String]) -> i32 {
+    gpo_policy::report::run_cli(args)
 }
 
 struct TrayShieldState {
@@ -826,7 +865,10 @@ fn set_capture_protection(
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<CaptureProtectionStatus, String> {
-    crate::license::require_paid("capture protection")?;
+    // Turning it off never needs a licence.
+    if enabled {
+        crate::license::require_paid("capture protection")?;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::HWND;
@@ -1600,7 +1642,6 @@ fn setup_tauri_cli_runtime(app: &mut tauri::App) -> Result<(), Box<dyn std::erro
     app.manage(CalcModeState::new(false));
 
     updater::init_headless(app.handle());
-    flow_engine::init_headless(app.handle());
 
     let initialization_script = cli::tauri_initialization_script()?;
     let page_load_script = initialization_script.clone();
@@ -1649,6 +1690,8 @@ pub mod search_migration_cli;
 /// Resets to 60s on the first successful round-trip.
 pub(crate) fn ensure_fleet_apply_loop() {
     fleet_state_wake::ensure_apply_loop_started(|| {
+        // Published clipboard rules may start the watcher in this process.
+        paste_monitor::allow_fleet_start();
         tauri::async_runtime::spawn(async move {
             // Base delay and cap in seconds.
             const BASE_SECS: u64 = 60;
@@ -1709,6 +1752,7 @@ pub(crate) fn ensure_fleet_apply_loop() {
                 if !still_on || license::require_service_feature("fleet").is_err() {
                     // Not enrolled or unlicensed — reset streak and keep
                     // checking at the normal cadence.
+                    paste_monitor::set_organisation_standing(false);
                     fleet_agent::clear_epoch_adoption_issue();
                     if fail_streak > 0 {
                         fleet_agent::clear_sidecar_error();
@@ -1716,6 +1760,8 @@ pub(crate) fn ensure_fleet_apply_loop() {
                     fail_streak = 0;
                     continue;
                 }
+
+                paste_monitor::set_organisation_standing(true);
 
                 // After a device-state notice, adopt the command state
                 // first so the UI sees it without waiting for the posture
@@ -1888,6 +1934,14 @@ pub fn run() {
     #[cfg(windows)]
     if !cli_mode {
         let cli_args: Vec<String> = std::env::args().collect();
+        // Helper modes act on caller-chosen paths. Accept one only as the
+        // exact first argument of a non-elevated-relaunch invocation; a helper
+        // flag anywhere else is refused outright rather than reaching the
+        // single-instance forwarder or an elevated process.
+        if let Err(code) = startup_elevation::helper_mode_invocation(&cli_args) {
+            eprintln!("WinCommander: refused. An Explorer helper flag must be the first argument, appear once, and never accompany the elevated-relaunch flag.");
+            std::process::exit(code);
+        }
         if cli_args.iter().any(|a| a == "--safe-copy") {
             safe_clip::handle_safe_copy_cli(&cli_args);
             // Safe Copy's STA publisher has already handed the cleaned file
@@ -1979,7 +2033,11 @@ pub fn run() {
             if startup_elevation::should_offer_startup_elevation(
                 cli_mode,
                 &cli_args,
-                startup.calculator_lock_active,
+                startup_elevation::startup_cover_active(
+                    &cli_args,
+                    startup.calculator_lock_active,
+                    wincommander_is_hidden(),
+                ),
             ) && startup_elevation::offer_startup_elevation(&cli_args)
                 == startup_elevation::StartupElevationResult::UseElevatedDesktop
             {
@@ -1996,6 +2054,11 @@ pub fn run() {
             // the forwarded args.  Nothing more to do.
             std::process::exit(0);
         }
+    }
+    // An elevated start records an existing Pro image for the vault service.
+    #[cfg(windows)]
+    if !cli_mode {
+        pro_install::verify_install_record_in_background();
     }
     // Fail loud if the Edge WebView2 runtime is missing — otherwise the webview
     // window silently never paints (the #1 portable failure mode on a clean
@@ -2352,7 +2415,7 @@ pub fn run() {
                 // has_paid_entitlement() -> current_device_hash() -> 2x PowerShell on the
                 // main thread BEFORE the window could appear (the 45-70s post-login hang).
                 // The React TitleBar effect re-applies the correct edition title on mount,
-                // and appearance::apply_on_startup() below still applies any decoy/rebrand
+                // and decoy_mode::apply_on_startup() below still applies any decoy/rebrand
                 // label synchronously. A brief default-name title for Pro users until React
                 // mounts is the accepted trade-off for a fast cold start.
                 let _ = window.set_title(paths::app_display_name());
@@ -2367,7 +2430,7 @@ pub fn run() {
                 // Appearance mode: if the user left it enabled, override the title
                 // (and tray tooltip) with the alternate label before first paint so
                 // the real name never flashes in the taskbar / Task Manager.
-                appearance::apply_on_startup(app.handle());
+                decoy_mode::apply_on_startup(app.handle());
                 // Re-enforce tray hidden state after apply_on_startup: calling
                 // set_tooltip() via Shell_NotifyIcon(NIM_MODIFY) without
                 // NIF_STATE|NIS_HIDDEN can un-hide an already-hidden icon on Windows.
@@ -2380,40 +2443,31 @@ pub fn run() {
                 // Check command line args for a secure-delete path.
                 let args: Vec<String> = std::env::args().collect();
                 let hidden_mode = wincommander_is_hidden();
-                let foreground_launch =
-                    !startup_window::should_start_hidden(&args, start_silently_at_sign_in);
-                // Safe Paste must never bring the window forward for any part of
-                // the operation — see session_instance.rs::handle_forwarded_args
-                // for the mirrored warm-forward guard. The only UI surfaces are
-                // the toast in RightSidebar.tsx's safe-paste-requested listener
-                // (success/error), neither of which needs the window shown.
-                let is_safe_paste = args.iter().any(|a| a == "--safe-paste");
                 // Only set skip_taskbar for hidden-mode non-calculator launches; the
                 // calculator block below explicitly resets it to false, so setting it
                 // here would be immediately undone and leaves the window in a bad state.
                 if hidden_mode && !calculator_mode_on_startup {
                     let _ = window.set_skip_taskbar(true);
                 }
-                if is_safe_paste {
-                    // Skip every window-reveal call below entirely — the window
-                    // must stay hidden/backgrounded for the whole Safe Paste
-                    // operation, success or failure.
-                } else if foreground_launch && calculator_mode_on_startup {
-                    // The calculator PIN gate must always appear on a manual (non-minimized)
-                    // launch, even when hidden mode is active. Without it the app becomes
-                    // completely inaccessible — the PIN is the only entry path. Hidden mode
-                    // suppression applies to the authenticated WinCommander window, not
-                    // to the gate itself.
-                    //
-                    log_message_src("info", "core", "[Calculator] startup: entering calculator mode");
-                    // Keep cold-start and every later calculator entry on the
-                    // same native path. Divergent setup here caused a second
-                    // transition after React mounted in packaged builds.
-                    let _ = startup_auth::enter_calculator_mode_with(window.clone(), false);
-                    let _ = startup_window::defer_reveal_until_ready(&window);
-                } else if foreground_launch && (!hidden_mode || args.iter().any(|arg| arg == "--recovery-reveal")) {
-                    let _ = window.set_skip_taskbar(false);
-                    reveal_main_window(app.handle());
+                match startup_window::startup_reveal(
+                    &args,
+                    start_silently_at_sign_in,
+                    hidden_mode,
+                    calculator_mode_on_startup,
+                ) {
+                    startup_window::StartupReveal::Nothing => {}
+                    startup_window::StartupReveal::CalculatorGate => {
+                        log_message_src("info", "core", "[Calculator] startup: entering calculator mode");
+                        // Keep cold-start and every later calculator entry on the
+                        // same native path. Divergent setup here caused a second
+                        // transition after React mounted in packaged builds.
+                        let _ = startup_auth::enter_calculator_mode_with(window.clone(), false);
+                        let _ = startup_window::defer_reveal_until_ready(&window);
+                    }
+                    startup_window::StartupReveal::MainWindow => {
+                        let _ = window.set_skip_taskbar(false);
+                        reveal_main_window(app.handle());
+                    }
                 }
                 dev_startup_trace("main window reveal prepared");
                 startup_trace::milestone(app.handle(), "main_window_reveal_prepared");
@@ -2654,8 +2708,8 @@ pub fn run() {
             // Re-arm the VPN-drop kill switch if it was armed before restart.
             vpn_kill_switch::init_if_armed(app.handle());
 
-            // Initialize the Flow Engine — starts trigger listeners for all enabled flows
-            flow_engine::init(app.handle());
+            // Arm the contingency key (F12 pressed three times).
+            contingency_key::init(app.handle());
 
             // Initialize the v2 flows bridge (Pro-backed engine): subscribe the
             // Free-side event sources (settings-changed, gaze, monitors) and
@@ -2679,7 +2733,7 @@ pub fn run() {
             // Bootstrap the inactivity-timer watchdog. Idempotent —
             // safe to call repeatedly. Auto-resets the timer on startup.
             let inactivity_app = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || inactivity_timer::init(&inactivity_app));
+            tauri::async_runtime::spawn_blocking(move || dead_mans_switch::init(&inactivity_app));
             dev_startup_trace("background services initialized");
             startup_trace::milestone(app.handle(), "critical-listeners.armed");
 
@@ -2863,11 +2917,6 @@ pub fn run() {
             pro_install::get_defender_status,
             pro_install::fetch_pro_manifest,
             pro_install::delete_pro_binary,
-            investigator_install::fetch_investigator_manifest,
-            investigator_install::get_investigator_install_status,
-            investigator_install::install_investigator_product,
-            investigator_install::launch_investigator_product,
-            investigator_install::delete_investigator_product,
             // ── F-1 Paste monitor (clipboard credential watcher) ──
             paste_monitor::start_paste_monitor,
             paste_monitor::stop_paste_monitor,
@@ -2952,20 +3001,20 @@ pub fn run() {
             wifi_check::add_wifi_guard_ssid,
             wifi_check::trust_wifi_guard_current,
             // ── #4 Remote-session monitor (PAID, Pro detector via B2) ──
-            remote_sessions::start_remote_access_monitor,
-            remote_sessions::stop_remote_access_monitor,
-            remote_sessions::remote_access_monitor_status,
-            remote_sessions::get_remote_access_recent,
-            remote_sessions::clear_remote_access_recent,
-            remote_sessions::get_remote_access_tools,
-            remote_sessions::set_remote_access_tool_enabled,
+            remote_access_detect::start_remote_access_monitor,
+            remote_access_detect::stop_remote_access_monitor,
+            remote_access_detect::remote_access_monitor_status,
+            remote_access_detect::get_remote_access_recent,
+            remote_access_detect::clear_remote_access_recent,
+            remote_access_detect::get_remote_access_tools,
+            remote_access_detect::set_remote_access_tool_enabled,
             // ── #5 Screen privacy (PAID detect via B2) + own-window protect ──
             set_capture_protection,
-            screen_privacy::start_screen_capture_watch,
-            screen_privacy::stop_screen_capture_watch,
-            screen_privacy::screen_capture_watch_status,
-            screen_privacy::get_recent_screen_capture,
-            screen_privacy::clear_recent_screen_capture,
+            screen_capture_detect::start_screen_capture_watch,
+            screen_capture_detect::stop_screen_capture_watch,
+            screen_capture_detect::screen_capture_watch_status,
+            screen_capture_detect::get_recent_screen_capture,
+            screen_capture_detect::clear_recent_screen_capture,
             // ── #6 Driver health (PAID scan/watch via B2) + FREE Device Manager ──
             driver_health::get_driver_health,
             driver_health::start_driver_watch,
@@ -3080,6 +3129,9 @@ pub fn run() {
             usb_guard::set_usb_autosandbox_config,
             usb_guard::get_usb_autosandbox_recent,
             usb_guard::clear_usb_autosandbox_recent,
+            usb_guard::set_usb_policy_block,
+            usb_guard::stop_usb_policy_block,
+            usb_guard::usb_policy_block_status,
             // ── #10 AI Security Advisor — FREE context assembler ──
             advisor::advisor_build_context,
             // ── Network guard quick-toggles (PAID) ──
@@ -3096,23 +3148,30 @@ pub fn run() {
             // ── Calculator lock (FREE — dashboard lock button, contract with F1) ──
             lock_to_calculator,
             // ── F-5 Shortcut actions trigger (PAID) ──
-            shortcut_actions::start_lockdown_words,
-            shortcut_actions::stop_lockdown_words,
-            shortcut_actions::lockdown_words_status,
-            shortcut_actions::register_lockdown_words,
-            shortcut_actions::set_lockdown_words,
-            shortcut_actions::list_lockdown_words,
-            shortcut_actions::test_fire_lockdown_words,
+            lockdown_phrases::start_lockdown_words,
+            lockdown_phrases::stop_lockdown_words,
+            lockdown_phrases::lockdown_words_status,
+            lockdown_phrases::register_lockdown_words,
+            lockdown_phrases::set_lockdown_words,
+            lockdown_phrases::list_lockdown_words,
+            lockdown_phrases::test_fire_lockdown_words,
             // ── Distress phrase (method C keyboard hook + method D palette) ──
-            shortcut_actions::register_distress_phrase,
-            shortcut_actions::set_distress_phrases,
-            shortcut_actions::list_distress_phrases,
-            shortcut_actions::check_distress_phrase,
+            lockdown_phrases::register_distress_phrase,
+            lockdown_phrases::set_distress_phrases,
+            lockdown_phrases::list_distress_phrases,
+            lockdown_phrases::check_distress_phrase,
             backend::lockdown,
             backend::full_lockdown,
             backend::run_bleachbit_clean,
             // ── F9 Group Policy / ADMX managed-policy overlay (Free-side, read-only) ──
             gpo_policy::get_managed_policy,
+            gpo_policy::get_policy_lock,
+            // ── 3.7.0 AD rollout skeleton (Lane 3 / Lane 4; stubs until those lanes land) ──
+            rollout_policy::get_effective_policy,
+            rollout_policy::is_setting_locked_cmd,
+            rollout_admin::admin_mode_status,
+            rollout_admin::admin_mode_unlock,
+            rollout_admin::admin_mode_lock,
             // ── Unified Settings ──
             settings::get_settings,
             settings::set_settings,
@@ -3147,6 +3206,8 @@ pub fn run() {
             vault_cloud_backup::vault_setup_cloud_backup,
             vault_cloud_backup::vault_manage_cloud_backup,
             vault_access::vault_release_orphaned_drive_letters,
+            vault_access::vault_rename,
+            vault_access::vault_display_names,
             vault_access::vault_list_authorized_entries,
             vault_access::get_vault_available_drive_letters,
             vault_access::vault_list_known_principals,
@@ -3170,6 +3231,7 @@ pub fn run() {
             backend::list_search_known_folders,
             backend::search_everything,
             backend::search_everything_count,
+            backend::file_index_search::search_files,
             // Folder the user was last looking at in Explorer — powers the
             // quick-search overlay's "in this folder" scope suggestion.
             explorer_context::get_foreground_explorer_folder,
@@ -3269,8 +3331,8 @@ pub fn run() {
             // ── Windows certificate trust-store transparency (read-only) ──
             trust_store_audit::trust_store_audit,
             // ── Network toggle (free, in-process firewall block) ──
-            network_toggle::internet_kill_switch_set,
-            network_toggle::internet_kill_switch_get,
+            internet_kill_switch::internet_kill_switch_set,
+            internet_kill_switch::internet_kill_switch_get,
             bluetooth_control::bluetooth_control_status,
             bluetooth_control::bluetooth_control_set,
             // ── Smart-glasses BLE proximity scan (free, read-only) ──
@@ -3289,8 +3351,8 @@ pub fn run() {
             net_traffic_alert::metric_alerts_set_config,
             net_traffic_alert::metric_alerts_get_config,
             // ── Appearance mode (paid setter — rebrand app) ──
-            appearance::decoy_mode_set,
-            appearance::decoy_mode_get,
+            decoy_mode::decoy_mode_set,
+            decoy_mode::decoy_mode_get,
             // ── F-6 File-watch lockdown trigger ──
             file_watch_trigger::start_file_watch_triggers,
             file_watch_trigger::stop_file_watch_triggers,
@@ -3302,24 +3364,8 @@ pub fn run() {
             system_metrics::get_scan_drive_list,
             // ── Storage capability probe (free, READ-ONLY secure-erase detection) ──
             storage_probe::probe_drive_capabilities,
-            // ── Flow Engine ──
-            flow_engine::get_flows,
-            flow_engine::save_flow,
-            flow_engine::delete_flow,
-            flow_engine::toggle_flow,
-            flow_engine::get_flow_executions,
-            flow_engine::fire_flow,
-            flow_engine::list_usb_devices,
-            flow_engine::list_backend_commands,
-            flow_engine::preflight_validate_flow,
-            flow_engine::reload_flows,
-            flow_bundle::export_flow_bundle,
-            flow_bundle::verify_flow_bundle,
-            flow_bundle::import_flow_bundle,
-            flow_bundle::get_flow_signer_pubkey,
-            flow_capabilities::probe_flow_capabilities,
-            flow_health::get_flow_health,
-            // ── Flows v2 (Pro-backed engine bridge) ──
+            // ── Flows (Pro-backed engine bridge) ──
+            flow_bridge::list_backend_commands,
             flow_bridge::flow_list_rules,
             flow_bridge::flow_save_rule,
             flow_bridge::flow_delete_rule,
@@ -3327,9 +3373,9 @@ pub fn run() {
             flow_bridge::flow_fire_now,
             file_metadata::scrub_metadata_paths,
             file_metadata::get_metadata_scrubber_status,
-            print_log::get_print_audit_status,
-            print_log::set_print_audit_enabled,
-            print_log::get_print_audit_log,
+            print_audit::get_print_audit_status,
+            print_audit::set_print_audit_enabled,
+            print_audit::get_print_audit_log,
             evidence::evidence_record,
             evidence::evidence_read,
             evidence::evidence_status,
@@ -3339,11 +3385,11 @@ pub fn run() {
             evidence_vault::export_evidence_affidavit,
             // Feature 5 — crypto-erase: delete TPM vault key (irreversible, paid)
             evidence_vault::delete_vault_tpm_key,
-            inactivity_timer::get_dead_mans_switch_config,
-            inactivity_timer::get_dead_mans_switch_status,
-            inactivity_timer::set_dead_mans_switch_config,
-            inactivity_timer::reset_dead_mans_switch_timer,
-            inactivity_timer::clear_dead_mans_switch_fired,
+            dead_mans_switch::get_dead_mans_switch_config,
+            dead_mans_switch::get_dead_mans_switch_status,
+            dead_mans_switch::set_dead_mans_switch_config,
+            dead_mans_switch::reset_dead_mans_switch_timer,
+            dead_mans_switch::clear_dead_mans_switch_fired,
             apply_wincommander_hide_mode,
             wincommander_hidden_status,
             // ── Runtime Visibility Manager (Phase 1+2) ──

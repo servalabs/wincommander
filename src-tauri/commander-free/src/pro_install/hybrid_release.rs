@@ -80,7 +80,7 @@ pub(super) fn verify_hybrid_pro(
 }
 
 pub(super) async fn fetch_hybrid_pro(version: &str) -> Result<String, String> {
-    let version = crate::investigator_install::manifest::canonical_version(version)?;
+    let version = crate::pro_install::release_proof::canonical_version(version)?;
     let url = format!("https://{ALLOWED_UPDATE_HOST}/pro/v{version}/hybrid.json");
     let client = crate::net::required_hybrid_http_client(std::time::Duration::from_secs(15))?;
     let mut response = client

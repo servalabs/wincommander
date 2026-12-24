@@ -206,9 +206,21 @@ pub(crate) fn emit_ready(
 /// Self-update preference. Defaults ON when settings can't be read — matches
 /// the schema default (`auto_update: default_true`) and the product decision.
 fn auto_update_enabled() -> bool {
-    crate::settings::read_settings()
+    let own = crate::settings::read_settings()
         .map(|s| s.app.auto_update)
-        .unwrap_or(true)
+        .unwrap_or(true);
+    policy_overlaid_flag("app.autoUpdate", own)
+}
+
+/// A boolean setting as policy sees it: Group Policy or Fleet (`UpdatesManagedByIT`, or a
+/// `LockedSettings` entry) wins over the user's own value; otherwise the user's value stands.
+/// The overlay is read-only here: the user's stored value is never rewritten, so removing the
+/// policy returns the user's own choice.
+fn policy_overlaid_flag(path: &str, own: bool) -> bool {
+    match crate::gpo_policy::effective_setting_value(path, Some(&serde_json::Value::Bool(own))) {
+        Some(serde_json::Value::Bool(forced)) => forced,
+        _ => own,
+    }
 }
 
 /// Developer kill-switch for the whole update subsystem. When true, the
@@ -216,9 +228,11 @@ fn auto_update_enabled() -> bool {
 /// settings can't be read. Re-read every cycle so toggling it off in Dev
 /// Options resumes checks without a restart.
 fn updates_disabled() -> bool {
-    crate::settings::read_settings()
+    let own = crate::settings::read_settings()
         .map(|s| s.app.disable_updates)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    // `UpdatesManagedByIT` forces this on: IT delivers updates, the app never checks by itself.
+    policy_overlaid_flag("app.disableUpdates", own)
 }
 
 fn preserve_app_until_installer_launch(
@@ -628,6 +642,18 @@ mod tests {
             .unwrap_err()
             .contains("Administrator approval"));
         assert!(super::update_install_authorized(true).is_ok());
+    }
+
+    #[test]
+    fn without_policy_the_users_own_update_switches_stand() {
+        // Tests read no registry (NoPolicyReader), so the overlay is a pass-through. That
+        // `UpdatesManagedByIT` forces `app.disableUpdates` on and `app.autoUpdate` off is covered in
+        // gpo_policy::engine_tests; this pins that the updater goes through the overlay and
+        // keeps the user's value when nothing is locked.
+        assert!(super::policy_overlaid_flag("app.disableUpdates", true));
+        assert!(!super::policy_overlaid_flag("app.disableUpdates", false));
+        assert!(super::policy_overlaid_flag("app.autoUpdate", true));
+        assert!(!super::policy_overlaid_flag("app.autoUpdate", false));
     }
 
     #[test]

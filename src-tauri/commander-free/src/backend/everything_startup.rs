@@ -71,6 +71,27 @@ fn launch(path: &Path, elevated: bool) -> bool {
     }
 }
 
+/// An elevated process may run `es.exe` only from an administrator-owned
+/// location: the voidtools signature is re-checked right before every spawn,
+/// the executable and its folder must grant no other account any write
+/// right (no DLL planting beside it), and no ancestor may be renamed or
+/// re-permissioned by a non-administrator. The returned handles keep the
+/// checked file and folders pinned until the caller drops them.
+pub(super) fn verify_for_elevated_spawn(path: &Path) -> Option<Vec<File>> {
+    use crate::paths::machine_security::{
+        handle_is_admin_only, ANCESTOR_WRITE_MASK, OBJECT_WRITE_MASK,
+    };
+    let locks = verified_install(path)?;
+    let container = locks.len().checked_sub(2)?;
+    for (index, lock) in locks.iter().enumerate() {
+        let mask = if index >= container { OBJECT_WRITE_MASK } else { ANCESTOR_WRITE_MASK };
+        if !handle_is_admin_only(lock, mask).ok()? {
+            return None;
+        }
+    }
+    Some(locks)
+}
+
 fn verified_install(path: &Path) -> Option<Vec<File>> {
     let mut components = path.components();
     if !matches!(components.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
@@ -181,5 +202,27 @@ mod tests {
         let path = dir.path().join("Everything.exe");
         std::fs::write(&path, b"unsigned fixture").unwrap();
         assert!(verified_install(&path).is_none());
+    }
+
+    #[test]
+    fn elevated_search_refuses_a_user_writable_es_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("es.exe");
+        std::fs::write(&path, b"planted").unwrap();
+        assert!(verify_for_elevated_spawn(&path).is_none());
+        assert!(verify_for_elevated_spawn(Path::new("es.exe")).is_none());
+    }
+
+    #[test]
+    fn elevated_search_refuses_an_administrator_owned_binary_from_another_publisher() {
+        // Windows' own signed, administrator-owned shell passes the location
+        // check but must still fail the voidtools publisher check.
+        let shell = crate::paths::system_directory()
+            .unwrap()
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        assert!(shell.is_file());
+        assert!(verify_for_elevated_spawn(&shell).is_none());
     }
 }

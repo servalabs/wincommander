@@ -6,10 +6,11 @@
 // TODO(fleet): orgId + subjectId are "self" defaults for personal/dev use.
 // In fleet-managed mode the fleet server supplies these via managed config.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button, Icon, Spinner, Switch, Tag } from '@/components/ui/bp';
 import useEntitlements from '@/hooks/useEntitlements';
+import useVisiblePolling from '@/hooks/useVisiblePolling';
 import SectionCard from '../../components/shared/SectionCard';
 import { showError } from '../../utils/toast';
 
@@ -143,11 +144,7 @@ export default function SessionAssuranceSection() {
     }
   }, []);
 
-  useEffect(() => {
-    void refreshMonitor();
-    const id = setInterval(() => void refreshMonitor(), isRunning ? 8_000 : 30_000);
-    return () => clearInterval(id);
-  }, [isRunning, refreshMonitor]);
+  useVisiblePolling(refreshMonitor, isRunning ? 8_000 : 30_000);
 
   // ── Monitor actions ────────────────────────────────────────────────────
 

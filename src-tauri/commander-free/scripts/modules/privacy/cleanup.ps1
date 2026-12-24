@@ -282,7 +282,7 @@ function Get-ClipboardHistoryStatus {
             cloudClipboardDisabled   = $cloudDisabled
             historyItems             = @($history.items)
             historyReadStatus        = $history.status
-            partial                  = ($history.status -ne 'complete')
+            partial                  = ($history.status -notin @('complete', 'disabled'))
             coverage                 = if ($history.status -eq 'disabled') { 'disabled' } elseif ($history.status -ne 'complete') { 'partial' } else { 'complete' }
             coverageNote             = if ($history.status -eq 'disabled') { 'Windows does not expose previously stored clipboard items while history is turned off.' } else { '' }
             message                  = if ($history.status -eq 'disabled') { 'Clipboard history is turned off. Previously stored items could not be checked.' } elseif ($history.status -ne 'complete') { 'Clipboard history could not be read.' } else { '' }
@@ -310,8 +310,7 @@ function Disable-ClipboardHistory {
         # in Windows Settings and lock the toggle so the user can't re-enable it.
         # Enable-ClipboardHistory removes these keys so the banner disappears on re-enable.
         foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
-            Set-ItemProperty -Path $p -Name "AllowClipboardHistory" -Value 0 -Type DWord -Force
+            Set-RegistryValueSafe -Path $p -Name "AllowClipboardHistory" -Value 0 -Type DWord
         }
         Restart-ClipboardService
         @{ status = 'disabled' }
@@ -330,7 +329,7 @@ function Enable-ClipboardHistory {
         }
         # Remove policy keys — any policy key present (even value=1) shows "Managed by organization".
         foreach ($p in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            Remove-ItemProperty -Path $p -Name "AllowClipboardHistory" -ErrorAction SilentlyContinue
+            Remove-RegistryValueGuarded -Path $p -Name "AllowClipboardHistory"
         }
         Restart-ClipboardService
         @{ status = 'enabled' }
@@ -348,8 +347,7 @@ function Disable-CloudClipboardSync {
         Set-ItemProperty -Path $p -Name "EnableCloudClipboard" -Value 0 -Type DWord -Force
         # Policy keys lock the toggle and show "Managed by organization".
         foreach ($pp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            if (!(Test-Path $pp)) { New-Item -Path $pp -Force | Out-Null }
-            Set-ItemProperty -Path $pp -Name "AllowCrossDeviceClipboard" -Value 0 -Type DWord -Force
+            Set-RegistryValueSafe -Path $pp -Name "AllowCrossDeviceClipboard" -Value 0 -Type DWord
         }
         @{ status = 'disabled' }
     }
@@ -365,7 +363,7 @@ function Enable-CloudClipboardSync {
         if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
         Set-ItemProperty -Path $p -Name "EnableCloudClipboard" -Value 1 -Type DWord -Force
         foreach ($pp in @("HKCU:\SOFTWARE\Policies\Microsoft\Windows\System", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System")) {
-            Remove-ItemProperty -Path $pp -Name "AllowCrossDeviceClipboard" -ErrorAction SilentlyContinue
+            Remove-RegistryValueGuarded -Path $pp -Name "AllowCrossDeviceClipboard"
         }
         @{ status = 'enabled' }
     }
@@ -595,6 +593,19 @@ function Get-DnsCacheEntries {
             }
         }
 
+        # Windows preloads every hosts-file name into the DNS cache and reloads it
+        # straight after a flush, so those static entries are configuration, not
+        # lookup history (this includes WinCommander's own blocklist).
+        $hostsNames = @{}
+        if (Test-Path -LiteralPath $hostsPath) {
+            Get-Content -LiteralPath $hostsPath -ErrorAction SilentlyContinue | ForEach-Object {
+                $line = ($_ -replace '#.*$', '').Trim()
+                $fields = @($line -split '\s+' | Where-Object { $_ })
+                if ($fields.Count -lt 2) { return }
+                foreach ($hostName in $fields[1..($fields.Count - 1)]) { $hostsNames[$hostName.ToLowerInvariant().TrimEnd('.')] = $true }
+            }
+        }
+
         $isBlockedDomain = {
             param([string]$Name)
             if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
@@ -631,6 +642,12 @@ function Get-DnsCacheEntries {
         foreach ($c in $cache) {
             $name = ([string]$c.Entry).Trim()
             if ($FleetFiltered -and (& $isBlockedDomain $name)) { continue }
+            if (-not $FleetFiltered) {
+                if ($hostsNames.ContainsKey($name.ToLowerInvariant().TrimEnd('.'))) { continue }
+                # Windows also derives a reverse (PTR) record for every hosts-file line.
+                $ptrTarget = ([string]$c.Data).Trim().ToLowerInvariant().TrimEnd('.')
+                if ([int]$c.Type -eq 12 -and $ptrTarget -and $hostsNames.ContainsKey($ptrTarget)) { continue }
+            }
 
             # Retain the historic Fleet scope; local cleanup displays every DNS record.
             if ($FleetFiltered -and ($name.EndsWith(".in-addr.arpa", [System.StringComparison]::InvariantCultureIgnoreCase) -or
@@ -1786,7 +1803,11 @@ function Get-ProcessIntelligence {
             } catch { $partial = $true; $skippedProcesses++ }
         }
         $truncated = $listedProcesses -gt $procs.Count
-        $note = if ($partial) { "$unavailableDetails of $($entries.Count) listed processes have unavailable details; $skippedProcesses could not be listed. Windows protects some system processes; processes can also exit during the scan." } else { $null }
+        # Protected system processes and processes that exit mid-scan are
+        # normal. Rows that were read are returned as a usable partial result;
+        # only a scan that read no process at all is a failure.
+        if ($entries.Count -eq 0) { throw 'No process could be read.' }
+        $note = if ($partial) { "$unavailableDetails of $($entries.Count) processes have limited details (Windows protects some system processes; others may exit during the scan).$(if ($skippedProcesses -gt 0) { " $skippedProcesses could not be listed." })" } else { $null }
         if ($signaturesSkipped -gt 0) { $note = "$note $signaturesSkipped signature checks were skipped to stay within the collection time budget.".Trim() }
         @{ processes = @($entries.ToArray()); observedProcesses = $entries.Count; totalProcesses = $listedProcesses; truncated = $truncated; signatureChecksSkipped = $signaturesSkipped; unavailableDetails = $unavailableDetails; skippedProcesses = $skippedProcesses; partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; coverage = if ($partial) { 'limited' } else { 'complete' }; coverageNote = $note; message = $note }
     }
@@ -2056,15 +2077,14 @@ function Get-QuickAccessFrequentStatus {
 # --- Win+R "Run" dialog history (the dropdown of recently typed cmds)
 function Disable-RunMRU {
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
-    if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-    Set-ItemProperty -Path $path -Name 'NoRunMRU' -Value 1 -Type DWord -Force
+    Set-RegistryValueSafe -Path $path -Name 'NoRunMRU' -Value 1 -Type DWord
     # Also erase the existing RunMRU keys so historical entries vanish.
     Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU' -Recurse -Force -ErrorAction SilentlyContinue
     return @{ status = 'disabled' }
 }
 function Enable-RunMRU {
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
-    Remove-ItemProperty -Path $path -Name 'NoRunMRU' -ErrorAction SilentlyContinue
+    Remove-RegistryValueGuarded -Path $path -Name 'NoRunMRU'
     return @{ status = 'enabled' }
 }
 function Get-RunMRUStatus {
@@ -2288,6 +2308,9 @@ function Get-WlanProfiles {
         [bool]$IncludeSecrets = $false
     )
     try {
+        if (Test-WCWlanNotInstalled) {
+            return @{ profiles = @(); additionalProfiles = @(); total = 0; adapterCount = 0; noHardware = $true; status = 'not_applicable'; partial = $false; message = 'The WLAN service is not running and no saved Wi-Fi profiles exist.' }
+        }
         $snapshot = Get-WCWlanSnapshot
         Assert-WCWlanSnapshot $snapshot
         $allProfiles = @($snapshot.Profiles | ForEach-Object {
@@ -2385,7 +2408,7 @@ function Get-BluetoothDevices {
     if ($devices.Count -eq 0) {
         $debugLog += "Phase 2: SYSTEM Task Escalation"
         $workDir = $null
-        $btTaskName = 'SM-BS'
+        $btTaskName = 'WinCommander Bluetooth Scan'
         try {
             $scriptContent = @'
 $res = @()
@@ -2436,13 +2459,14 @@ $res | ConvertTo-Json -Compress
             $wrapper = "[scriptblock]::Create('$escapedScript').Invoke() | Out-File -FilePath '$outputFile' -Encoding UTF8 -Force"
             $wrapper | Out-File -FilePath $tempScript -Encoding UTF8 -Force
 
-            $taskName = 'SM-BS'
-            Initialize-SystemMaintenanceTaskFolder
-            Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            $taskName = $btTaskName
+            Initialize-WinCommanderTaskFolder
+            Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskPath $script:LegacySystemMaintenanceTaskPath -TaskName 'SM-BS' -Confirm:$false -ErrorAction SilentlyContinue
             $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$tempScript`""
             $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-            Register-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
-            Start-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $taskName
+            Register-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName -Description 'WinCommander Bluetooth Scan: one-time SYSTEM read of paired Bluetooth devices for the privacy cleanup view; removed after it runs.' -Action $action -Principal $principal -Force | Out-Null
+            Start-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $taskName
             
             $timeout = 10
             while ($timeout -gt 0) {
@@ -2478,7 +2502,7 @@ $res | ConvertTo-Json -Compress
             $debugLog += "Phase 2 Error: $($_.Exception.Message)"
         }
         finally {
-            Unregister-ScheduledTask -TaskPath $script:SystemMaintenanceTaskPath -TaskName $btTaskName -Confirm:$false -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskPath $script:WinCommanderTaskPath -TaskName $btTaskName -Confirm:$false -ErrorAction SilentlyContinue
             if ($workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
@@ -3374,20 +3398,47 @@ function Get-RecycleBinInfo {
         $partial = $false
         $unreadableRecords = 0
         $inaccessibleLocations = 0
+        # Windows leaves empty, truncated or locked $I files behind and purges records while we
+        # scan. They are counted and noted but do not make the scan incomplete.
+        $skippedLocations = 0
+        # Other accounts' Recycle Bin folders are private to those accounts. Not being able to
+        # open them is a scope limit, not a failed scan of this account's own records.
+        $otherAccountLocations = 0
+        $currentSid = $null
+        try { $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { }
 
         $drives = [System.IO.DriveInfo]::GetDrives() |
             Where-Object { $_.DriveType -in @('Fixed','Removable') -and $_.IsReady }
         foreach ($drv in $drives) {
             $binRoot = Join-Path $drv.RootDirectory.FullName '$Recycle.Bin'
+            $rootItem = $null
             try {
                 $rootItem = Get-Item -LiteralPath $binRoot -Force -ErrorAction Stop
                 if (-not $rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Recycle Bin root unavailable.' }
                 $sidDirs = @(Get-ChildItem -LiteralPath $binRoot -Directory -Force -ErrorAction Stop)
             } catch [System.Management.Automation.ItemNotFoundException] { continue }
-            catch { $partial = $true; $inaccessibleLocations++; continue }
+            catch {
+                $rootError = $_
+                # Media removed mid-scan is not a failure to read this account's bin.
+                if ($drv.DriveType -eq 'Removable' -and $rootError.Exception -is [System.IO.IOException]) { continue }
+                $sidDirs = $null
+                # A standard account cannot list the shared root but can open its own folder by name.
+                if ($rootItem -and $currentSid -and $rootError.Exception -is [UnauthorizedAccessException]) {
+                    try {
+                        $sidDirs = @(Get-Item -LiteralPath (Join-Path $binRoot $currentSid) -Force -ErrorAction Stop)
+                        $otherAccountLocations++
+                    } catch [System.Management.Automation.ItemNotFoundException] { $otherAccountLocations++; continue }
+                    catch { $sidDirs = $null }
+                }
+                if ($null -eq $sidDirs) { $partial = $true; $inaccessibleLocations++; continue }
+            }
             foreach ($sidDir in $sidDirs) {
-                if ($sidDir.Attributes -band [IO.FileAttributes]::ReparsePoint) { $partial = $true; $inaccessibleLocations++; continue }
                 $sid = $sidDir.Name
+                if ($sidDir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    # Never followed. Only the current account's own bin is a scan failure.
+                    if ($sid -eq $currentSid) { $partial = $true; $inaccessibleLocations++ } else { $skippedLocations++ }
+                    continue
+                }
                 if (-not $sidNameCache.ContainsKey($sid)) {
                     $resolved = $sid
                     try {
@@ -3399,30 +3450,34 @@ function Get-RecycleBinInfo {
                 $account = $sidNameCache[$sid]
 
                 try { $iFiles = @(Get-ChildItem -LiteralPath $sidDir.FullName -Filter '$I*' -File -Force -ErrorAction Stop) }
-                catch { $partial = $true; $inaccessibleLocations++; continue }
+                catch [System.Management.Automation.ItemNotFoundException] { continue }
+                catch {
+                    if ($sid -ne $currentSid -and $_.Exception -is [UnauthorizedAccessException]) { $otherAccountLocations++; continue }
+                    $partial = $true; $inaccessibleLocations++; continue
+                }
                 foreach ($iFile in $iFiles) {
                     try {
-                        if (($iFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $iFile.Length -gt 1MB) { throw 'Recycle Bin metadata unavailable.' }
+                        if (($iFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $iFile.Length -gt 1MB) { throw [System.FormatException]::new('Recycle Bin metadata unavailable.') }
                         $bytes = [System.IO.File]::ReadAllBytes($iFile.FullName)
-                        if ($bytes.Length -lt 24) { throw 'Recycle Bin metadata is incomplete.' }
+                        if ($bytes.Length -lt 24) { throw [System.FormatException]::new('Recycle Bin metadata is incomplete.') }
                         $version   = [System.BitConverter]::ToInt64($bytes, 0)
-                        if ($version -notin @(1, 2)) { throw 'Recycle Bin metadata has an unknown format.' }
+                        if ($version -notin @(1, 2)) { throw [System.FormatException]::new('Recycle Bin metadata has an unknown format.') }
                         $sizeBytes = [System.BitConverter]::ToInt64($bytes, 8)
-                        if ($sizeBytes -lt 0) { throw 'Recycle Bin metadata has an invalid size.' }
+                        if ($sizeBytes -lt 0) { throw [System.FormatException]::new('Recycle Bin metadata has an invalid size.') }
                         $ft        = [System.BitConverter]::ToInt64($bytes, 16)
                         $deleted   = [System.DateTime]::FromFileTime($ft).ToString('yyyy-MM-dd HH:mm:ss')
 
                         $origPath = ''
                         if ($version -eq 2) {
-                            if ($bytes.Length -lt 28) { throw 'Recycle Bin path metadata is incomplete.' }
+                            if ($bytes.Length -lt 28) { throw [System.FormatException]::new('Recycle Bin path metadata is incomplete.') }
                             # Win10+: int32 path length (wchars incl. NUL) at 24, UTF-16 path at 28
                             $pathChars = [System.BitConverter]::ToInt32($bytes, 24)
                             $byteLen   = [Math]::Max(0, ($pathChars - 1) * 2)
-                            if ($pathChars -lt 1 -or $bytes.Length -lt (28 + $byteLen)) { throw 'Recycle Bin path metadata is incomplete.' }
+                            if ($pathChars -lt 1 -or $bytes.Length -lt (28 + $byteLen)) { throw [System.FormatException]::new('Recycle Bin path metadata is incomplete.') }
                             $origPath = [System.Text.Encoding]::Unicode.GetString($bytes, 28, $byteLen)
                         } else {
                             # Legacy: fixed 520-byte (260 wchar) UTF-16 path at offset 24
-                            if ($bytes.Length -lt 544) { throw 'Recycle Bin path metadata is incomplete.' }
+                            if ($bytes.Length -lt 544) { throw [System.FormatException]::new('Recycle Bin path metadata is incomplete.') }
                             $avail = [Math]::Min(520, $bytes.Length - 24)
                             if ($avail -gt 0) {
                                 $raw = [System.Text.Encoding]::Unicode.GetString($bytes, 24, $avail)
@@ -3442,20 +3497,38 @@ function Get-RecycleBinInfo {
                             sid          = $sid
                             drive        = $drv.Name
                         }
-                    } catch { $partial = $true; $unreadableRecords++ }
+                    }
+                    # Purged between listing and read: nothing to report.
+                    catch [System.IO.FileNotFoundException] { }
+                    catch [System.IO.DirectoryNotFoundException] { }
+                    # Corrupt metadata or a file Windows is still writing is noise, not a failed scan.
+                    catch [System.FormatException] { $unreadableRecords++ }
+                    catch [System.IO.IOException] { $unreadableRecords++ }
+                    catch { $partial = $true; $unreadableRecords++ }
                 }
             }
         }
 
+        $coverageNotes = @()
+        if ($otherAccountLocations -gt 0) { $coverageNotes += "Recycle Bin records for $otherAccountLocations other-account $(if ($otherAccountLocations -eq 1) { 'location' } else { 'locations' }) need administrator access and were not checked." }
+        if ($unreadableRecords -gt 0 -and -not $partial) { $coverageNotes += "$unreadableRecords Recycle Bin $(if ($unreadableRecords -eq 1) { 'record has' } else { 'records have' }) unreadable metadata and $(if ($unreadableRecords -eq 1) { 'was' } else { 'were' }) skipped." }
+        if ($skippedLocations -gt 0) { $coverageNotes += "$skippedLocations Recycle Bin $(if ($skippedLocations -eq 1) { 'location' } else { 'locations' }) could not be followed and $(if ($skippedLocations -eq 1) { 'was' } else { 'were' }) skipped." }
+        $failureParts = @()
+        if ($unreadableRecords -gt 0) { $failureParts += "$unreadableRecords $(if ($unreadableRecords -eq 1) { 'record' } else { 'records' })" }
+        if ($inaccessibleLocations -gt 0) { $failureParts += "$inaccessibleLocations $(if ($inaccessibleLocations -eq 1) { 'location' } else { 'locations' })" }
         @{
             items       = $items
             total       = $items.Count
             totalSizeKB = [Math]::Round($totalSizeKB, 1)
             unreadableRecords = $unreadableRecords
             inaccessibleLocations = $inaccessibleLocations
+            otherAccountLocations = $otherAccountLocations
+            skippedLocations = $skippedLocations
+            coverage    = if ($coverageNotes.Count) { 'limited' } else { $null }
+            coverageNote = if ($coverageNotes.Count) { $coverageNotes -join ' ' } else { $null }
             partial     = $partial
             status      = if ($partial) { 'partial' } else { 'complete' }
-            message     = if ($partial) { "Read $($items.Count) records; $unreadableRecords records and $inaccessibleLocations locations could not be read." } else { $null }
+            message     = if ($partial) { "Read $($items.Count) records; $($failureParts -join ' and ') could not be read." } else { $null }
         }
     }
     catch { @{ error = $true; message = $_.Exception.Message } }
@@ -3634,6 +3707,48 @@ function Get-CrashDumpList {
     @{ dumps = @($dumps.ToArray()); total = $dumps.Count; totalSizeMB = [math]::Round(($dumps | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum / 1KB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some crash dump locations could not be checked.' } else { $null } }
 }
 
+function Test-CleanupSystemOwnedPath {
+    # Locations Windows keeps private to SYSTEM and service accounts. A standard
+    # account being denied here is the documented state, not a failed scan.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    try { $full = [IO.Path]::GetFullPath($Path) } catch { return $false }
+    $roots = [Collections.Generic.List[string]]::new()
+    if ($env:SystemRoot) { $roots.Add($env:SystemRoot) }
+    foreach ($programData in @($env:ProgramData, $(if ($env:SystemDrive) { "$env:SystemDrive\ProgramData" }))) {
+        if ($programData) { $roots.Add((Join-Path $programData 'Microsoft')) }
+    }
+    foreach ($root in $roots) {
+        $prefix = $root.TrimEnd('\') + '\'
+        if ($full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Get-CleanupScanFailureKind {
+    # skip    - the item vanished or is locked mid-scan; nothing is left to read.
+    # private - access denied on a system-owned location; a scope limit.
+    # failed  - anything else, including a denied location of the user's own.
+    param($ErrorRecord, [string]$Path = '')
+    $exception = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) { $ErrorRecord.Exception } else { $ErrorRecord }
+    for ($current = $exception; $current; $current = $current.InnerException) {
+        if ($current -is [System.Management.Automation.ItemNotFoundException] -or $current -is [System.IO.DirectoryNotFoundException] -or $current -is [System.IO.FileNotFoundException]) { return 'skip' }
+        if ($current -is [UnauthorizedAccessException] -or $current -is [System.Security.SecurityException]) {
+            if (Test-CleanupSystemOwnedPath -Path $Path) { return 'private' }
+            return 'failed'
+        }
+        if ($current -is [System.IO.IOException] -and $current -isnot [System.IO.PathTooLongException]) { return 'skip' }
+    }
+    return 'failed'
+}
+
+function Add-CleanupPrivateCoverage {
+    param([hashtable]$Result, [bool]$Private)
+    if (-not $Private) { return }
+    $note = 'Windows keeps this location private to the system; it was not checked.'
+    $Result.coverage = 'limited'
+    $Result.coverageNote = if ($Result.coverageNote) { "$($Result.coverageNote) $note" } else { $note }
+}
 function Get-CleanupBoundedFileInventory {
     param([string[]]$Roots, [string[]]$Patterns, [int]$Depth = 5, [int]$MaxMilliseconds = 30000)
     $files = [Collections.Generic.List[object]]::new()
@@ -3670,7 +3785,7 @@ function Get-CleanupBoundedFileInventory {
             # A cache directory can disappear between listing its parent and reading it.
         } catch [System.IO.DirectoryNotFoundException] {
             # The directory no longer exists, so there is nothing left to scan.
-        } catch { $errors.Add($_.Exception.Message) }
+        } catch { if ((Get-CleanupScanFailureKind $_) -ne 'skip') { $errors.Add($_.Exception.Message) } }
     }
     @{ files = @($files.ToArray()); errors = @($errors.ToArray()); partial = $errors.Count -gt 0; skippedLinks = $skippedLinks }
 }
@@ -3849,6 +3964,7 @@ function Get-WSLDataInfo {
         $partial = $false
         $wslFailure = $null
         $registrationCount = 0
+        $verboseListFailed = $false
         $registeredDistros = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         $distrosWithDisk = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         $seenVhdx = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -3942,6 +4058,7 @@ function Get-WSLDataInfo {
                 $verboseResult = @(& $wsl.path -l -v 2>$null)
                 if ($LASTEXITCODE -ne 0) {
                     $partial = $true
+                    $verboseListFailed = $true
                     $wslFailure = 'Windows could not list WSL distributions; some WSL data may be unavailable.'
                     $verboseResult = @()
                 }
@@ -3964,6 +4081,14 @@ function Get-WSLDataInfo {
             $partial = $false
             $wslFailure = $null
             $confirmedAbsent = $true
+        }
+        # wsl.exe exits non-zero for every listing when WSL has no installed distribution (or is
+        # not set up), so a failed listing alone is not a coverage gap. The per-user registrations
+        # and the Store package disks were readable and empty, and both listings failed: there is
+        # nothing to scan. Any registration, disk or unreadable location keeps the scan partial.
+        if ($wslFailure -and $verboseListFailed -and $wsl.available -and $storageVerified -and $registrationCount -eq 0 -and $files.Count -eq 0) {
+            $partial = $false
+            $wslFailure = $null
         }
         @{ files = @($files); total = @($files).Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; coverage = if ($confirmedAbsent) { 'limited' } else { $null }; coverageNote = if ($confirmedAbsent) { 'The WSL feature, Store runtime, WSL services, registrations and selected disk locations were not present or were disabled.' } else { $null }; message = if ($wslFailure) { $wslFailure } elseif ($partial) { 'Some WSL sources could not be checked.' } else { $null } }
     }
@@ -4342,10 +4467,10 @@ function Get-CleanupPackageCacheInventory {
                         $files.Add(@{ name = "${Label}: $name"; path = $_.FullName; sizeKB = [math]::Round($_.Length / 1KB, 1); modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
                         $totalBytes += $_.Length
                     }
-                } catch { $partial = $true }
+                } catch { if ((Get-CleanupScanFailureKind $_ $cacheRoot) -eq 'failed') { $partial = $true } }
             }
         }
-    } catch { $partial = $true }
+    } catch { if ((Get-CleanupScanFailureKind $_ $packagesRoot) -eq 'failed') { $partial = $true } }
     @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some package cache locations could not be checked.' } else { $null } }
 }
 
@@ -4356,7 +4481,7 @@ function Get-SpotlightCacheInfo {
 function Get-FontCacheInfo {
     $files = [Collections.Generic.List[object]]::new()
     $totalBytes = [int64]0
-    $partial = $false
+    $partial = $false; $private = $false
     try {
         $root = Join-Path $env:WINDIR 'ServiceProfiles\LocalService\AppData\Local\FontCache'
         try { $null = Get-Item -LiteralPath $root -Force -ErrorAction Stop }
@@ -4365,8 +4490,10 @@ function Get-FontCacheInfo {
             $files.Add(@{ name = "Font cache: $($_.FullName.Substring($root.Length).TrimStart('\\'))"; path = $_.FullName; sizeKB = [math]::Round($_.Length / 1KB, 1); modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
             $totalBytes += $_.Length
         }
-    } catch { $partial = $true }
-    @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some font cache locations could not be checked.' } else { $null } }
+    } catch { $kind = Get-CleanupScanFailureKind $_ $root; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
+    $scanResult = @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some font cache locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 function Get-LegacyIconCacheInfo {
@@ -4404,7 +4531,7 @@ function Get-GameCapturesInfo {
                 Where-Object { $_.Name -like 'Microsoft.XboxGamingOverlay_*' -or $_.Name -like 'Microsoft.GamingApp_*' } |
                 ForEach-Object { $roots += Join-Path $_.FullName 'LocalState' }
         }
-    } catch { $partial = $true }
+    } catch { if ((Get-CleanupScanFailureKind $_ $packagesRoot) -eq 'failed') { $partial = $true } }
     foreach ($root in $roots) {
         try {
             try { $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop }
@@ -4414,7 +4541,7 @@ function Get-GameCapturesInfo {
                 $files.Add(@{ name = "Game capture: $($_.FullName.Substring($root.Length).TrimStart('\'))"; path = $_.FullName; sizeKB = [math]::Round($_.Length / 1KB, 1); modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
                 $totalBytes += $_.Length
             }
-        } catch { $partial = $true }
+        } catch { if ((Get-CleanupScanFailureKind $_ $root) -eq 'failed') { $partial = $true } }
     }
     @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some game capture locations could not be checked.' } else { $null } }
 }
@@ -4447,13 +4574,15 @@ function Get-CleanupArtifactFiles {
 function Get-CleanupArtifactInventory {
     param([Parameter(Mandatory)] [array]$Sources, [Parameter(Mandatory)] [string]$CoverageNote)
     $files = [Collections.Generic.List[object]]::new()
-    $partial = $false
+    $partial = $false; $private = $false
     foreach ($source in $Sources) {
         try { Get-CleanupArtifactFiles -Sources @($source) -Collector $files }
-        catch { $partial = $true }
+        catch { $kind = Get-CleanupScanFailureKind $_ $source.path; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
     }
     $totalBytes = [int64](($files | ForEach-Object { [int64]($_.sizeKB * 1KB) } | Measure-Object -Sum).Sum)
-    @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); coverage = 'limited'; coverageNote = $CoverageNote; partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some selected locations could not be checked.' } else { $null } }
+    $scanResult = @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); coverage = 'limited'; coverageNote = $CoverageNote; partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some selected locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 function Get-CommunicationCachesInfo {
@@ -4501,7 +4630,7 @@ function Get-GitActivityInfo {
     try {
         $files = @()
         $credentialVerified = $true
-        $configVerified = $true
+        $configVerified = $true; $gitMissing = $false
         try {
             if (-not $script:ScheduledCredentialFunctions) { throw 'Windows credential enumeration is unavailable.' }
             . ([scriptblock]::Create($script:ScheduledCredentialFunctions))
@@ -4512,7 +4641,7 @@ function Get-GitActivityInfo {
                 }
             }
         } catch { $credentialVerified = $false }
-        try {
+        if (-not (Get-Command -Name 'git.exe' -ErrorAction SilentlyContinue)) { $gitMissing = $true } else { try {
             # Git may read the XDG global configuration even when .gitconfig
             # is absent. Ask Git directly rather than inferring its sources
             # from one particular file path.
@@ -4525,11 +4654,11 @@ function Get-GitActivityInfo {
                     $files += @{ name = 'Global Git safe.directory'; value = [string]$directory; sizeKB = 0; modified = '' }
                 }
             }
-        } catch { $configVerified = $false }
+        } catch { $configVerified = $false } }
         # Credential enumeration does not include other applications' Vaults.
         $message = if (-not $credentialVerified -and -not $configVerified) { 'Git credential identities and configuration could not be checked.' } elseif (-not $credentialVerified) { 'Git credential identities could not be checked.' } elseif (-not $configVerified) { 'Git configuration could not be checked.' } else { $null }
         $partial = -not ($credentialVerified -and $configVerified)
-        @{ files = @($files); total = @($files).Count; totalSizeMB = 0; partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; coverage = 'limited'; coverageNote = 'Checks Git-prefixed Windows credential identities and global safe.directory entries only; other credential stores and repository activity are not inspected.'; message = $message }
+        @{ files = @($files); total = @($files).Count; totalSizeMB = 0; partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; coverage = 'limited'; coverageNote = 'Checks Git-prefixed Windows credential identities and global safe.directory entries only; other credential stores and repository activity are not inspected.' + $(if ($gitMissing) { ' Git is not installed, so its configuration was not checked.' }); message = $message }
     }
     catch { @{ error = $true; message = $_.Exception.Message; files = @(); total = 0; totalSizeMB = 0 } }
 }
@@ -4556,11 +4685,16 @@ function Get-SSHStateInfo {
                 # configuration, rather than a failed inventory. Other SSH
                 # agents are outside the scope of this check.
                 $service = if (-not $env:SSH_AUTH_SOCK) { Get-Service -Name 'ssh-agent' -ErrorAction SilentlyContinue } else { $null }
-                if ($service -and $service.Status -eq 'Stopped') {
+                if ($env:SSH_AUTH_SOCK) { $agentCoverage = 'A different SSH agent is configured through SSH_AUTH_SOCK; it was not checked.' }
+                elseif (-not $service) { $agentCoverage = 'The Windows SSH agent is not installed. Other SSH agents are not checked.' }
+                elseif ($service.Status -eq 'Stopped') {
                     $agentCoverage = 'The Windows SSH agent is stopped. Other SSH agents are not checked.'
                 } else { $agentVerified = $false }
             }
-        } catch { $agentVerified = $false }
+        } catch {
+            if ($_.Exception.Message -match 'agent tooling is unavailable') { $agentCoverage = 'Windows OpenSSH agent tooling is not installed. Other SSH agents are not checked.' }
+            else { $agentVerified = $false }
+        }
         $totalBytes = [int64](($files | ForEach-Object { [int64]($_.sizeKB * 1KB) } | Measure-Object -Sum).Sum)
         $complete = $agentVerified -and $hostsVerified
         @{ files = @($files); total = @($files).Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = (-not $complete); status = if ($complete) { 'complete' } else { 'partial' }; coverage = if ($agentCoverage) { 'limited' } else { $null }; coverageNote = $agentCoverage; message = if (-not $agentVerified -and -not $hostsVerified) { 'SSH agent state and known-hosts metadata could not be checked.' } elseif (-not $agentVerified) { 'SSH agent state could not be checked.' } elseif (-not $hostsVerified) { 'SSH known-hosts metadata could not be checked.' } else { $null } }
@@ -4602,7 +4736,7 @@ function Get-PasswordManagerCachesInfo {
         $files = [Collections.Generic.List[object]]::new(); $partial = $false
         foreach ($source in $sources) {
             try { Get-CleanupArtifactFiles -Sources @($source) -Collector $files }
-            catch { $partial = $true }
+            catch { if ((Get-CleanupScanFailureKind $_ $source.path) -eq 'failed') { $partial = $true } }
         }
         $totalBytes = [int64](($files | ForEach-Object { [int64]($_.sizeKB * 1KB) } | Measure-Object -Sum).Sum)
         @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); coverage = 'limited'; coverageNote = 'Checks selected 1Password, Bitwarden and LastPass cache locations only; other password managers and custom locations are not included.'; partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some selected password-manager cache locations could not be checked.' } else { $null } }
@@ -4642,6 +4776,13 @@ function Get-AdobeRecentInfo {
                         foreach ($property in @($item.Property | Where-Object { $_ -notmatch '^PS' })) {
                             try {
                                 $files.Add(@{ name = "Adobe $suffix value: $property"; path = $path; value = $item.GetValue($property, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); valueType = [string]$item.GetValueKind($property); sizeKB = 0; modified = '' })
+                            } catch { $partial = $true }
+                        }
+                        # Reader stores each recent document in its own c1, c2, ... subkey.
+                        foreach ($entry in @(Get-ChildItem -LiteralPath $path -ErrorAction Stop)) {
+                            try {
+                                $document = $entry.GetValue('tDIText', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                                $files.Add(@{ name = "Adobe $suffix entry: $(if ($document) { $document } else { $entry.PSChildName })"; path = $entry.PSPath; value = $document; valueType = 'Key'; sizeKB = 0; modified = '' })
                             } catch { $partial = $true }
                         }
                     } catch { $partial = $true }
@@ -4798,31 +4939,29 @@ function Get-NetBIOSCacheInfo {
 function Get-GeolocationCacheInfo {
     $files = [Collections.Generic.List[object]]::new()
     $totalBytes = [int64]0
-    $partial = $false
+    $partial = $false; $private = $false
     $lfSvc = 'C:\ProgramData\Microsoft\Windows\LfSvc'
     try {
         try { $root = Get-Item -LiteralPath $lfSvc -Force -ErrorAction Stop }
         catch [System.Management.Automation.ItemNotFoundException] { $root = $null }
         if ($root) {
             if (-not $root.PSIsContainer) { throw 'Location cache is not a directory.' }
-            Get-ChildItem -LiteralPath $lfSvc -Recurse -File -Force -ErrorAction Stop | ForEach-Object {
+            # The location service recreates empty placeholder files as soon as it starts; they hold no location data.
+            Get-ChildItem -LiteralPath $lfSvc -Recurse -File -Force -ErrorAction Stop | Where-Object { $_.Length -gt 0 } | ForEach-Object {
                 $files.Add(@{ name = "Geolocation cache: $($_.FullName.Substring($lfSvc.Length).TrimStart('\'))"; path = $_.FullName; sizeKB = [math]::Round($_.Length / 1KB, 1); modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
                 $totalBytes += $_.Length
             }
         }
-    } catch { $partial = $true }
+    } catch { $kind = Get-CleanupScanFailureKind $_ $lfSvc; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
     $locationConsent = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
     try {
         try { $root = Get-Item -LiteralPath $locationConsent -ErrorAction Stop }
         catch [System.Management.Automation.ItemNotFoundException] { $root = $null }
         if ($root) {
-            foreach ($name in @($root.Property | Where-Object { $_ -notmatch '^PS' })) {
-                try {
-                    $files.Add(@{ name = "Location consent metadata: $name"; path = $locationConsent; value = $root.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); valueType = [string]$root.GetValueKind($name); sizeKB = 0; modified = '' })
-                } catch { $partial = $true }
-            }
+            # Only per-app last-used times are location history; the 'Value'
+            # entries are the user's location permissions and are not cleared.
             try {
-                Get-ChildItem -LiteralPath $locationConsent -Recurse -Force -ErrorAction Stop | ForEach-Object {
+                Get-ChildItem -LiteralPath $locationConsent -Recurse -Force -ErrorAction Stop | Where-Object { @($_.Property | Where-Object { $_ -in 'LastUsedTimeStart','LastUsedTimeStop' }).Count } | ForEach-Object {
                     $key = $_
                     $values = @{}
                     foreach ($name in @($key.Property | Where-Object { $_ -notmatch '^PS' })) {
@@ -4834,7 +4973,9 @@ function Get-GeolocationCacheInfo {
             } catch { $partial = $true }
         }
     } catch { $partial = $true }
-    @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some geolocation sources could not be checked.' } else { $null } }
+    $scanResult = @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some geolocation sources could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 function Get-VPNPhonebooksInfo {
@@ -4883,13 +5024,16 @@ function Get-CloudPlaceholdersInfo {
 
 function Get-BITSQueueInfo {
     $files = [Collections.Generic.List[object]]::new()
-    $partial = $false
+    $partial = $false; $bitsUnavailable = $false
     try {
         Get-BitsTransfer -AllUsers -ErrorAction Stop | ForEach-Object {
             $transfer = $_
             $files.Add(@{ name = "BITS job: $($transfer.DisplayName) ($($transfer.JobState))"; jobId = [string]$transfer.JobId; state = [string]$transfer.JobState; owner = [string]$transfer.OwnerAccount; bytesTransferred = $transfer.BytesTransferred; bytesTotal = $transfer.BytesTotal; sizeKB = 0; modified = '' })
         }
-    } catch { $partial = $true }
+    } catch {
+        # A PC without the BITS module or service has no queue to scan.
+        if ($_.Exception -is [System.Management.Automation.CommandNotFoundException] -or -not (Get-Command -Name 'Get-BitsTransfer' -ErrorAction SilentlyContinue) -or -not (Get-Service -Name 'BITS' -ErrorAction SilentlyContinue)) { $bitsUnavailable = $true } else { $partial = $true }
+    }
     $downloader = Join-Path $env:ProgramData 'Microsoft\\Network\\Downloader'
     try {
         try { $root = Get-Item -LiteralPath $downloader -Force -ErrorAction Stop }
@@ -4902,7 +5046,8 @@ function Get-BITSQueueInfo {
         }
     } catch { $partial = $true }
     $totalBytes = [int64](($files | ForEach-Object { [int64]($_.sizeKB * 1KB) } | Measure-Object -Sum).Sum)
-    @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } else { 'complete' }; message = if ($partial) { 'Some BITS queue sources could not be checked.' } else { $null } }
+    $notApplicable = $bitsUnavailable -and -not $partial -and $files.Count -eq 0
+    @{ files = @($files.ToArray()); total = $files.Count; totalSizeMB = [math]::Round($totalBytes / 1MB, 2); partial = $partial; status = if ($partial) { 'partial' } elseif ($notApplicable) { 'not_applicable' } else { 'complete' }; coverage = if ($bitsUnavailable -and -not $partial -and -not $notApplicable) { 'limited' } else { $null }; coverageNote = if ($bitsUnavailable -and -not $partial -and -not $notApplicable) { 'The Background Intelligent Transfer Service is not available, so its job list was not checked.' } else { $null }; message = if ($partial) { 'Some BITS queue sources could not be checked.' } elseif ($notApplicable) { 'The Background Intelligent Transfer Service is not available on this PC.' } else { $null } }
 }
 
 function Get-CellularHistoryInfo {
@@ -4924,7 +5069,7 @@ function Get-CellularHistoryInfo {
             if ($adapterInventoryComplete -and $mobileAdapters.Count -eq 0) {
                 $service = Get-Service -Name 'WwanSvc' -ErrorAction SilentlyContinue
                 $serviceNote = if (-not $service) { ' The Windows Mobile Broadband service is unavailable.' } elseif ($service.Status -ne 'Running') { ' The Windows Mobile Broadband service is stopped.' } else { '' }
-                return @{ files = @(); total = 0; totalSizeMB = 0; interfaceCount = 0; noHardware = $true; mobileService = if (-not $service) { 'unavailable' } elseif ($service.Status -ne 'Running') { 'stopped' } else { 'running' }; partial = $false; status = 'not_applicable'; coverage = 'limited'; coverageNote = "Windows reports no mobile broadband adapter.$serviceNote Saved profiles for disconnected devices could not be checked. To use cellular, connect a cellular modem and install its driver; check the Windows Mobile Broadband service."; message = 'No mobile broadband adapter is currently reported.' }
+                return @{ files = @(); total = 0; totalSizeMB = 0; interfaceCount = 0; noHardware = $true; mobileService = if (-not $service) { 'unavailable' } elseif ($service.Status -ne 'Running') { 'stopped' } else { 'running' }; partial = $false; status = 'not_applicable'; coverageNote = "Windows reports no mobile broadband adapter.$serviceNote Saved profiles for disconnected devices could not be checked. To use cellular, connect a cellular modem and install its driver; check the Windows Mobile Broadband service."; message = 'No mobile broadband adapter is currently reported.' }
             }
             $service = Get-Service -Name 'WwanSvc' -ErrorAction SilentlyContinue
             if (-not $service) { throw 'Windows Mobile Broadband service is unavailable; cellular profiles could not be checked.' }
@@ -4967,7 +5112,7 @@ function Get-CellularHistoryInfo {
 function Get-CleanupCacheFileInventory {
     param([string]$Root, [string[]]$Patterns, [string]$ExtraDirectory = '')
     $files = [Collections.Generic.List[object]]::new()
-    $partial = $false
+    $partial = $false; $private = $false
     try {
         try { $rootItem = Get-Item -LiteralPath $Root -Force -ErrorAction Stop }
         catch [System.Management.Automation.ItemNotFoundException] { $rootItem = $null }
@@ -4978,7 +5123,7 @@ function Get-CleanupCacheFileInventory {
                     Get-ChildItem -LiteralPath $Root -File -Filter $pattern -Force -ErrorAction Stop | ForEach-Object {
                         $files.Add(@{ name=$_.Name; path=$_.FullName; sizeKB=[math]::Round($_.Length / 1KB, 1); modified=$_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
                     }
-                } catch { $partial = $true }
+                } catch { $kind = Get-CleanupScanFailureKind $_ $Root; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
             }
             if ($ExtraDirectory) {
                 try {
@@ -4991,12 +5136,14 @@ function Get-CleanupCacheFileInventory {
                             $files.Add(@{ source=$ExtraDirectory; name=$_.Name; path=$_.FullName; sizeKB=[math]::Round($_.Length / 1KB, 1); modified=$_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
                         }
                     }
-                } catch { $partial = $true }
+                } catch { $kind = Get-CleanupScanFailureKind $_ $extra; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
             }
         }
-    } catch { $partial = $true }
+    } catch { $kind = Get-CleanupScanFailureKind $_ $Root; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
     $size = ($files | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum
-    @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some cache locations could not be checked.' } else { $null } }
+    $scanResult = @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some cache locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 function Get-WebCacheInfo {
@@ -5019,7 +5166,7 @@ function Get-BranchCacheInfo {
         @{ label = 'PeerDistPub'; path = "$env:SystemRoot\ServiceProfiles\NetworkService\AppData\Local\PeerDistPub" }
     )
     $files = [Collections.Generic.List[object]]::new()
-    $partial = $false
+    $partial = $false; $private = $false
     foreach ($src in $sources) {
         try {
             try { $root = Get-Item -LiteralPath $src.path -Force -ErrorAction Stop }
@@ -5028,10 +5175,12 @@ function Get-BranchCacheInfo {
             Get-ChildItem -LiteralPath $src.path -Recurse -File -Force -ErrorAction Stop | ForEach-Object {
                 $files.Add(@{ source=$src.label; name=$_.Name; path=$_.FullName; sizeKB=[math]::Round($_.Length / 1KB, 1); modified=$_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
             }
-        } catch { $partial = $true }
+        } catch { $kind = Get-CleanupScanFailureKind $_ $src.path; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
     }
     $size = ($files | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum
-    @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some BranchCache locations could not be checked.' } else { $null } }
+    $scanResult = @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some BranchCache locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 # --- Phase E: system diagnostic / servicing / defender-history viewers (read-only) ---
@@ -5040,7 +5189,7 @@ function Get-EventTranscriptInfo {
     # Returns the Diagnostic Data Viewer's EventTranscript.db + its rotating
     # ESE transaction logs (*.jrs / *.rbs). System-wide (ProgramData), not per-user.
     $files = [Collections.Generic.List[object]]::new()
-    $partial = $false
+    $partial = $false; $private = $false
     foreach ($src in @(
         @{ label = 'EventTranscript'; root = (Join-Path $env:ProgramData 'Microsoft\Diagnosis\EventTranscript'); patterns = @('EventTranscript.db', '*.jrs', '*.rbs'); recursive = $false },
         @{ label = 'ETLLogs'; root = (Join-Path $env:ProgramData 'Microsoft\Diagnosis\ETLLogs'); patterns = @('*.etl'); recursive = $true }
@@ -5054,12 +5203,14 @@ function Get-EventTranscriptInfo {
                     Get-ChildItem -LiteralPath $src.root -Filter $pattern -Recurse:$src.recursive -File -Force -ErrorAction Stop | ForEach-Object {
                         $files.Add(@{ source=$src.label; name=$_.Name; path=$_.FullName; sizeKB=[math]::Round($_.Length / 1KB, 1); modified=$_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
                     }
-                } catch { $partial = $true }
+                } catch { $kind = Get-CleanupScanFailureKind $_ $src.root; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
             }
-        } catch { $partial = $true }
+        } catch { $kind = Get-CleanupScanFailureKind $_ $src.root; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
     }
     $size = ($files | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum
-    @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some diagnostics locations could not be checked.' } else { $null } }
+    $scanResult = @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some diagnostics locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 function Get-ActivitiesTimelineInfo {
@@ -5078,7 +5229,7 @@ function Get-ActivitiesTimelineInfo {
                 $files.Add(@{ source='ConnectedDevicesPlatform'; name=$_.Name; path=$_.FullName; sizeKB=[math]::Round($_.Length / 1KB, 1); modified=$_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
             }
         }
-    } catch { $partial = $true }
+    } catch { if ((Get-CleanupScanFailureKind $_ $cdpDir) -eq 'failed') { $partial = $true } }
     $size = ($files | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum
     @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some activity locations could not be checked.' } else { $null } }
 }
@@ -5094,14 +5245,16 @@ function Get-RdpBitmapCacheInfo {
 function Get-CleanupMultiSourceFileInventory {
     param([object[]]$Sources)
     $files = [Collections.Generic.List[object]]::new()
-    $partial = $false
+    $partial = $false; $private = $false
     foreach ($source in $Sources) {
         $result = Get-CleanupCacheFileInventory -Root $source.path -Patterns $source.patterns
-        if ($result.partial) { $partial = $true }
+        if ($result.partial) { $partial = $true }; if ($result.coverage -eq 'limited') { $private = $true }
         foreach ($file in $result.files) { $file.source = $source.label; $files.Add($file) }
     }
     $size = ($files | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum
-    @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some log locations could not be checked.' } else { $null } }
+    $scanResult = @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some log locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 function Get-ServicingLogsInfo {
@@ -5131,7 +5284,7 @@ function Get-DefenderHistoryInfo {
     $history = Get-CleanupRecursiveFileInventory -Root (Join-Path $env:ProgramData 'Microsoft\Windows Defender\Scans\History\Service') -Source 'ScanHistory'
     $files = [Collections.Generic.List[object]]::new()
     foreach ($file in $history.files) { $files.Add($file) }
-    $partial = [bool]$history.partial
+    $partial = [bool]$history.partial; $private = ($history.coverage -eq 'limited')
     $mpLog = Join-Path $env:ProgramData 'Microsoft\Windows Defender\Support\MpCmdRun.log'
     try {
         try { $f = Get-Item -LiteralPath $mpLog -Force -ErrorAction Stop }
@@ -5140,9 +5293,11 @@ function Get-DefenderHistoryInfo {
             if ($f.PSIsContainer) { throw 'The Defender support log is not a file.' }
             $files.Add(@{ source='Support'; name=$f.Name; path=$f.FullName; sizeKB=[math]::Round($f.Length / 1KB, 1); modified=$f.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
         }
-    } catch { $partial = $true }
+    } catch { $kind = Get-CleanupScanFailureKind $_ $mpLog; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
     $size = ($files | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum
-    @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some protection history locations could not be checked.' } else { $null } }
+    $scanResult = @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some protection history locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 # --- Additional system/app usage viewers (read-only, no admin required) ---
@@ -5251,7 +5406,7 @@ function Get-EmbeddedWebCacheInfo {
                 try { $children = @(Get-ChildItem -LiteralPath $current.path -Force -ErrorAction Stop) }
                 catch [System.Management.Automation.ItemNotFoundException] { continue }
                 catch [System.IO.DirectoryNotFoundException] { continue }
-                catch { $partial = $true; continue }
+                catch { if ((Get-CleanupScanFailureKind $_ $current.path) -eq 'failed') { $partial = $true }; continue }
                 foreach ($directory in $children) {
                     if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { $skippedLinks++; continue }
                     if (-not $directory.PSIsContainer) { continue }
@@ -5259,6 +5414,8 @@ function Get-EmbeddedWebCacheInfo {
                         if ($current.depth -lt 4) { $pending.Enqueue(@{ path=$directory.FullName; depth=$current.depth + 1 }) }
                         continue
                     }
+                    # WinCommander's own WebView profile holds this app's interface state; the clear never removes it.
+                    if ((Split-Path (Split-Path $directory.FullName -Parent) -Leaf) -like 'com.servalabs.*') { continue }
                     $sizeBytes = [long]0; $sizeIncomplete = $false
                     $cachePending = [Collections.Generic.Queue[object]]::new()
                     $cachePending.Enqueue(@{ path=$directory.FullName; depth=0 })
@@ -5268,7 +5425,7 @@ function Get-EmbeddedWebCacheInfo {
                         try { $cacheChildren = @(Get-ChildItem -LiteralPath $cacheDir.path -Force -ErrorAction Stop) }
                         catch [System.Management.Automation.ItemNotFoundException] { continue }
                         catch [System.IO.DirectoryNotFoundException] { continue }
-                        catch { $partial = $true; $sizeIncomplete = $true; continue }
+                        catch { if ((Get-CleanupScanFailureKind $_ $cacheDir.path) -eq 'failed') { $partial = $true; $sizeIncomplete = $true }; continue }
                         foreach ($child in $cacheChildren) {
                             if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { $skippedLinks++; continue }
                             if ($child.PSIsContainer) {
@@ -5289,7 +5446,7 @@ function Get-EmbeddedWebCacheInfo {
 function Get-CleanupRecursiveFileInventory {
     param([string]$Root, [string]$Source)
     $files = [Collections.Generic.List[object]]::new()
-    $partial = $false
+    $partial = $false; $private = $false
     try {
         try { $rootItem = Get-Item -LiteralPath $Root -Force -ErrorAction Stop }
         catch [System.Management.Automation.ItemNotFoundException] { $rootItem = $null }
@@ -5299,9 +5456,11 @@ function Get-CleanupRecursiveFileInventory {
                 $files.Add(@{ source=$Source; name=$_.Name; path=$_.FullName; sizeKB=[math]::Round($_.Length / 1KB, 1); modified=$_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss') })
             }
         }
-    } catch { $partial = $true }
+    } catch { $kind = Get-CleanupScanFailureKind $_ $Root; if ($kind -eq 'private') { $private = $true } elseif ($kind -eq 'failed') { $partial = $true } }
     $size = ($files | ForEach-Object { $_.sizeKB } | Measure-Object -Sum).Sum
-    @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some locations could not be checked.' } else { $null } }
+    $scanResult = @{ files=@($files.ToArray()); total=$files.Count; totalSizeMB=[math]::Round($size / 1KB, 2); partial=$partial; status=if ($partial) { 'partial' } else { 'complete' }; message=if ($partial) { 'Some locations could not be checked.' } else { $null } }
+    Add-CleanupPrivateCoverage -Result $scanResult -Private $private
+    $scanResult
 }
 
 function Get-P2PUpdateCacheInfo {
@@ -5672,7 +5831,7 @@ function Invoke-CleanupClearForUser {
                         "$HiveRoot\Software\Microsoft\Terminal Server Client\Servers",
                         "$HiveRoot\Software\Microsoft\Terminal Server Client\LocalDevices"
                     )) {
-                        if (Test-Path $k) { Remove-ItemSecure -Path $k }
+                        if (Test-Path $k) { Remove-ItemSecure -Path $k -ErrorAction SilentlyContinue }
                     }
                     Erase-OneFile (Join-Path $docs 'Default.rdp')
                     Erase-OneFile (Join-Path $appData 'Microsoft\Windows\Recent\AutomaticDestinations\1b4dd67f29cb1962.automaticDestinations-ms')
@@ -5789,7 +5948,7 @@ function Invoke-CleanupClearForUser {
                         "$HiveRoot\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags",
                         "$HiveRoot\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU"
                     )) {
-                        if (Test-Path $k) { Remove-ItemSecure -Path $k }
+                        if (Test-Path $k) { Remove-ItemSecure -Path $k -ErrorAction SilentlyContinue }
                     }
                     $stillThere = @(
                         "$HiveRoot\Software\Microsoft\Windows\Shell\Bags",
@@ -5900,7 +6059,7 @@ function Invoke-CleanupClearForUser {
                 }
                 'networkWizardHistory' {
                     $networkWizard = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Network\Network Connection Wizard"
-                    if (Test-Path $networkWizard -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $networkWizard }
+                    if (Test-Path $networkWizard -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $networkWizard -ErrorAction SilentlyContinue }
                     $catResults[$cat] = if (Test-Path $networkWizard -ErrorAction SilentlyContinue) { 'failed' } else { 'cleaned' }
                 }
                 'ntUserTraces' {
@@ -6082,11 +6241,13 @@ function Invoke-CleanupClearForUser {
                     $catResults[$cat] = if ($leftover -eq 0) { 'cleaned' } else { 'failed' }
                 }
                 'embeddedWebCache' {
-                    $dirs = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue)
+                    # WinCommander's own WebView profile holds this app's interface state.
+                    $isOwnProfile = { param($d) (Split-Path (Split-Path $d.FullName -Parent) -Leaf) -like 'com.servalabs.*' }
+                    $dirs = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue | Where-Object { -not (& $isOwnProfile $_) })
                     foreach ($d in $dirs) {
                         try { Remove-Item -Path $d.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch {}
                     }
-                    $leftover = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue).Count
+                    $leftover = @(Get-ChildItem -Path $localApp -Recurse -Directory -Filter 'EBWebView' -Force -Depth 4 -EA SilentlyContinue | Where-Object { -not (& $isOwnProfile $_) }).Count
                     $catResults[$cat] = if ($leftover -eq 0) { 'cleaned' } else { 'failed' }
                 }
                 'explorerSearchHistory' {
@@ -6379,13 +6540,13 @@ function Invoke-CleanupClearForUser {
                     $targets = @()
                     if (Test-Path $readerRoot -ErrorAction SilentlyContinue) {
                         Get-ChildItem -Path $readerRoot -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                            foreach ($suffix in @('AVGeneral\\cRecentFiles','AVGeneral\\cDigitalSignatures')) {
+                            foreach ($suffix in @('AVGeneral\cRecentFiles','AVGeneral\cDigitalSignatures')) {
                                 $path = Join-Path $_.PSPath $suffix
                                 if (Test-Path $path -ErrorAction SilentlyContinue) { $targets += $path }
                             }
                         }
                     }
-                    foreach ($target in $targets) { Remove-ItemSecure -Path $target }
+                    foreach ($target in $targets) { Remove-ItemSecure -Path $target -ErrorAction SilentlyContinue }
                     $leftover = @($targets | Where-Object { Test-Path $_ -ErrorAction SilentlyContinue }).Count
                     $catResults[$cat] = if ($leftover -eq 0) { 'cleaned' } else { 'failed' }
                 }
@@ -6421,7 +6582,7 @@ function Invoke-CleanupClearForUser {
                 }
                 'proxyCache' {
                     $connections = "$HiveRoot\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections"
-                    if (Test-Path $connections -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $connections }
+                    if (Test-Path $connections -ErrorAction SilentlyContinue) { Remove-ItemSecure -Path $connections -ErrorAction SilentlyContinue }
                     $catResults[$cat] = if (Test-Path $connections -ErrorAction SilentlyContinue) { 'failed' } else { 'cleaned' }
                 }
                 'cloudPlaceholders' {
@@ -6986,7 +7147,7 @@ function Get-CleanupSummaryAllUsers {
         $previewMax = if ($FullDetail) { [int]::MaxValue } else { 500 }
         $categories = @()
         foreach ($cat in $requestedCats) {
-            $count = 0; $items = @(); $records = @(); $r = $null; $scanError = $null; $categoryPartial = $false; $extraScanFacts = @{}; $cacheUnavailable = $false; $dockerUnavailable = $false; $credentialUnavailable = $false
+            $count = 0; $items = @(); $records = @(); $r = $null; $scanError = $null; $categoryPartial = $false; $otherAccountScope = $false; $limitedScope = $false; $vmUnavailable = $false; $extraScanFacts = @{}; $cacheUnavailable = $false; $dockerUnavailable = $false; $credentialUnavailable = $false
             try {
                 if (-not $hiveAvailable -and $cat -in @('rdpHistory','shellBags','execCache','ntUserTraces','netDrives','officeMru','explorerSearchHistory','wslData')) { throw $hiveError }
 
@@ -7175,7 +7336,7 @@ function Get-CleanupSummaryAllUsers {
                         # Inspect only file metadata in fixed profile locations.
                         # File counts are not credential counts; contents and
                         # another user's credential provider are never opened.
-                        $categoryPartial = $true
+                        $otherAccountScope = $true
                         $parent = Get-Item -LiteralPath (Split-Path -Parent $prof.FullName) -Force -ErrorAction Stop
                         $root = Get-Item -LiteralPath $prof.FullName -Force -ErrorAction Stop
                         foreach ($ancestor in @($parent, $root)) {
@@ -7217,14 +7378,14 @@ function Get-CleanupSummaryAllUsers {
                         }
                     }
                     'virtualMachineArtifacts' {
-                        $categoryPartial = $true
+                        $otherAccountScope = $true
                         $inventory = Get-CleanupOtherUserVmInventory -ProfilePath $prof.FullName -HiveRoot $hiveRoot -HiveAvailable $hiveAvailable -PreviewLimit $previewMax
                         $count = $inventory.total; $records = @($inventory.records); $items = @($inventory.items); $vmUnavailable = [bool]$inventory.unavailable
                     }
                     'dockerDesktopData' {
                         # This is read-only metadata for selected profile defaults.
                         # System-wide and custom disks and engine state are excluded.
-                        $categoryPartial = $true
+                        $otherAccountScope = $true
                         $parent = Get-Item -LiteralPath (Split-Path -Parent $prof.FullName) -Force -ErrorAction Stop
                         $root = Get-Item -LiteralPath $prof.FullName -Force -ErrorAction Stop
                         foreach ($ancestor in @($parent, $root)) {
@@ -7292,7 +7453,7 @@ function Get-CleanupSummaryAllUsers {
                     'passwordManagerCaches' {
                         # Read only fixed cache locations. Other vendors and
                         # custom paths remain outside this partial inventory.
-                        $categoryPartial = $true
+                        $otherAccountScope = $true
                         $parent = Get-Item -LiteralPath (Split-Path -Parent $prof.FullName) -Force -ErrorAction Stop
                         $root = Get-Item -LiteralPath $prof.FullName -Force -ErrorAction Stop
                         foreach ($ancestor in @($parent, $root)) {
@@ -7344,7 +7505,7 @@ function Get-CleanupSummaryAllUsers {
                     'sshState' {
                         # The other account's agent is unavailable in this
                         # session. Inspect known_hosts metadata only.
-                        $categoryPartial = $true
+                        $otherAccountScope = $true
                         $parent = Get-Item -LiteralPath (Split-Path -Parent $prof.FullName) -Force -ErrorAction Stop
                         if (-not $parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'The Windows users folder cannot be checked safely.' }
                         $root = Get-Item -LiteralPath $prof.FullName -Force -ErrorAction Stop
@@ -7825,6 +7986,12 @@ function Get-CleanupSummaryAllUsers {
                 catch { $scanError = $_.Exception.Message; $count = -1; $items = @(); $records = @() }
             }
             $categoryRecord = New-CleanupSummaryCategoryRecord -Category $cat -Count $count -Items $items -Records $records -ScanError $scanError -previewMax $previewMax
+            # Other-account scans only inspect fixed selected locations. Reading all of them is a
+            # scope limit; only a location that could not be read makes the category incomplete.
+            if ($otherAccountScope -and -not $scanError -and -not $categoryPartial) {
+                $scopeUnreadable = switch ($cat) { 'credentialManager' { $credentialUnavailable } 'virtualMachineArtifacts' { $vmUnavailable } 'dockerDesktopData' { $dockerUnavailable } 'passwordManagerCaches' { $cacheUnavailable } default { $false } }
+                if ($scopeUnreadable) { $categoryPartial = $true } else { $limitedScope = $true }
+            }
             if ($categoryPartial -and -not $scanError) {
                 $categoryRecord.partial = $true; $categoryRecord.status = 'partial'
                 $categoryRecord.message = 'Some sources could not be checked.'
@@ -7834,6 +8001,16 @@ function Get-CleanupSummaryAllUsers {
                 if ($cat -eq 'dockerDesktopData' -and -not $isCurrentUser) { $categoryRecord.message = if ($dockerUnavailable) { 'Some default Docker locations could not be checked; custom locations and other engines were not inspected.' } else { 'Only selected profile Docker defaults were checked; custom locations and other engines were not inspected.' }; $categoryRecord.coverage = 'Selected profile defaults only' }
                 if ($cat -eq 'credentialManager' -and -not $isCurrentUser) { $categoryRecord.message = if ($credentialUnavailable) { 'Some credential storage locations could not be checked. Credential entries and names were not inspected.' } else { 'Only selected credential storage file metadata was checked. Credential entries and names were not inspected.' }; $categoryRecord.coverage = 'Credential storage file metadata only' }
                 if ($cat -eq 'passwordManagerCaches' -and -not $isCurrentUser) { $categoryRecord.message = if ($cacheUnavailable) { 'Some selected cache locations could not be checked; other locations are not included.' } else { 'Only selected password-manager cache locations were checked; other locations may not be included.' }; $categoryRecord.coverage = 'Selected locations only' }
+            }
+            if ($limitedScope -and -not $scanError) {
+                $categoryRecord.coverage = 'limited'
+                $categoryRecord.coverageNote = switch ($cat) {
+                    'sshState' { 'SSH agent state cannot be checked for another account.' }
+                    'virtualMachineArtifacts' { 'Only selected profile VM defaults and available recent registrations were checked; relocated machines, host logs and provider-managed data were not inspected.' }
+                    'dockerDesktopData' { 'Only selected profile Docker defaults were checked; custom locations and other engines were not inspected.' }
+                    'credentialManager' { 'Only selected credential storage file metadata was checked. Credential entries and names were not inspected.' }
+                    'passwordManagerCaches' { 'Only selected password-manager cache locations were checked; other locations may not be included.' }
+                }
             }
             if ($delegated -and $r -and -not $scanError) {
                 if ($r.coverage -is [string] -and $r.coverage.Trim()) { $categoryRecord.coverage = $r.coverage }

@@ -18,10 +18,8 @@
 // RFC 3161 timestamps + WORM export); that lives Pro-side and the timeline
 // UI prefers it when present. Diagnostic debug logs (app.log) stay separate.
 //
-// Note: summaries are intentionally generic ("Lockdown triggered",
-// "Honeypot connection") and never contain the engine command-name strings
-// guarded by tools/strings-grep-forbidden.txt, so the Free binary stays
-// AV-clean.
+// Note: summaries are short generic labels ("Lockdown triggered",
+// "Honeypot connection"), not engine command names.
 
 use serde::{Deserialize, Serialize};
 use std::{

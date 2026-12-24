@@ -166,7 +166,7 @@ fn recent_summaries_at(
         let Ok(event) = serde_json::from_slice::<DiagnosticEvent>(&plaintext) else {
             continue;
         };
-        if operation_id.map_or(true, |id| id == event.operation_id) {
+        if operation_id.is_none_or(|id| id == event.operation_id) {
             let occurred_at = effective_occurred_at(&event);
             summaries.push(DiagnosticSummary {
                 event_id: event.event_id,
@@ -476,6 +476,31 @@ pub(crate) fn record_vault_failure(
     ));
 }
 
+/// Records what held each inspected drive letter and whether its link was removed.
+pub(crate) fn record_vault_letter_holders(context: BTreeMap<String, String>, started: Instant) {
+    if context.is_empty() {
+        return;
+    }
+    let mut event = vault_event(
+        "vault-letter-holders",
+        "letter_holders",
+        DiagnosticOutcome::Succeeded,
+        "VLT.LETTER.HOLDERS",
+        DiagnosticSeverity::Info,
+        false,
+        "none",
+        started,
+        context.into_iter().take(32).collect(),
+    );
+    event.stage = "inspect".into();
+    #[cfg(not(test))]
+    std::thread::spawn(move || {
+        let _ = record_event(event);
+    });
+    #[cfg(test)]
+    let _ = event;
+}
+
 /// A creation completes only after its caller-specific service route has
 /// either registered a file identity or the signed broker has revalidated the
 /// reviewed raw-device identity.  The persisted record is intentionally
@@ -489,6 +514,40 @@ pub(crate) fn record_vault_create_success(operation_id: &str, started: Instant) 
         DiagnosticSeverity::Info,
         false,
         "none",
+        started,
+        BTreeMap::new(),
+    ));
+}
+
+/// `operation` is "change_password", "probe_password" or "rename".
+pub(crate) fn record_vault_password_change(
+    operation_id: &str,
+    operation: &'static str,
+    failure: Option<VaultMountReason>,
+    started: Instant,
+) {
+    let (outcome, error_code, severity, retryable, next) = match failure {
+        None => (
+            DiagnosticOutcome::Succeeded,
+            match operation {
+                "probe_password" => "VLT.PASSWORD.PROBED",
+                "rename" => "VLT.RENAME.COMPLETED",
+                _ => "VLT.PASSWORD.CHANGED",
+            },
+            DiagnosticSeverity::Info,
+            false,
+            "none",
+        ),
+        Some(reason) => reason_fields(Some(reason), operation),
+    };
+    let _ = record_event(vault_event(
+        operation_id,
+        operation,
+        outcome,
+        error_code,
+        severity,
+        retryable,
+        next,
         started,
         BTreeMap::new(),
     ));
@@ -608,7 +667,7 @@ fn vault_event(
     operation_id: &str,
     action: &'static str,
     outcome: DiagnosticOutcome,
-    error_code: &'static str,
+    error_code: &str,
     severity: DiagnosticSeverity,
     retryable: bool,
     next: &'static str,
@@ -957,9 +1016,103 @@ fn reason_fields(
             true,
             "retry_cleanup",
         ),
-        None => ("VLT.UNKNOWN", DiagnosticSeverity::Error, true, "retry"),
+        Some(VaultMountReason::ContainerTooLarge) => (
+            "VLT.CREATE.CONTAINER_TOO_LARGE",
+            DiagnosticSeverity::Error,
+            false,
+            "choose_larger_drive_or_smaller_size",
+        ),
+        Some(VaultMountReason::HiddenTooLarge) => (
+            "VLT.CREATE.HIDDEN_TOO_LARGE",
+            DiagnosticSeverity::Error,
+            false,
+            "reduce_hidden_size",
+        ),
+        Some(VaultMountReason::FormatFilesOpen) => (
+            "VLT.CREATE.FORMAT_FILES_OPEN",
+            DiagnosticSeverity::Error,
+            true,
+            "pause_scanners_and_retry",
+        ),
+        Some(VaultMountReason::CreateTimeout) => (
+            "VLT.CREATE.TIMEOUT",
+            DiagnosticSeverity::Error,
+            true,
+            "retry_large_create",
+        ),
+        Some(VaultMountReason::WrongPassword) => (
+            "VLT.PASSWORD.WRONG_PASSWORD",
+            DiagnosticSeverity::Warn,
+            true,
+            "check_current_credentials",
+        ),
+        Some(VaultMountReason::NewPasswordCollides) => (
+            "VLT.PASSWORD.NEW_PASSWORD_COLLIDES",
+            DiagnosticSeverity::Warn,
+            true,
+            "choose_different_password",
+        ),
+        Some(VaultMountReason::WeakNewPassword) => (
+            "VLT.PASSWORD.WEAK_NEW_PASSWORD",
+            DiagnosticSeverity::Warn,
+            true,
+            "choose_stronger_password",
+        ),
+        Some(VaultMountReason::EngineFailed) => (
+            "VLT.PASSWORD.ENGINE_FAILED",
+            DiagnosticSeverity::Error,
+            true,
+            "review_password_change_diagnostics",
+        ),
+        None =>("VLT.UNKNOWN", DiagnosticSeverity::Error, true, "retry"),
     };
     (DiagnosticOutcome::Failed, code, severity, retry, next)
+}
+
+/// Fixed code and next step for the create failures the helper reports by name;
+/// every other reason keeps the generic create-broker code.
+pub(crate) fn create_failure_fields(
+    reason: VaultMountReason,
+) -> Option<(&'static str, &'static str)> {
+    match reason {
+        VaultMountReason::ContainerTooLarge
+        | VaultMountReason::HiddenTooLarge
+        | VaultMountReason::FormatFilesOpen
+        | VaultMountReason::CreateTimeout => {
+            let (_, code, _, _, next) = reason_fields(Some(reason), "create");
+            Some((code, next))
+        }
+        _ => None,
+    }
+}
+
+/// The helper's fixed `VLT.CREATE.<UPPER_SNAKE>` token, recorded verbatim. Anything
+/// else, including native text or paths, is dropped rather than stored.
+fn create_token_is_valid(token: &str) -> bool {
+    token.strip_prefix("VLT.CREATE.").is_some_and(|tail| {
+        !tail.is_empty()
+            && tail.len() <= 40
+            && tail
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    })
+}
+
+pub(crate) fn record_vault_create_token(operation_id: &str, token: &str) {
+    if !create_token_is_valid(token) {
+        return;
+    }
+    let _ = record_event(vault_event(
+        operation_id,
+        "create",
+        DiagnosticOutcome::Failed,
+        token,
+        DiagnosticSeverity::Error,
+        false,
+        "review_create_diagnostics",
+        Instant::now(),
+        BTreeMap::new(),
+    ));
 }
 fn presentation_name(value: VaultPresentation) -> &'static str {
     match value {
@@ -1062,9 +1215,49 @@ mod tests {
         }
     }
     #[test]
+    fn named_create_failures_carry_their_fixed_create_token() {
+        for (reason, code) in [
+            (VaultMountReason::ContainerTooLarge, "VLT.CREATE.CONTAINER_TOO_LARGE"),
+            (VaultMountReason::HiddenTooLarge, "VLT.CREATE.HIDDEN_TOO_LARGE"),
+            (VaultMountReason::FormatFilesOpen, "VLT.CREATE.FORMAT_FILES_OPEN"),
+            (VaultMountReason::CreateTimeout, "VLT.CREATE.TIMEOUT"),
+        ] {
+            assert_eq!(create_failure_fields(reason).map(|fields| fields.0), Some(code));
+        }
+        assert!(create_failure_fields(VaultMountReason::BrokerRejected).is_none());
+    }
+    #[test]
+    fn only_fixed_create_tokens_are_recorded() {
+        for token in ["VLT.CREATE.ENGINE_EXIT_10", "VLT.CREATE.ENGINE_FAILED", "VLT.CREATE.TIMEOUT"] {
+            assert!(create_token_is_valid(token), "{token}");
+        }
+        for token in [
+            "",
+            "VLT.CREATE.",
+            "VLT.CREATE.engine_failed",
+            "VLT.CREATE.ENGINE_EXIT_10\nC:\\private",
+            "VLT.NATIVE.EXIT_14",
+            "C:\\Users\\private\\vault.hc",
+            "VLT.CREATE.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ] {
+            assert!(!create_token_is_valid(token), "{token:?}");
+        }
+    }
+    #[test]
     fn every_vault_reason_is_stable() {
         for reason in VaultMountReason::ALL {
             assert!(reason_fields(Some(reason), "mount").1.starts_with("VLT."));
+        }
+    }
+    #[test]
+    fn password_change_failures_keep_their_own_stable_codes() {
+        for (reason, code) in [
+            (VaultMountReason::WrongPassword, "VLT.PASSWORD.WRONG_PASSWORD"),
+            (VaultMountReason::NewPasswordCollides, "VLT.PASSWORD.NEW_PASSWORD_COLLIDES"),
+            (VaultMountReason::WeakNewPassword, "VLT.PASSWORD.WEAK_NEW_PASSWORD"),
+            (VaultMountReason::EngineFailed, "VLT.PASSWORD.ENGINE_FAILED"),
+        ] {
+            assert_eq!(reason_fields(Some(reason), "change_password").1, code);
         }
     }
     #[test]

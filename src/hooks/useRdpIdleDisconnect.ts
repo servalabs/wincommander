@@ -26,7 +26,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { clearCommand } from "../lib/commandIds";
 import { executeBackendCommand } from "./useBackend";
 import { beginRdpOperation, recordRdpDiagnostic } from "./rdpDiagnostics";
 
@@ -294,10 +293,10 @@ export default function useRdpIdleDisconnect(
           }
 
           if (clearCacheOnDisconnect) {
-            executeBackendCommand(clearCommand("RDPHistory"), {}).catch(() => {});
+            executeBackendCommand("Clear-RDPHistory", {}).catch(() => {});
           }
           if (removeCredsOnDisconnect || clearCacheOnDisconnect) {
-            executeBackendCommand(clearCommand("RDPPasswords"), {}).catch(() => {});
+            executeBackendCommand("Clear-RDPPasswords", {}).catch(() => {});
           }
           if (saveLog) {
             console.info("[RdpIdle] Disconnect logged at", new Date().toISOString());

@@ -58,7 +58,7 @@ export function getRadarRecommendationToggles(): ToggleDef[] {
     if (t.isAction) return false;
     if (!t.privacyScore && !t.cleanupScore) return false;
     if (!t.safeDefault && !t.defaultOn) return false;
-    if (t.irreversible || t.reducesSecurity || t.defenderFlagged) return false;
+    if (t.irreversible || t.reducesSecurity || t.proOnly) return false;
     return true;
   });
 }

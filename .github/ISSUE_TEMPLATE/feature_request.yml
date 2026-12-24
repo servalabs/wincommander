@@ -53,10 +53,10 @@ body:
       label: Risk classification (best guess)
       description: |
         For new toggles, take a guess at the tier-invariant fields:
-        `needsAdmin`, `irreversible`, `reducesSecurity`, `defenderFlagged`.
+        `needsAdmin`, `irreversible`, `reducesSecurity`, `proOnly`.
         Maintainers will confirm.
       placeholder: |
         needsAdmin: yes
         irreversible: no
         reducesSecurity: no
-        defenderFlagged: no
+        proOnly: no

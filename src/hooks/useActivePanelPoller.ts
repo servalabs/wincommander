@@ -24,6 +24,7 @@ import { useLiveMetricsRefresh } from '../context/LiveMetricsContext';
 import { getModuleForPanel, isModuleEnabled } from '../types/modules';
 import { usePageVisible } from './usePageVisible';
 import { onDeviceStateRefresh, refreshWhenIdle } from '../lib/deviceStateRefresh';
+import { wasPanelPrioritizedRecently } from '../lib/panelEntryRefresh';
 
 const LIVE_METRICS_INTERVAL = 2_000;  // 2s — Rust sysinfo, <1ms cost
 // Drive health is fetched once per app lifetime — smartctl+PS spin up ~1s
@@ -72,10 +73,31 @@ export async function runRefreshIfIdle(
     }
 }
 
-export function useActivePanelPoller({ activePanel, paused: externallyPaused = false }: { activePanel: PanelId; paused?: boolean }) {
+// Idle only stops the PowerShell-backed panel refresh; the Rust-native live
+// gauges are cheap and keep moving. Low-performance mode pauses everything.
+export function resolvePollingPause(options: {
+    externallyPaused: boolean;
+    panelPollsPaused: boolean;
+    startupComplete: boolean;
+    visible: boolean;
+}): { paused: boolean; panelPaused: boolean } {
+    const paused = options.externallyPaused || !options.startupComplete || !options.visible;
+    return { paused, panelPaused: paused || options.panelPollsPaused };
+}
+
+export function useActivePanelPoller({ activePanel, paused: externallyPaused = false, panelPollsPaused = false }: {
+    activePanel: PanelId;
+    paused?: boolean;
+    panelPollsPaused?: boolean;
+}) {
     const appState = useAppState();
     const visible = usePageVisible();
-    const paused = externallyPaused || !appState.startupComplete || !visible;
+    const { paused, panelPaused } = resolvePollingPause({
+        externallyPaused,
+        panelPollsPaused,
+        startupComplete: appState.startupComplete,
+        visible,
+    });
     const {
         appSettings,
         refreshDriveHealth,
@@ -134,10 +156,10 @@ export function useActivePanelPoller({ activePanel, paused: externallyPaused = f
     // KT: Entering idle-pause should force a fresh one-shot refresh when resuming.
     // Clearing prevPanelRef guarantees panel-entry logic runs again after pause lifts.
     useEffect(() => {
-        if (paused) {
+        if (panelPaused) {
             prevPanelRef.current = null;
         }
-    }, [paused]);
+    }, [panelPaused]);
 
     // ── Dashboard: Rust-native live metrics at 2s (CPU / RAM / Disk) ─────
     useEffect(() => {
@@ -172,7 +194,7 @@ export function useActivePanelPoller({ activePanel, paused: externallyPaused = f
 
     // ── All panels: PS-backed data at 10s (only the active panel) ──────────
     useEffect(() => {
-        if (paused) return;
+        if (panelPaused) return;
         const refreshFn = getPanelRefresh();
 
         // ── One-shot on panel entry ──
@@ -180,7 +202,8 @@ export function useActivePanelPoller({ activePanel, paused: externallyPaused = f
             prevPanelRef.current = activePanel;
             // AppProvider owns the once-per-launch hardware refresh. Returning
             // to the dashboard must not start another PowerShell hardware scan.
-            if (refreshFn && activePanel !== 'vault') {
+            // Navigation already refreshed a panel it just prioritized.
+            if (refreshFn && activePanel !== 'vault' && !wasPanelPrioritizedRecently(activePanel)) {
                 void runRefreshIfIdle(panelRefreshInFlightRef, refreshFn);
             }
         }
@@ -202,14 +225,14 @@ export function useActivePanelPoller({ activePanel, paused: externallyPaused = f
     }, [
         activePanel,
         getPanelRefresh,
-        paused,
+        panelPaused,
     ]);
 
     // ── Device changed outside the UI (e.g. a Fleet command applied) ─────
     // Re-read the visible panel now instead of at the next 10s tick. Reads
     // back; the poll above stays as the fallback if the event is missed.
     useEffect(() => {
-        if (paused) return;
+        if (panelPaused) return;
         const panelRefresh = getPanelRefresh();
         if (!panelRefresh) return;
         // The network refresh skips a read taken within its TTL; a device change
@@ -220,5 +243,5 @@ export function useActivePanelPoller({ activePanel, paused: externallyPaused = f
         return onDeviceStateRefresh(() => {
             void refreshWhenIdle(() => runRefreshIfIdle(panelRefreshInFlightRef, refreshFn));
         });
-    }, [activePanel, getPanelRefresh, paused, refreshNetwork]);
+    }, [activePanel, getPanelRefresh, panelPaused, refreshNetwork]);
 }

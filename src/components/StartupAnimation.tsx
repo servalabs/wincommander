@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { LOGO_URL } from '../assets/logoUrl';
 import StartupRecovery from './startup/StartupRecovery';
 import StartupNotice from './startup/StartupNotice';
+import { SCRAMBLE_TICK_MS, minimumSplashMs, resolvedBrandCharacters } from '../lib/splashTiming';
 
-const SPLASH_DURATION_MS = 1500;
 const SCRAMBLE_GLYPHS = '#$%01/\\[]{}<>+-*ABCDEF';
-const SCRAMBLE_TICK_MS = 60;
-const SCRAMBLE_HOLD_TICKS = 4;
 const RAIN_CHARS = [
     'S', 'E', 'R', 'V', 'A', 'L', 'B', 'W', 'I', 'N', 'C', 'O', 'M', 'D',
     's', 'e', 'r', 'v', 'a', 'l', 'b', 'w', 'i', 'n', 'c', 'o', 'm', 'd',
@@ -164,10 +162,9 @@ export default function StartupAnimation({
 
     useEffect(() => {
         if (!isWindowVisible) return;
-        const scrambleMs = branding.companyLabel.length * SCRAMBLE_HOLD_TICKS * SCRAMBLE_TICK_MS;
-        const timer = setTimeout(() => setAnimationDone(true), reducedMotion ? 500 : Math.max(SPLASH_DURATION_MS, scrambleMs + 400));
+        const timer = setTimeout(() => setAnimationDone(true), minimumSplashMs(reducedMotion));
         return () => clearTimeout(timer);
-    }, [branding.companyLabel, isWindowVisible, reducedMotion]);
+    }, [isWindowVisible, reducedMotion]);
 
     useEffect(() => {
         if (!isWindowVisible) return;
@@ -178,7 +175,7 @@ export default function StartupAnimation({
         let tick = 0;
         const interval = setInterval(() => {
             tick += 1;
-            const resolved = Math.floor(tick / SCRAMBLE_HOLD_TICKS);
+            const resolved = resolvedBrandCharacters(branding.companyLabel.length, tick);
             if (resolved >= branding.companyLabel.length) {
                 setScrambleText(branding.companyLabel);
                 clearInterval(interval);

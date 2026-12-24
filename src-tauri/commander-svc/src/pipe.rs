@@ -74,6 +74,18 @@ mod vault_inventory_contract;
 #[path = "vault_create_staging.rs"]
 mod vault_create_staging;
 
+#[path = "vault_password_change.rs"]
+mod vault_password_change;
+
+#[path = "vault_password_probe.rs"]
+mod vault_password_probe;
+
+#[path = "vault_password_target.rs"]
+mod vault_password_target;
+
+#[path = "vault_rename.rs"]
+mod vault_rename;
+
 use windows_sys::Win32::{
     Foundation::{LocalFree, HANDLE},
     Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -195,10 +207,22 @@ async fn serve_pipe_instance(
         // Before the client sends Hello it verifies this SYSTEM process image.
         // Grant only its kernel-derived account SID metadata-query access; this
         // is separate from post-Hello impersonation/command authorization.
-        if service_peer_query::allow_connected_account(conn.as_raw_handle()).is_err() {
+        let Ok((account, elevated)) =
+            service_peer_query::allow_connected_account(conn.as_raw_handle())
+        else {
             drop(conn);
             continue;
-        }
+        };
+        // Taken before a global slot, so one account's silent connections are
+        // refused without costing anyone else a slot.
+        let Some(pre_hello) = crate::pipe_transport::admit_pre_hello(
+            crate::pipe_transport::pre_hello_quota(),
+            &account,
+            elevated,
+        ) else {
+            drop(conn);
+            continue;
+        };
         let Ok(permit) = Arc::clone(&connection_slots).try_acquire_owned() else {
             drop(conn);
             continue;
@@ -218,6 +242,7 @@ async fn serve_pipe_instance(
                 false,
                 None,
                 true,
+                Some(pre_hello),
                 policy_store,
                 session_helper_gate,
                 clipboard_state,
@@ -242,6 +267,7 @@ pub(crate) async fn handle_connection(
     vault_policy_manager: bool,
     peer: Option<Arc<AuthenticatedPipePeer>>,
     capture_live_peer: bool,
+    pre_hello: Option<crate::pipe_transport::ClientQuotaPermit>,
     policy_store: Arc<PolicyStore>,
     session_helper_gate: Arc<SessionHelperGate>,
     clipboard_state: Arc<ClipboardGuardState>,
@@ -309,9 +335,9 @@ pub(crate) async fn handle_connection(
         .as_deref()
         .is_some_and(peer_has_active_interactive_session);
     // Per-client-SID quota (administrators/SYSTEM have a separate allowance).
-    // The SID is only known after Hello + token capture, so the global slot
-    // already bounds the unauthenticated phase. Excess gets an explicit busy
-    // error, then the connection closes.
+    // This SID is the impersonation token's; the unauthenticated phase is
+    // bounded separately by `pre_hello`. Excess gets an explicit busy error,
+    // then the connection closes.
     let _quota_permit = match peer.as_deref() {
         Some(peer) => {
             match crate::pipe_transport::client_quota()
@@ -332,6 +358,8 @@ pub(crate) async fn handle_connection(
         }
         None => None,
     };
+    // Authenticated and counted above: hand back the pre-Hello allowance.
+    drop(pre_hello);
     let connection_started = std::time::Instant::now();
     let ack = Envelope::Hello(wincmd_shared::svc::hello_from_ui("svc-ack"));
     crate::pipe_transport::write_frame(&mut conn, &ack)
@@ -749,6 +777,11 @@ async fn dispatch_verb(
                 .map_err(|message| VerbError::new("bluetooth_unverified", message))
         }
         "svc.diagnostics.query" => handle_diagnostics_query(args, peer),
+        wincmd_shared::file_index::FILE_INDEX_SEARCH_VERB => {
+            crate::file_index_host::handle(args, peer, caller_privileged)
+                .await
+                .map_err(|error| VerbError::new(error.kind, error.message))
+        }
         "svc.personal_settings.read" | "svc.personal_settings.write" => {
             crate::personal_settings::handle(&feature_id, args, peer)
                 .await
@@ -923,6 +956,14 @@ async fn dispatch_verb(
         "svc.vault.create_personal" => {
             handle_personal_vault_create(request_id, vault_access, args, peer).await
         }
+        "svc.vault.change_password_personal" => {
+            vault_password_change::handle(request_id, vault_access, vault_mount, args, peer).await
+        }
+        "svc.vault.probe_password" => {
+            vault_password_probe::handle(request_id, vault_access, vault_mount, args, peer).await
+        }
+        "svc.vault.rename" => vault_rename::handle(request_id, vault_access, vault_mount, args, peer),
+        "svc.vault.display_names" => vault_rename::handle_display_names(vault_access, peer),
         "svc.vault.unmount" => handle_vault_unmount(
             request_id,
             &diagnostic_operation_id,
@@ -2587,16 +2628,25 @@ async fn handle_personal_vault_create(
         None
     };
     args["TargetSessionId"] = serde_json::Value::from(peer.session_id());
+    let creates_hidden_part = creates_hidden_part(&args);
     // Windows filesystem formatting requires privilege for true standard users.
     // SYSTEM receives only a protected staging target, never their chosen path.
     let mut staging = if let Some(registration) = registration
         .as_ref()
         .filter(|_| !token_is_privileged(peer.token()).unwrap_or(false))
     {
-        Some(vault_create_staging::Creation::prepare(&mut args, registration.normalized_path(), peer.token()).map_err(|_| {
+        Some(vault_create_staging::Creation::prepare(&mut args, registration.normalized_path(), peer.token()).map_err(|failure| {
             zeroize_json(&mut args);
             vault_access.cancel_personal_registration(registration);
-            VerbError::new("vault_creation_preparation_failed", "The new Vault could not be prepared. Choose a new writable filename and allow free disk space for two encrypted copies; keyfiles must be readable and no larger than 64 MB.")
+            crate::diagnostics::record_vault_failure(
+                &diagnostic_operation_id,
+                "create",
+                failure.diagnostic_code(),
+                "review_free_space_and_keyfiles",
+                false,
+                started,
+            );
+            VerbError::new("vault_creation_preparation_failed", "The new Vault could not be prepared. Choose a new writable filename; free space of about twice the Vault size is needed on the Windows drive and the destination drive when they are the same drive, and about the Vault size on each otherwise. Keyfiles must be readable and no larger than 64 MB.")
         })?)
     } else {
         None
@@ -2627,11 +2677,13 @@ async fn handle_personal_vault_create(
         if let Some(registration) = &registration {
             vault_access.cancel_personal_registration(registration);
         }
+        let (code, next) = crate::diagnostics::create_failure_fields(reason)
+            .unwrap_or(("VLT.CREATE.BROKER_FAILED", "review_create_diagnostics"));
         crate::diagnostics::record_vault_failure(
             &diagnostic_operation_id,
             "create",
-            "VLT.CREATE.BROKER_FAILED",
-            "review_create_diagnostics",
+            code,
+            next,
             false,
             started,
         );
@@ -2679,7 +2731,7 @@ async fn handle_personal_vault_create(
                 "personal vault creation could not be verified",
             ));
         }
-        vault_access
+        let record = vault_access
             .complete_personal_registration_as_caller(
                 registration,
                 peer.token(),
@@ -2700,12 +2752,30 @@ async fn handle_personal_vault_create(
                     "personal vault ownership could not be recorded",
                 )
             })?;
+        let created = crate::vault_access::PasswordChangeTarget {
+            container_path: record.container_path,
+            container_identity: record.container_identity,
+            entry_id: None,
+            caller_owns_entry: true,
+        };
+        if creates_hidden_part && vault_access.note_hidden_part(&created).is_err() {
+            crate::diagnostics::record_vault_failure(&diagnostic_operation_id, "create", "VLT.PASSWORD.NOTE_NOT_SAVED", "none", false, started);
+        }
     }
     if let Some(staging) = &mut staging {
         staging.commit();
     }
     crate::diagnostics::record_vault_create_success(&diagnostic_operation_id, started);
     Ok(result)
+}
+
+/// A decoy creation carries the second (hidden) part's size or password; the Pro broker splits on the same keys.
+fn creates_hidden_part(args: &serde_json::Value) -> bool {
+    args.as_object().is_some_and(|object| {
+        ["HostSizeMB", "SecondSizeMB", "SecondPassword", "InnerKeyfile", "InnerKeyfiles", "InnerPim"]
+            .iter()
+            .any(|key| object.contains_key(*key))
+    })
 }
 
 /// The service does not accept an arbitrary raw path for a destructive
@@ -2944,6 +3014,18 @@ async fn handle_personal_vault_mount(
             ));
         }
     };
+    // Repair must never rewrite permissions inside a Vault that saved
+    // permissions govern, even when it was selected through another path to
+    // the same file (a hard link).
+    if request.repair_current_account_access
+        && vault_access.policy_claims_container_identity(&record.container_identity)
+    {
+        zeroize_personal_mount(&mut request);
+        return Err(VerbError::new(
+            "vault_policy_managed",
+            "selected container is governed by Vault permissions",
+        ));
+    }
     // ACL repair is an explicit recovery operation. An administrator's normal
     // personal mount must preserve the volume's existing permissions so FAT
     // and exFAT mounts do not enter the NTFS-only repair path. Policy routing
@@ -2958,12 +3040,12 @@ async fn handle_personal_vault_mount(
             "The Vault engine module is unavailable. Check the Pro installation in License settings.",
         ));
     }
-    let driver = tokio::task::spawn_blocking(crate::encvol_driver::ensure_for_vault_mount)
-        .await
-        .unwrap_or(Err(
-            crate::encvol_driver::EnsureDriverError::ServiceInspection,
-        ));
-    if let Err(error) = driver {
+    // Same preparation as creation: a PC that still holds an earlier driver
+    // file fails the fixed-payload check, and only the signed Pro helper can
+    // stage the pinned payload (or report that a restart activates it). A bare
+    // check here left such a PC unable to mount until the sidecar happened to
+    // run for another reason.
+    if let Err(error) = ensure_vault_driver_for_personal_operation(operation_id).await {
         zeroize_personal_mount(&mut request);
         return Err(VerbError::new(
             PERSONAL_VAULT_DRIVER_STOPPED,
@@ -2987,6 +3069,8 @@ async fn handle_personal_vault_mount(
                 Ok(crate::vault_access::SelectedContainerMountRoute::Unmanaged { record: ref fresh })
                     if fresh.container_identity == record.container_identity
                         && fresh.container_path == record.container_path)
+                || (request.repair_current_account_access
+                    && vault_access.policy_claims_container_identity(&record.container_identity))
             {
                 zeroize_personal_mount(&mut request);
                 return Err(wincmd_shared::vault_access::VaultMountReason::NotAuthorized);
@@ -3688,6 +3772,9 @@ fn cloud_backup_reason_code(reason: wincmd_shared::vault_access::VaultMountReaso
         VaultMountReason::MountStateUnknown => "cloud_backup_mount_changed",
         VaultMountReason::PresentationRejected => "cloud_backup_presentation_unavailable",
         VaultMountReason::EntitlementDenied => "cloud_backup_entitlement_denied",
+        // The Pro helper answered, but not in a form this service accepts: say so
+        // instead of a vague "unavailable" that hides a version mismatch.
+        VaultMountReason::BrokerRejected | VaultMountReason::BrokerReplyRejected => "cloud_backup_helper_mismatch",
         _ => "cloud_backup_unavailable",
     }
 }
@@ -3917,6 +4004,30 @@ fn handle_vault_list_authorized(
             "authorized vault list could not be created",
         )
     })
+}
+
+#[cfg(test)]
+mod personal_mount_driver_tests {
+    /// A personal mount must go through the retrying driver preparation, not the
+    /// bare check, or a PC holding an earlier driver file can never mount.
+    #[test]
+    fn personal_mount_prepares_the_driver_like_creation_does() {
+        let source = include_str!("pipe.rs")
+            .lines()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let start = source
+            .find("async fn handle_personal_vault_mount(")
+            .expect("personal mount handler");
+        let body = &source[start..];
+        let end = body[1..]
+            .find(" async fn ")
+            .map(|index| index + 1)
+            .unwrap_or(body.len());
+        let handler = &body[..end];
+        assert!(handler.contains("ensure_vault_driver_for_personal_operation(operation_id)"));
+        assert!(!handler.contains("spawn_blocking(crate::encvol_driver::ensure_for_vault_mount)"));
+    }
 }
 
 #[cfg(test)]
@@ -5212,6 +5323,8 @@ mod tests {
     fn cloud_backup_reports_unavailable_presentation_separately_from_denial() {
         use wincmd_shared::vault_access::VaultMountReason;
         assert_eq!(super::cloud_backup_reason_code(VaultMountReason::PresentationRejected), "cloud_backup_presentation_unavailable");
+        assert_eq!(super::cloud_backup_reason_code(VaultMountReason::BrokerReplyRejected), "cloud_backup_helper_mismatch");
+        assert_eq!(super::cloud_backup_reason_code(VaultMountReason::BrokerRejected), "cloud_backup_helper_mismatch");
         assert_eq!(super::cloud_backup_reason_code(VaultMountReason::CallerAccessDenied), "cloud_backup_not_permitted");
         assert_eq!(super::cloud_backup_reason_code(VaultMountReason::NotAuthorized), "cloud_backup_not_permitted");
         assert_eq!(super::cloud_backup_reason_code(VaultMountReason::MountStateUnknown), "cloud_backup_mount_changed");
@@ -6358,6 +6471,36 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn vault_password_change_allows_standard_user_only_in_active_session() {
+        let gate = passing_gate();
+        for verb in ["svc.vault.change_password_personal", "svc.vault.probe_password"] {
+            for (active, expected) in [(true, true), (false, false)] {
+                let result = authorize_with_interactive_session(verb, false, active, 1234, &gate).await;
+                assert_eq!(result.is_ok(), expected, "{verb}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_decoy_creation_notes_a_hidden_part() {
+        let dual = serde_json::json!({ "Path": r"C:\v\dual.hc", "HostSizeMB": 500, "SecondSizeMB": 100 });
+        let standard = serde_json::json!({ "Path": r"C:\v\one.hc", "SizeMB": 100, "Password": "x" });
+        assert!(creates_hidden_part(&dual));
+        assert!(!creates_hidden_part(&standard));
+    }
+
+    #[tokio::test]
+    async fn vault_rename_allows_standard_user_only_in_active_session() {
+        let gate = passing_gate();
+        for (active, expected) in [(true, true), (false, false)] {
+            let result =
+                authorize_with_interactive_session("svc.vault.rename", false, active, 1234, &gate)
+                    .await;
+            assert_eq!(result.is_ok(), expected);
+        }
+    }
+
     #[test]
     fn personal_vault_creation_broker_failures_keep_the_stable_reason_code() {
         for (reason, expected) in [
@@ -6980,6 +7123,84 @@ mod integration {
     use super::{handle_connection, ClipboardGuardState};
     use std::sync::Arc;
 
+    /// The accept loop needs the client's account before any frame arrives.
+    #[tokio::test]
+    async fn a_connected_client_is_identified_before_it_sends_anything() {
+        let pipe_name = r"\\.\pipe\wincmd-svc-test-pre-hello-identity";
+        let server = ServerOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .first_pipe_instance(true)
+            .create(pipe_name)
+            .expect("create test pipe server");
+        let _client = ClientOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .open(pipe_name)
+            .expect("open test pipe client");
+        server.connect().await.expect("pipe connect");
+        use std::os::windows::io::AsRawHandle;
+        let first = super::service_peer_query::allow_connected_account(server.as_raw_handle())
+            .expect("identify the connected account");
+        // SID revision 1; the second call takes the already-granted path.
+        assert_eq!(first.0.first(), Some(&1));
+        let second = super::service_peer_query::allow_connected_account(server.as_raw_handle())
+            .expect("identify it again");
+        assert_eq!(first, second);
+    }
+
+    /// The pre-Hello allowance is returned once Hello is accepted, so an
+    /// authenticated long-lived connection does not also count as silent.
+    #[tokio::test]
+    async fn accepted_hello_releases_the_pre_hello_allowance() {
+        let pipe_name = r"\\.\pipe\wincmd-svc-test-pre-hello-release";
+        let server = ServerOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .first_pipe_instance(true)
+            .create(pipe_name)
+            .expect("create test pipe server");
+        let quota = crate::pipe_transport::pre_hello_quota();
+        let account = [9u8; 12];
+        let mut held: Vec<_> =
+            std::iter::from_fn(|| crate::pipe_transport::admit_pre_hello(quota, &account, false))
+                .collect();
+        let pre_hello = held.pop().expect("at least one pre-Hello permit");
+        let server_task = tokio::spawn(async move {
+            server.connect().await.expect("pipe connect");
+            handle_connection(
+                server,
+                false,
+                false,
+                None,
+                false,
+                Some(pre_hello),
+                test_support::test_policy_store(),
+                test_support::passing_gate(),
+                Arc::new(ClipboardGuardState::new()),
+                crate::vault_access::test_store(),
+                Arc::new(crate::vault_mount::VaultMountBroker::new()),
+            )
+            .await
+            .expect("handle_connection");
+        });
+        let mut client = ClientOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .open(pipe_name)
+            .expect("open test pipe client");
+        // The handler holds the last unit until Hello arrives.
+        assert!(crate::pipe_transport::admit_pre_hello(quota, &account, false).is_none());
+        write_envelope(&mut client, &Envelope::Hello(hello_from_ui("token")))
+            .await
+            .expect("write Hello");
+        assert!(matches!(
+            read_envelope(&mut client).await.expect("read Hello ack"),
+            Envelope::Hello(_)
+        ));
+        assert!(crate::pipe_transport::admit_pre_hello(quota, &account, false).is_some());
+        write_envelope(&mut client, &Envelope::Bye)
+            .await
+            .expect("write Bye");
+        server_task.await.expect("server task");
+    }
+
     /// Spin up one server instance on a uniquely-named test pipe, inject
     /// `forced_privilege`, connect a client, do the Hello handshake, send
     /// `verb` as a BARE (unsigned) Request, return the reply envelope.
@@ -7016,6 +7237,7 @@ mod integration {
                 false,
                 None,
                 capture_live_peer,
+                None,
                 policy_store,
                 session_helper_gate,
                 clipboard_state,
@@ -7263,6 +7485,7 @@ mod integration {
                 false,
                 None,
                 false,
+                None,
                 policy_store,
                 session_helper_gate,
                 clipboard_state,
@@ -7336,6 +7559,7 @@ mod integration {
                 false,
                 None,
                 false,
+                None,
                 policy_store,
                 session_helper_gate,
                 clipboard_state,

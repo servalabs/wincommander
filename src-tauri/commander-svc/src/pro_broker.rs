@@ -143,8 +143,16 @@ fn require_vault_runtime_version(
 #[cfg(windows)]
 const BROKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 #[cfg(windows)]
-fn broker_timeout_for(feature_id: &str) -> std::time::Duration {
-    if feature_id == "managed.deployment.apply" {
+fn broker_timeout_for(feature_id: &str, args: &serde_json::Value) -> std::time::Duration {
+    if feature_id == "vault.broker.create_personal" {
+        // A hidden-volume create fills the whole outer volume with random data.
+        wincmd_shared::vault_create_budget::service_budget(
+            wincmd_shared::vault_create_budget::size_mib_from_args(args),
+        )
+    } else if matches!(feature_id, "vault.broker.change_password_personal" | "vault.broker.probe_password_personal") {
+        // A wrong password with a large PIM can use most of the engine's 110 s limit.
+        std::time::Duration::from_secs(150)
+    } else if feature_id == "managed.deployment.apply" {
         std::time::Duration::from_secs(300)
     } else if matches!(feature_id, "vault.backup.manage" | "vault.backup.resume") {
         std::time::Duration::from_secs(180)
@@ -293,7 +301,7 @@ fn require_upgrade_probe_acl(feature:&str,check:impl FnOnce()->bool)->Result<(),
 pub async fn vault_call(
     call: VaultCall<'_>,
 ) -> Result<serde_json::Value, wincmd_shared::vault_access::VaultMountReason> {
-    let deadline = tokio::time::Instant::now() + broker_timeout_for(call.feature_id);
+    let deadline = tokio::time::Instant::now() + broker_timeout_for(call.feature_id, &call.args);
     vault_call_until(call, deadline, None).await
 }
 
@@ -363,6 +371,17 @@ async fn vault_call_until(
             }
         };
 
+    // Ownership, ACL and fresh-hash checks of the exact image; the deny-write
+    // handle is held until the started process is verified below.
+    let pinned_image = match crate::pro_image_pin::pin(&pro_path) {
+        Ok(pinned) => pinned,
+        Err(reason) => {
+            eprintln!("[wincommander-svc] vault_call({feature_id}): Pro image verification failed ({reason})");
+            zeroize_json(&mut args);
+            return Err(broker_transport_reason(reason));
+        }
+    };
+
     let pipe_name = random_pipe_name().map_err(|_| { zeroize_json(&mut args); VaultMountReason::BrokerUnavailable })?;
     let session_token = random_session_token().map_err(|_| { zeroize_json(&mut args); VaultMountReason::BrokerUnavailable })?;
     let mut pipe_security = broker_pipe_security_attributes(caller_sid)?;
@@ -429,7 +448,7 @@ async fn vault_call_until(
             #[cfg(feature = "experimental-search-broker-fence")] &pinned_fenced_pro)
             .ok_or(VaultMountReason::BrokerIdentityRejected)?;
         require_upgrade_probe_acl(feature_id,||crate::peer_auth_deployment_acl::verify_path(&fixed_pro_path()).is_ok())?;
-        if !hash_matches_fixed_pro(&connected_hash) {
+        if !pinned_image.matches(&connected_hash) {
             return Err(VaultMountReason::BrokerIdentityRejected);
         }
         eprintln!("[wincommander-svc] vault_call({feature_id}, operation={request_id}): pipe connected, sending hello");
@@ -770,6 +789,14 @@ fn process_broker_reply(
                     VaultMountReason::BrokerRejected
                 }
             });
+            // Named create failures are recorded by the create route under the
+            // caller's reference; the helper's other engine tokens are kept here.
+            if crate::diagnostics::create_failure_fields(reason).is_none() {
+                crate::diagnostics::record_vault_create_token(
+                    &format!("VLT-{request_id}"),
+                    &error.message,
+                );
+            }
             Ok(BrokerReply::Finished(Err(reason)))
         }
         Envelope::Response(_)
@@ -823,9 +850,8 @@ fn is_syncthing_profile_failure(message: &str) -> bool {
 
 #[cfg(windows)]
 pub(crate) fn fixed_pro_path() -> std::path::PathBuf {
-    let bin = std::env::var_os("ProgramData")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| r"C:\ProgramData".into())
+    let bin = crate::system_paths::program_data_dir()
+        .unwrap_or_else(|_| r"C:\ProgramData".into())
         .join("WinCommander")
         .join("bin");
 
@@ -855,54 +881,6 @@ pub(crate) fn vault_payload_readiness() -> Result<(), wincmd_shared::vault_acces
 {
     pro_payload_observation(std::fs::metadata(fixed_pro_path()).map(|metadata| metadata.is_file()))
         .map_err(broker_transport_reason)
-}
-
-#[cfg(windows)]
-fn hash_matches_fixed_pro(reported: &str) -> bool {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    use std::sync::{Mutex, OnceLock};
-
-    #[derive(Clone, PartialEq, Eq)]
-    struct FileIdentity {
-        len: u64,
-        modified: Option<std::time::SystemTime>,
-    }
-    static HASH_CACHE: OnceLock<Mutex<Option<(FileIdentity, String)>>> = OnceLock::new();
-
-    let path = fixed_pro_path();
-    let Ok(metadata) = std::fs::metadata(&path) else {
-        return false;
-    };
-    let identity = FileIdentity {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-    };
-    let cache = HASH_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(cache) = cache.lock() {
-        if let Some((cached_identity, hash)) = cache.as_ref() {
-            if cached_identity == &identity {
-                return hash.eq_ignore_ascii_case(reported);
-            }
-        }
-    }
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut hash = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(count) => hash.update(&buf[..count]),
-            Err(_) => return false,
-        }
-    }
-    let actual = bytes_to_hex(&hash.finalize());
-    if let Ok(mut cache) = cache.lock() {
-        *cache = Some((identity, actual.clone()));
-    }
-    actual.eq_ignore_ascii_case(reported)
 }
 
 #[cfg(windows)]
@@ -1410,8 +1388,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn only_explicit_sync_enrollment_has_an_installation_deadline() {
+        let no_args = serde_json::Value::Null;
         assert_eq!(
-            broker_timeout_for("vault.syncthing.prepare"),
+            broker_timeout_for("vault.syncthing.prepare", &no_args),
             std::time::Duration::from_secs(180)
         );
         for feature in [
@@ -1421,7 +1400,71 @@ mod tests {
             "vault.broker.mount",
             "vault.broker.dismount",
         ] {
-            assert_eq!(broker_timeout_for(feature), BROKER_TIMEOUT);
+            assert_eq!(broker_timeout_for(feature, &no_args), BROKER_TIMEOUT);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vault_creation_wait_scales_with_the_outer_size_and_nothing_else_does() {
+        use std::time::Duration;
+        let secs = |args: serde_json::Value| broker_timeout_for("vault.broker.create_personal", &args);
+        assert_eq!(secs(serde_json::json!({"HostSizeMB": 51200, "SecondSizeMB": 10240})), Duration::from_secs(5_240));
+        assert_eq!(secs(serde_json::json!({"SizeMB": 500})), Duration::from_secs(170));
+        assert_eq!(secs(serde_json::json!({"SizeMB": 1})), Duration::from_secs(121));
+        assert_eq!(secs(serde_json::json!({})), BROKER_TIMEOUT);
+        assert_eq!(secs(serde_json::json!({"SizeMB": u64::MAX})), Duration::from_secs(43_200));
+        // Mount, dismount and the short ACL step keep their own bounded waits.
+        let large = serde_json::json!({"SizeMB": 51200});
+        for feature in [
+            "vault.broker.mount",
+            "vault.broker.dismount",
+            "vault.broker.apply_root_acl",
+        ] {
+            assert_eq!(broker_timeout_for(feature, &large), BROKER_TIMEOUT);
+        }
+        for feature in ["vault.broker.change_password_personal", "vault.broker.probe_password_personal"] {
+            assert_eq!(broker_timeout_for(feature, &large), Duration::from_secs(150));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn helper_create_failures_map_to_one_final_code_whether_prefixed_or_not() {
+        use wincmd_shared::vault_access::VaultMountReason;
+        let token = "broker-test-token";
+        for (kind, reason, code) in [
+            ("vault_container_too_large", VaultMountReason::ContainerTooLarge, "vault_container_too_large"),
+            ("container_too_large", VaultMountReason::ContainerTooLarge, "vault_container_too_large"),
+            ("vault_hidden_too_large", VaultMountReason::HiddenTooLarge, "vault_hidden_too_large"),
+            ("hidden_too_large", VaultMountReason::HiddenTooLarge, "vault_hidden_too_large"),
+            ("vault_format_files_open", VaultMountReason::FormatFilesOpen, "vault_format_files_open"),
+            ("format_files_open", VaultMountReason::FormatFilesOpen, "vault_format_files_open"),
+            ("vault_create_timeout", VaultMountReason::CreateTimeout, "vault_create_timeout"),
+            ("create_timeout", VaultMountReason::CreateTimeout, "vault_create_timeout"),
+            ("broker_rejected", VaultMountReason::BrokerRejected, "vault_broker_rejected"),
+            ("vault_broker_rejected", VaultMountReason::BrokerRejected, "vault_broker_rejected"),
+            ("vault_some_future_kind", VaultMountReason::BrokerRejected, "vault_broker_rejected"),
+            ("vault_vault_create_timeout", VaultMountReason::BrokerRejected, "vault_broker_rejected"),
+        ] {
+            let reply = wincmd_shared::Envelope::Error(wincmd_shared::ErrorReply {
+                request_id: REQUEST_ID,
+                kind: kind.to_string(),
+                message: "bounded failure".to_string(),
+            })
+            .sign(token);
+            let mut notifications = 0;
+            let Ok(BrokerReply::Finished(Err(actual))) =
+                process_broker_reply(reply, token, REQUEST_ID, &mut notifications)
+            else {
+                panic!("{kind} was not a finished failure");
+            };
+            assert_eq!(actual, reason, "{kind}");
+            assert_eq!(
+                crate::vault_mount::VaultMountBroker::personal_mount_failure_code(actual),
+                code,
+                "{kind}"
+            );
         }
     }
 

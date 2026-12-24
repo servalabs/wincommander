@@ -562,7 +562,44 @@ fn load_or_create_user_material(
     }
 }
 
+type CachedSectionKey = ([u8; 32], zeroize::Zeroizing<[u8; DERIVED_KEY_LEN]>);
+
+/// Keys derived from install material alone, by the hash of that material.
+/// The derivation takes about a quarter of a second and every settings read
+/// and write repeated it for the same input. Callers still read, unprotect and
+/// verify the material itself each time; only this pure computation is reused.
+/// The log key cache already keeps the same value for the life of the process.
+/// A key derived from a passphrase is never kept.
+static SECTION_KEY_CACHE: std::sync::Mutex<Vec<CachedSectionKey>> =
+    std::sync::Mutex::new(Vec::new());
+const SECTION_KEY_CACHE_LIMIT: usize = 4;
+
 fn derive_section_key(
+    material: &[u8; 32],
+    passphrase: Option<&str>,
+) -> Result<[u8; DERIVED_KEY_LEN], String> {
+    if passphrase.is_some() {
+        return compute_section_key(material, passphrase);
+    }
+    let id = material_hash(material);
+    if let Ok(cache) = SECTION_KEY_CACHE.lock() {
+        if let Some((_, key)) = cache.iter().find(|(cached, _)| *cached == id) {
+            return Ok(**key);
+        }
+    }
+    let key = compute_section_key(material, None)?;
+    if let Ok(mut cache) = SECTION_KEY_CACHE.lock() {
+        if !cache.iter().any(|(cached, _)| *cached == id) {
+            if cache.len() >= SECTION_KEY_CACHE_LIMIT {
+                cache.remove(0);
+            }
+            cache.push((id, zeroize::Zeroizing::new(key)));
+        }
+    }
+    Ok(key)
+}
+
+fn compute_section_key(
     material: &[u8; 32],
     passphrase: Option<&str>,
 ) -> Result<[u8; DERIVED_KEY_LEN], String> {
@@ -599,6 +636,37 @@ fn section_key_matches_pre_upgrade_argon2_for_existing_stores() {
             .unwrap();
         assert_eq!(derive_section_key(&material, password).unwrap(), expected);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_reused_section_key_equals_a_fresh_derivation_and_follows_the_material() {
+    let material = [0x51; 32];
+    let fresh = compute_section_key(&material, None).unwrap();
+    assert_eq!(derive_section_key(&material, None).unwrap(), fresh);
+    assert_eq!(derive_section_key(&material, None).unwrap(), fresh);
+    // Rotated material must never be answered with the previous key.
+    let rotated = [0x52; 32];
+    assert_ne!(derive_section_key(&rotated, None).unwrap(), fresh);
+    assert_eq!(
+        derive_section_key(&rotated, None).unwrap(),
+        compute_section_key(&rotated, None).unwrap()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn a_passphrase_derived_key_is_never_kept() {
+    let material = [0x53; 32];
+    let id = material_hash(&material);
+    let with_passphrase = derive_section_key(&material, Some("owner passphrase")).unwrap();
+    assert!(!SECTION_KEY_CACHE
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(cached, _)| *cached == id));
+    // The passphrase-less key for the same material is a different key.
+    assert_ne!(derive_section_key(&material, None).unwrap(), with_passphrase);
 }
 
 fn section_aad(scope: &str) -> String {

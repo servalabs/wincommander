@@ -3,9 +3,6 @@
 // The guide content SSOT. The spotlight tour is the only surface that reads
 // this list now (the help center article system was removed) — a topic only
 // does anything if it carries a `tour` block; every entry below has one.
-//
-// AV-CLEAN: this content is embedded in the Free binary. Never include the
-// PowerShell command-name tokens in tools/strings-grep-forbidden.txt.
 
 import type { GuideTopic } from "./types";
 import { products } from "../../assets/products";
@@ -370,7 +367,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
   {
     id: "cleanup-tour-one-time-actions",
     title: "One-Time Actions",
-    summary: "Run one-time maintenance from this tab: Free Space Cleanup overwrites unallocated space per drive (SSD gets cipher + TRIM, HDD gets a DoD 3-pass overwrite), Virtual Memory Purge disables hibernation and forces pagefile clearing on shutdown, and Optimize drives lets Windows defragment HDDs or issue TRIM for SSDs.",
+    summary: "Run one-time maintenance from this tab: Free Space Cleanup overwrites unallocated space per drive (SSD gets cipher + TRIM, HDD gets a 3-pass overwrite via cipher /w), Virtual Memory Purge disables hibernation and forces pagefile clearing on shutdown, and Optimize drives lets Windows defragment HDDs or issue TRIM for SSDs.",
     keywords: ["one-time actions", "free space cleanup", "wipe free space", "virtual memory", "pagefile", "hibernation", "cleanup tour"],
     body: "One-Time Actions runs disk maintenance through one Windows optimization action. Windows chooses defrag for hard disks and TRIM for solid-state drives.",
     tour: {

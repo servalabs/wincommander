@@ -1,0 +1,13 @@
+[package]
+name = "wincmd-netpolicy"
+version = "0.1.0"
+description = "Pure rules for enforcing admin Network Control policy without a user: the hosts blocklists (read from the same data file the Network panel uses), the hosts-file policy block, protected hosts, and the vetted firewall port presets with their never-block list. No registry, no service, no Windows APIs; the SYSTEM service applies what this crate decides."
+authors = ["ServaLabs"]
+license = "AGPL-3.0-or-later"
+edition = "2021"
+rust-version = "1.100.0"
+
+[dependencies]
+wincmd-rollout = { path = "../wincmd-rollout" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

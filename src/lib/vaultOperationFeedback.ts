@@ -70,12 +70,12 @@ export function vaultOperationError(error: unknown, operation: "mount" | "dismou
     const label = vaultMountResultLabel({ entry_id: "", state: "failed", presentation: null, drive_letter: null, reason });
     if (reason === "engine_unlock_failed") return `${label}. Check the password, PIM and keyfiles, then try again.`;
     if (reason === "engine_drive_letter_unavailable") return `${label} or reserved by another Vault. Refresh and select a free letter.`;
-    if (reason === "caller_access_denied") return "Windows denied this account access inside the mounted Vault. An elevated local administrator automatically repairs an ordinary writable Vault after unlocking it. A Fleet-managed Vault is identified before mounting and must be opened from Secure Storage > My vaults.";
+    if (reason === "caller_access_denied") return "Windows denied this account access inside the mounted Vault. The file permissions stored inside this Vault do not give this account the access it needs, and WinCommander does not repair them automatically. Mount it with a Windows account that was given access. A Vault with saved permissions must be opened from Secure Storage > Vault permissions (My vaults on a standard account).";
     if (reason === "private_owner_required") return "Only this private Vault's registered owner can manage it; administrator access does not replace ownership. Sign in to the owner's Windows account to dismount it. To change its registered owner, dismount it first and have an authorized administrator review Secure Storage > Vault permissions. Changing Windows file ownership does not change the registered Vault owner.";
-    if (reason === "policy_access_denied") return `${label} in Secure Storage > My vaults. Changing Windows file ownership does not grant Fleet Vault permission.`;
+    if (reason === "policy_access_denied") return `${label} in Secure Storage > Vault permissions (My vaults on a standard account). Changing Windows file ownership does not grant Fleet Vault permission.`;
     return `${label}.`;
   }
-  if (detail.includes("vault_policy_managed")) return "This container has saved Vault permissions. Mount it from Secure Storage > My vaults.";
+  if (detail.includes("vault_policy_managed")) return "This container has saved Vault permissions. Mount it from Secure Storage > Vault permissions (My vaults on a standard account).";
   if (detail.includes("already mounted")) return "This container is already mounted. Open it from the mounted volumes list in Secure Storage.";
   if (detail.includes("letter") && (detail.includes("in use") || detail.includes("reserved") || detail.includes("unavailable"))) return "That drive letter is in use or reserved by another Vault. Refresh and select a free letter.";
   if (detail.includes("access is denied") || detail.includes("access denied")) return "Windows denied access for this account. Ask the item's owner or authorized administrator to review its Windows permissions. Administrator approval does not replace Vault ownership.";

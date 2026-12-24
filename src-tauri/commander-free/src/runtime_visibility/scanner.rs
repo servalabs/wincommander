@@ -213,7 +213,13 @@ fn classify(
 }
 
 #[tauri::command]
-pub fn scan_runtimes() -> Result<ScanResult, String> {
+pub async fn scan_runtimes() -> Result<ScanResult, String> {
+    tokio::task::spawn_blocking(scan_runtimes_blocking)
+        .await
+        .map_err(|_| "runtime visibility worker failed".to_string())?
+}
+
+pub(super) fn scan_runtimes_blocking() -> Result<ScanResult, String> {
     let mut sys = System::new().map_err(|e| format!("Process enumeration unavailable: {e}"))?;
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
