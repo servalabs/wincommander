@@ -3,6 +3,8 @@
 // Starts the fleet-server (quiet) AND tauri dev together with all dev-unlock
 // env vars pre-set so Pro features + fleet auto-enroll work from the first
 // keystroke.  Ctrl+C stops both processes cleanly.
+// fleet-server is built from the separate private Fleet repository (../fleet,
+// or WINCOMMANDER_FLEET_WORKSPACE).
 //
 // Usage (added to package.json as "dev:all"):
 //   bun run tools/dev-all.ts
@@ -18,10 +20,10 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import type { ChildProcess } from "node:child_process";
-import { getProManifestPath } from "./pro-workspace";
+import { getFleetManifestPath } from "./fleet-workspace";
 
 const ROOT = resolve(import.meta.dir, "..");           // D:\GitHub\commander
-const PRO_MANIFEST = getProManifestPath(ROOT);
+const FLEET_MANIFEST = getFleetManifestPath(ROOT);
 
 // Stable dev keypair (committed; not a production secret — dev only).
 const DEV_SEED_HEX = "41f8a43296aa0ca602e52d4e3a31c5fa340f7e58366707a1511cc3b83995c174";
@@ -71,7 +73,7 @@ const fleetEnv: NodeJS.ProcessEnv = {
 
 const fleetArgs = [
   "run", "-p", "fleet-server",
-  "--manifest-path", PRO_MANIFEST,
+  "--manifest-path", FLEET_MANIFEST,
 ];
 
 // ── desktop development launcher ──────────────────────────────────────────────

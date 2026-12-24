@@ -17,7 +17,8 @@
 // Why this works portably: wincommander-free.exe embeds the frontend +
 // encrypted PS modules at compile time and locates wincommander-pro.exe NEXT TO
 // itself (sidecar.rs), so the two exes side-by-side are self-contained. The
-// fleet server is a separate binary the host runs. First run starts the 16-day
+// fleet server is a separate binary the host runs, built from the separate
+// private Fleet repository (../fleet, or WINCOMMANDER_FLEET_WORKSPACE). First run starts the 16-day
 // trial, unlocking Pro/fleet.
 // ════════════════════════════════════════════════════════════════════════
 
@@ -25,12 +26,14 @@ import { execSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, copyFileSync, writeFileSync, existsSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { findProWorkspace, getProManifestPath } from "./pro-workspace";
+import { findFleetWorkspace, getFleetManifestPath } from "./fleet-workspace";
+import { getProManifestPath } from "./pro-workspace";
 
 const ROOT = resolve(import.meta.dir, "..");        // D:\GitHub\commander
 const SRC_TAURI = resolve(ROOT, "src-tauri");
-const PRO_WORKSPACE = findProWorkspace(ROOT);
 const PRO_MANIFEST = getProManifestPath(ROOT);
+const FLEET_WORKSPACE = findFleetWorkspace(ROOT);
+const FLEET_MANIFEST = getFleetManifestPath(ROOT);
 const OUT = resolve(ROOT, "fleet-kit");
 
 // Default = DEBUG (fast, dev-unlock baked in → Pro/fleet unlocked for testing with
@@ -44,10 +47,10 @@ const CARGO = RELEASE ? "--release " : "";
 const SKIP_BUILD = process.argv.includes("--assemble-only");
 
 // The Pro build redirects its target into src-tauri/target (matches build:pro);
-// the Free build lands there too; fleet-server uses the commander-pro workspace target.
+// the Free build lands there too; fleet-server uses the Fleet workspace target.
 const FREE_EXE = resolve(SRC_TAURI, "target", PROFILE, "wincommander-free.exe");
 const PRO_EXE = resolve(SRC_TAURI, "target", PROFILE, "wincommander-pro.exe");
-const FLEET_EXE = resolve(PRO_WORKSPACE, "target", PROFILE, "fleet-server.exe");
+const FLEET_EXE = resolve(FLEET_WORKSPACE, "target", PROFILE, "fleet-server.exe");
 
 // ── Load .env so cargo inherits WINCMD_LICENSE_API_BASE etc. at build time ──
 // Bun auto-loads .env into process.env when running scripts via `bun run`,
@@ -121,7 +124,7 @@ run("bun x vite build", ROOT);                                          // front
 // instead of the embedded frontend, so the copied exe shows "can't reach this page". `tauri build`
 // sets this automatically; we build via raw cargo here, so we must pass it explicitly.
 run(`cargo build -p commander-free ${CARGO}--features tauri/custom-protocol`, SRC_TAURI);  // Free exe (embeds frontend + .enc; finds Pro next to it)
-run(`cargo build -p fleet-server ${CARGO}--manifest-path "${PRO_MANIFEST}"`, ROOT);
+run(`cargo build -p fleet-server ${CARGO}--manifest-path "${FLEET_MANIFEST}"`, ROOT);
 }
 
 // ── 3. Assemble the kit folder ───────────────────────────────────────────
