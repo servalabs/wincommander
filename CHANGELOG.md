@@ -173,6 +173,11 @@ below; Pro's compatibility check ran against `67366f8b`, not against these 8.
 
 ## Unreleased
 
+- On an enrolled PC, content rules that your organisation publishes through
+  Fleet now start the clipboard watcher even when the PC's own switch is off.
+  In that state it notifies and reports, and never changes the clipboard;
+  [TRANSPARENCY.md](TRANSPARENCY.md) section 6.1 has the details.
+- A policy applied by Fleet in the background now reaches open windows at once.
 - Uninstall now also removes the Fleet policy values it used to leave under
   `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy`, the `HiddenMode` and
   `CalculatorMode` flags under `HKLM\SOFTWARE\WinCommander`, and a Start Menu or

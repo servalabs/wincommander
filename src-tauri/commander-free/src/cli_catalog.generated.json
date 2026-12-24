@@ -9412,7 +9412,8 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": [
-        "src/hooks/useClipboardGuardRules.ts"
+        "src/hooks/useClipboardGuardRules.ts",
+        "src/panels/privacy/PasteMonitorSection.tsx"
       ]
     },
     {
@@ -10528,7 +10529,9 @@
       "transport": "tauri",
       "registered": true,
       "debugOnly": false,
-      "frontendReferences": []
+      "frontendReferences": [
+        "src/panels/privacy/PasteMonitorSection.tsx"
+      ]
     },
     {
       "id": "tauri:patch_settings_cmd",

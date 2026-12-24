@@ -598,6 +598,13 @@ pub fn on_settings_written(old: &Value, new: &Value) {
     forward_setting_changes(changes);
 }
 
+/// Tell open windows to read settings again. Carries no values and feeds no flow.
+pub fn announce_settings_reload() {
+    if let Some(app) = crate::sidecar::app_handle() {
+        let _ = app.emit("settings-changed", json!([]));
+    }
+}
+
 /// High-frequency internal settings paths that must never be forwarded to the
 /// flow engine. They change on a timer / on navigation, so forwarding them
 /// floods Pro with useless SettingChanged ingests (and the trace log) — the
