@@ -2748,6 +2748,22 @@ impl VaultAccessStore {
             .unwrap_or_default()
     }
 
+    /// True when a saved Vault permission entry resolves to this exact file,
+    /// whatever path spelling selected it. A hard link has its own path but
+    /// the same identity, so path routing alone would call it unmanaged.
+    pub fn policy_claims_container_identity(&self, container_identity: &str) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return true;
+        };
+        !container_identity.is_empty()
+            && state.active.as_ref().is_some_and(|active| {
+                active
+                    .resolved
+                    .iter()
+                    .any(|resolved| resolved.identity == container_identity)
+            })
+    }
+
     /// Returns only whether a preferred letter is reserved by a *different*
     /// managed container. The caller never receives the reserving Vault's
     /// owner, path, label, or letter list.

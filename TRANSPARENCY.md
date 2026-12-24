@@ -4,6 +4,11 @@ This page says what WinCommander runs, what it sends, and what a Fleet
 administrator can and cannot do to a managed device. It is written from the
 source code. Where we could not confirm something, the page says so.
 
+It describes the current source (3.7.0, not yet released, plus the changes
+listed under "After 3.7.0" in [CHANGELOG.md](CHANGELOG.md), which are marked
+"after 3.7.0"). The latest published release, v3.6.9, differs. Larger
+differences are marked "3.7.0".
+
 How to read it:
 
 - **Free** is the open-source app in this repository. You can check every
@@ -33,6 +38,12 @@ What it does:
 - Decides whether a Vault (encrypted volume) may be mounted, and tracks
   mounts so they can be cleaned up at boot.
 - Holds Fleet policy and credentials on managed devices.
+- Keeps an index of file names on fixed, non-private NTFS drives in memory for
+  file search (3.7.0, [SECURITY.md](SECURITY.md#file-name-index-in-the-service)).
+- When Group Policy or Fleet sets `EnforcedBlocklists` or
+  `EnforcedPortBlocks`, writes those blocklists to the hosts file and creates
+  those Windows Firewall block rules, even with nobody signed in (3.7.0,
+  `network_enforcer.rs`).
 
 What it does not do:
 
@@ -63,7 +74,7 @@ folder and its short `SM-` names) and removes the old entries.
 | `WinCommander SSD Trim <drive>` one-time SSD retrim, at the next half hour | SYSTEM | Created by the deferred form of the free-space retrim step; it deletes itself after it runs. |
 | `WinCommander Bluetooth Scan` one-time task that reads protected Bluetooth registry keys | SYSTEM | Created while the Bluetooth device list is built; removed straight after. |
 | `WinCommander RDP Idle Dismount <guid>` one-time task on the remote computer you are connected to over Remote Desktop, to close its VeraCrypt volumes | SYSTEM, on that remote computer | Only during Lockdown or the contingency sequence, and only when you are in a Remote Desktop session to another computer. It is deleted after it runs. |
-| `WinCommander Fleet Machine Agent` keeps Fleet check-ins running when no administrator is signed in (section 3.6) | SYSTEM | Only after an administrator runs the Pro install script for it on an already enrolled PC. The installer never creates it. |
+| `WinCommander Fleet Machine Agent` keeps Fleet check-ins running when no administrator is signed in (section 3.6) | SYSTEM | Only on an enrolled PC, after an administrator runs the Pro install script for it or (3.7.0) runs an unattended rollout that asks for machine mode. The installer never creates it. |
 
 The uninstaller removes the startup tasks and, through the same migration
 script, the other WinCommander tasks in the table, then deletes the
@@ -109,9 +120,17 @@ Free contacts the network for these reasons:
 - **Optional downloads.** Components you ask for, such as the Everything
   search tool, the Pro installer, and Privacy Shield detector models. Some
   features also use winget, the Scoop installer or Firefox add-ons when you
-  switch them on.
-- **Fleet.** Only after you enroll the device (section 3). Traffic goes to
-  the Fleet server your organization runs, not to ServaLabs.
+  switch them on. Privacy Shield also installs Python packages (from the
+  Python Package Index; Python itself is a 3.12 already on the PC or comes
+  from winget). After 3.7.0 the packages are installed at exact versions that
+  pip checks against SHA-256 hashes kept in the source, and only for 64-bit
+  Python 3.12. The installer then uses an existing Python only if it is signed
+  by the Python Software Foundation and only administrators and Windows itself
+  can change it. The Privacy Shield detector asks the same lookup first, and
+  when the app runs elevated it starts only a Python that passes that check.
+- **Fleet.** Only after the device is enrolled, or while it is being enrolled
+  (section 3). Traffic goes to the Fleet server your organization runs, not to
+  ServaLabs.
 
 See [INTEGRATIONS.md](INTEGRATIONS.md) for the optional services.
 
@@ -127,9 +146,14 @@ hands them to Pro.
 ### 3.1 Enrolling and leaving
 
 - Normally you enroll on the device by entering the Fleet address. The app
-  requires an `https://` address (`fleet_agent.rs`). We found no installer or
-  Windows policy setting that enrolls a device or turns on remote commands for
-  you, but we have not traced every deployment path.
+  requires an `https://` address (`fleet_agent.rs`). The installer does not
+  enroll a device.
+- From 3.7.0 an organization can also enroll PCs unattended. An administrator
+  (or SYSTEM) runs `wincommander-free.exe --provision` with a bulk enrolment
+  token, which is valid for at most 14 days (`wincmd-rollout/src/enrol.rs`,
+  `rollout_provision/`). We found
+  nothing in Free's part of that run, or in any Windows policy setting, that
+  turns on remote commands. We have not traced every deployment path.
 - **Leaving needs approval from the Fleet side.** The device sends a request
   to the Fleet server. The device stays enrolled until the server reports the
   request as approved (`fleet_request_unenroll`, `fleet_disconnect`). One
@@ -143,9 +167,10 @@ hands them to Pro.
 
 Remote commands are off by default. The setting is `app.fleet.dispatch`.
 
-- Only the person at the device can turn it on. Signed Fleet policy is
-  applied to settings under `ideal.*` only, and the Fleet connection settings
-  are outside that. Turning it on later shows a native confirmation dialog. At
+- Only the person at the device can turn it on. Signed Fleet settings policy
+  is applied to settings under `ideal.*` only, and the Fleet connection
+  settings are outside that (the 3.7.0 policy switches of section 3.6 are a
+  separate, fixed list). Turning it on later shows a native confirmation dialog. At
   first enrollment the consent is the "Enable command dispatch" switch in the
   Connect form, with no extra dialog. You can turn it off at any time. While
   the device is managed, turning it off also asks for confirmation.
@@ -232,7 +257,7 @@ A managed device checks in regularly and sends:
 - **Health.** Disk encryption, Defender state, hotfix age, OS version. Also
   the BitLocker boot protector, and the hostname and agent version.
 - **Resources.** CPU, memory, disk (with disk names) and network use.
-- **Directory details.** Whether the PC is joined to an Active Directory
+- **Directory details** (3.7.0). Whether the PC is joined to an Active Directory
   domain, to Entra ID, to both or to neither; the domain name; where the
   computer sits in the directory (its distinguished name and site); and the
   **account name of the signed-in user** the agent runs as (with the
@@ -240,7 +265,7 @@ A managed device checks in regularly and sends:
   whether that is a domain, local or Entra ID account, and whether it is a
   local administrator. These are read from the PC itself; the agent does not
   query the domain.
-- **Device health details, hourly.** Collected in the background and sent
+- **Device health details, hourly** (3.7.0). Collected in the background and sent
   once each time they are collected:
   - the computer: maker, model, **serial number**, BIOS date, memory size,
     whether Secure Boot is on, and Windows' own Windows 11 readiness result;
@@ -302,9 +327,10 @@ A managed device checks in regularly and sends:
 - We found no command that takes a screenshot or captures the screen on
   request.
 - We found no code that records or sends the keys you type. Keyboard hooks
-  exist for local features (distress phrases and Flows). Pro's USB guard also
-  uses a keyboard hook, but only to send the time keystrokes arrive, to spot
-  a USB device that types by itself. It discards which key was pressed.
+  exist for local features: distress phrases and the contingency key (F12
+  pressed three times, on by default). Pro's USB guard also uses a keyboard
+  hook, but only to send the time keystrokes arrive, to spot a USB device that
+  types by itself. It discards which key was pressed.
 - We found no remote commands for arbitrary registry edits, service control
   (other than the mesh VPN service), killing processes, installing or
   uninstalling software, or changing local user accounts. The file-write
@@ -320,14 +346,21 @@ without any of these.
 On a work PC where the daily user is not an administrator, the app cannot keep
 Fleet running in that user's session. An administrator can then run a Pro
 script that creates the `WinCommander Fleet Machine Agent` task. It runs as
-SYSTEM from start-up, so it reports even when nobody is signed in.
+SYSTEM from start-up, so it reports even when nobody is signed in. From 3.7.0
+an unattended rollout can create it too ("machine mode"), only when
+`--machine-mode` or the `EnableMachineMode` Group Policy asks for it.
 
 - It never enrolls a PC. It only continues an enrollment already made on that
   PC.
 - It reports health, directory details, the device health details, the program
   list (without per-user programs), temperature and the state of the device
   blocks. It does not run the activity collectors, watch the screen, or apply
-  Fleet policy.
+  Fleet's settings policy.
+- From 3.7.0 it does apply one thing: the organization's policy switches (the
+  list in [resources/gpo](resources/gpo/commander.admx), for example hiding
+  pages or enforcing blocklists) from Fleet policy. It writes them to
+  `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy`. Group Policy wins over
+  them.
 - It runs no remote command unless the user who enrolled had already turned
   remote commands on **and** the administrator installing the task chose to
   allow device blocks. It then accepts only the phone-sharing, phone-storage,
@@ -341,14 +374,18 @@ SYSTEM from start-up, so it reports even when nobody is signed in.
 ## 4. Anti-coercion features
 
 These features are for people who may be forced to unlock or hand over a
-device: for example people facing theft, extortion, or abuse. Each one needs
-you to set it up. None does anything on a fresh install.
+device: for example people facing theft, extortion, or abuse. All but one need
+you to set them up and do nothing on a fresh install. The exception is the
+Contingency key, F12 pressed three times within a second, which is on by
+default: it sends a contingency signal to administrators, disconnects the PC's
+Remote Desktop sessions and starts the contingency sequence.
 
 | Feature | What it does | Default |
 | :-- | :-- | :-- |
 | Hide WinCommander | Removes the app from the taskbar, tray, Start and installed apps. A hotkey brings it back. | Off |
 | Calculator cover | Shows a working calculator until the right PIN is typed. | Off. Needs a PIN you set. |
 | Decoy mode | A second PIN opens the app as if freshly installed, with fake data. | Off. Needs a decoy PIN you set. |
+| Contingency key (F12 pressed three times) | Signals administrators, disconnects Remote Desktop sessions and starts the contingency sequence. | On |
 | Panic hotkey (default Ctrl+Shift+Q) | Starts Lockdown. | The key is registered. Lockdown is refused while Self-Destruct is off. |
 | Distress phrase | Typing a phrase you chose starts Lockdown. | Off. No phrases until you add them. |
 | Destroy PIN | A third PIN at the calculator or startup PIN gate. Entering it starts Lockdown and shows no message. | Off. Needs a Real PIN, and a Destroy PIN you set. |
@@ -415,7 +452,24 @@ cannot be guaranteed.
 Clipboard Guard is the Paste Monitor in Free (`paste_monitor.rs`) with the
 `wincmd-clip-rules` rule engine.
 
-**Off by default.** The switch is `privacy.clipboard.pasteMonitorEnabled`.
+**Off by default on a personal PC.** The user's switch is
+`privacy.clipboard.pasteMonitorEnabled`.
+
+**On an enrolled device, your organisation can turn it on.** If it publishes
+rules that cover the clipboard, WinCommander watches the clipboard while it is
+running, even if the switch is off. After a restart this begins at the first
+policy sync. Publishing content rules with the organisation's master switch on
+includes the built-in detectors, which cover the clipboard. None of this
+applies in a decoy session. Watching only for the organisation is narrower than
+the user's own switch:
+
+- Matches show a notification and are reported as the rule asks.
+- The clipboard is never cleared, replaced or masked, on lock or on a match.
+- Your own detectors and rules, and the crypto address check, stay off.
+
+The card in the Privacy panel says when this is happening. Turning the
+organisation's content rules off in Fleet stops it at the next policy sync. A
+lapsed Fleet licence stops it at the next Fleet check, normally within a minute.
 
 **What it reads.** Plain text on the clipboard, up to 1 MiB. Not images, files
 or HTML. It reads when the clipboard changes, using a Windows listener. If
@@ -451,10 +505,9 @@ send these to the Fleet server:
 - A bare alert (class "local_match", severity) if you or the organization turn
   on alert reporting. This can include matches from your own rules.
 
-Nothing is sent from a device that is not enrolled. The Fleet console has no
-control for turning Clipboard Guard on. As with any setting, a signed policy
-that contains `privacy.clipboard.pasteMonitorEnabled` would be applied, so an
-administrator could technically turn it on through the Fleet API.
+Nothing is sent from a device that is not enrolled. A signed policy can also
+contain `privacy.clipboard.pasteMonitorEnabled`. That sets the user's switch
+itself, so the full behaviour above applies, including paid clipboard actions.
 
 ### 6.2 Privacy Shield incident capture
 
@@ -478,7 +531,9 @@ capture is on. These settings are off by default: `captureOnDevice`,
 
 **Where it is stored.** `%LOCALAPPDATA%\WinCommander\shield_captures`. Not
 encrypted by WinCommander. Files older than 7 days are deleted the next time
-Shield starts. A plain event log, `privacy_shield_events.ndjson`, is kept in
+Shield starts. (After 3.7.0: only the detector's own capture files are
+removed, and the clean-up is skipped if that folder or its parent is a link.)
+A plain event log, `privacy_shield_events.ndjson`, is kept in
 `%LOCALAPPDATA%\WinCommander\logs`. It lists events, and capture IDs for
 Fleet-managed clips. It is emptied each time Shield starts.
 

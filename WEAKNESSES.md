@@ -65,7 +65,34 @@ not been validated in the named environment. Acceptance work is tracked in
   confirmed or run. The local operation history is a clearable
   display aid, not an audit log ([SECURITY.md](SECURITY.md)). Checked by
   reading the source; not exercised on Windows.
-
+- **Index format change (schema 8).** An ordinary index from an older build is
+  rebuilt once when the app next opens it for writing. Until then, and for any
+  reader that opens it without writing, the old index is reported as needing a
+  rebuild: this includes the Pro Fleet content-search reader, so Pro must be
+  built from a Free checkout at or after this change, and a VeraCrypt volume
+  mounted read-only keeps an index that cannot be read until one writable mount
+  rebuilds it. Checked in the source and the unit tests, not on an installed
+  upgrade.
+- **Content-index limit is local, and full means partial search.** The limit
+  (default 2 GB, minimum 512 MB, no maximum) is a per-PC setting, not a Fleet policy.
+  New files stop being added at the limit (less a flush reserve of about 2 percent);
+  files that were left out are only indexed after the user raises the limit (each
+  raise is 3 GB and is asked for again at the next limit) or frees space, and a file that is more important than ones
+  already indexed does not replace them. The ordering across a very large file tree
+  is exact only within each ten-minute crawl window and each pass keeps at most
+  100,000 candidates in memory. Candidate ordering uses modified time, because access
+  times are unreliable on NTFS. Not measured on a real multi-terabyte machine.
+  The size is held at or under the limit in steady state (tested), but this is not a
+  guarantee at every instant: a merge writes its new segment next to the old ones,
+  and Windows cannot delete mapped files until the reader reloads. Merges are only
+  started when their inputs fit beside the existing files under the limit (a
+  mostly-deleted segment may use the last bytes), merges already running are
+  counted for a few seconds, and files written between two size checks are covered by
+  the 2 percent reserve. The stress runs stayed under a 20 MB limit (peaks 19.7 and
+  19.9 MB), but they are two synthetic workloads; an index of several GB that is
+  rewritten heavily has not been sampled. Free disk space is checked on the index volume at most every
+  few seconds, and only from the ordinary index; private (VeraCrypt) volumes are not
+  checked. The free-space reserve is not tested on a real full disk.
 
 ## Build and release
 
@@ -75,8 +102,7 @@ not been validated in the named environment. Acceptance work is tracked in
   rests on the SLSA attestation and SBOM published with each release. That the
   salt alone prevents identical rebuilds is inferred, not tested.
 - The root `latest.*.json` update manifests all record version `3.2.8` (dated
-  2026-08-06) while the app is `3.6.7`. (`latest.investigator.json` holds a
-  signed payload that also records `3.2.8`.) No script in this repository reads them; who owns them is an open
+  2026-08-06) while the app is `3.7.0` (latest release `3.6.9`). No script in this repository reads them; who owns them is an open
   question ([USER-TASKS.md](USER-TASKS.md)).
 - The Markdown link check runs only when code paths change, because the CI
   path filters exclude `*.md`. Documentation-only changes are checked locally
@@ -85,6 +111,9 @@ not been validated in the named environment. Acceptance work is tracked in
   development flow targets Windows PowerShell.
 
 ## Domain-joined PCs
+
+These limits apply to the Group Policy guard, which is new in 3.7.0 (not yet
+released).
 
 - The Group Policy guard covers the policy writes and removals made by Free's
   PowerShell modules, the shared app-access module and the Remote Desktop
@@ -119,21 +148,18 @@ not been validated in the named environment. Acceptance work is tracked in
   `commander-free/src/disk_tree_delete.rs` (about 1,700). The guard only
   inspects additions since its base, so it passes for new changes; splitting
   these files by responsibility is open work.
-- More than 100 items across about 65 files are marked `#[allow(dead_code)]`
+- More than 150 items across about 75 files are marked `#[allow(dead_code)]`
   (most in `license.rs`, then `licence_release_guard.rs`, `settings.rs` and
   `explorer_context.rs`) because they are unused in
   some feature or build combinations; they should be gated with `cfg` or removed
   when those paths settle.
 - Several legacy files are far above the 300-line guideline in
   [AGENTS.md](AGENTS.md), for example `commander-free/src/backend.rs`
-  (about 11,000 lines), `commander-svc/src/vault_access.rs` (about 9,700) and
-  `commander-svc/src/pipe.rs` (about 7,400). The quality guard only blocks new
+  (about 11,000 lines), `commander-svc/src/vault_access.rs` (about 10,000) and
+  `commander-svc/src/pipe.rs` (about 7,500). The quality guard only blocks new
   large files and growth of small ones, so existing giants stay.
 - Some source comments cite internal audit finding IDs (for example F-1, F-3)
   whose reports are not in this repository.
-- One runtime message (`flow_capabilities.rs`) still says CameraTrigger is
-  "tracked as `flows.fix-camera` in the roadmap"; no such tracker exists here
-  (tracked in the private open-work ledger).
 
 ## Optional third-party components
 
@@ -142,13 +168,17 @@ Components fetched on demand are not all pinned or verified by WinCommander
 
 - ImDisk installer: downloaded over HTTPS from a third-party host and
   Authenticode-checked before it runs (`core/utils.ps1`,
-  `Test-ImDiskInstallerSignature`). The expected signer subject is unconfirmed,
-  so the check currently rejects the real installer (fails closed); no
-  certificate-thumbprint or hash pin exists.
+  `Test-ImDiskInstallerSignature`). The signature must be valid and the signer
+  must have the expected publisher name; there is no certificate-thumbprint or
+  hash pin.
 - The ransomware monitor counts write events only; the pure entropy helpers
   in `wincmd-shared/src/entropy.rs` are not yet used by it.
 - Privacy Shield Python packages (`pip` itself, mediapipe, numpy, protobuf and
-  related) are installed by `dependencies.ps1` without version or hash pins.
+  related): on `main`, `dependencies.ps1` installs them at exact versions with
+  SHA-256 hashes, for 64-bit Python 3.12 only. Released builds up to 3.6.9
+  install them without pins. Python itself is not pinned: the installer uses an
+  existing 3.12 that passes its signature and folder-permission checks, or
+  installs one with winget.
 - Privacy Shield detector models are fetched from Google's public model
   storage; only a minimum-size check was found, no hash pinning.
 - Firefox extensions are installed by add-on slug through Firefox policy;
@@ -161,5 +191,6 @@ Components fetched on demand are not all pinned or verified by WinCommander
 - The network-use list in [README.md](README.md) and
   [INTEGRATIONS.md](INTEGRATIONS.md) comes from a source review, not a traffic
   audit.
-- [PERFORMANCE.md](PERFORMANCE.md) describes responsiveness design only; no
-  measured baseline exists.
+- [PERFORMANCE.md](PERFORMANCE.md) describes responsiveness design and some
+  figures from single development machines. No reproducible baseline or
+  installed-application timing exists.

@@ -49,18 +49,18 @@ Remove an item when it has passed on the intended build.
    `.github/CODEOWNERS` with a real handle or team so code-owner review can
    apply to `fleet-proto`, `fleet-agent-core`, `wincmd-shared` and
    `deny.toml`.
-4. **Branch protection.** Confirm in GitHub settings that `main` is protected
-   and which checks are required; [CONTRIBUTING.md](CONTRIBUTING.md) describes
-   a pull-request and auto-merge flow that cannot be verified from the
-   repository.
+4. **Branch protection.** GitHub reports `main` as protected (read 2026-12-20).
+   Confirm in GitHub settings which checks are required;
+   [CONTRIBUTING.md](CONTRIBUTING.md) describes a pull-request and auto-merge
+   flow that cannot be verified from the repository.
 5. **Root `latest.*.json` manifests.** Decide whether they are still used by
-   the release pipeline. They record `3.2.8` while the app is `3.6.7`; refresh
-   them or delete them.
+   the release pipeline. They record `3.2.8` while the app is `3.7.0` (latest
+   release `3.6.9`); refresh them or delete them.
 6. **Docs check on documentation-only changes.** Decide whether the cost of
    running the invariants workflow on `*.md` changes is acceptable, or add a
    separate lightweight docs-only workflow.
-7. **Third-party download hardening.** Confirm the ImDisk signer subject
-   against a real installer and pin it (thumbprint or hash); decide whether to
+7. **Third-party download hardening.** Decide whether to add a thumbprint or
+   hash pin for the ImDisk installer (its publisher is already checked) and to
    pin or sign-check Privacy Shield models and Firefox extensions
    ([WEAKNESSES.md](WEAKNESSES.md#optional-third-party-components)).
 8. **Internal references.** Decide where the audit reports cited by finding ID

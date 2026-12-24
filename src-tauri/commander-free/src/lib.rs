@@ -71,6 +71,8 @@ mod context_menu_shred;
 mod context_scrub_failure;
 mod context_scrub_notification;
 mod context_scrub_outcome;
+mod contingency_key;
+mod contingency_settings;
 mod datastore;
 #[cfg(all(windows, feature = "experimental-settings-generation"))]
 pub mod settings_generation_lab;
@@ -107,10 +109,10 @@ mod fleet_contact_relay;
 mod fleet_local_arming;
 mod fleet_state_wake;
 mod flow_bridge;
-mod flow_bundle;
-mod flow_capabilities;
-mod flow_engine;
-mod flow_health;
+mod flow_camera;
+mod flow_manual;
+mod flow_probe;
+mod flow_world;
 mod glasses_detector;
 mod gpo_policy;
 mod rollout_admin;
@@ -128,7 +130,6 @@ mod rollout_update;
 #[path = "updater/hybrid_free_anchor.rs"]
 mod hybrid_update_anchor;
 mod dead_mans_switch;
-mod investigator_install;
 mod license;
 mod local_clipboard_rules;
 mod log;
@@ -191,6 +192,7 @@ mod file_package_picker;
 mod file_package_identity;
 mod shared_shortcut_claim;
 mod shield_quota;
+mod shield_sensitivity;
 mod lockdown_phrases;
 mod shortcut_cleaner;
 mod sidecar;
@@ -1640,7 +1642,6 @@ fn setup_tauri_cli_runtime(app: &mut tauri::App) -> Result<(), Box<dyn std::erro
     app.manage(CalcModeState::new(false));
 
     updater::init_headless(app.handle());
-    flow_engine::init_headless(app.handle());
 
     let initialization_script = cli::tauri_initialization_script()?;
     let page_load_script = initialization_script.clone();
@@ -1689,6 +1690,8 @@ pub mod search_migration_cli;
 /// Resets to 60s on the first successful round-trip.
 pub(crate) fn ensure_fleet_apply_loop() {
     fleet_state_wake::ensure_apply_loop_started(|| {
+        // Published clipboard rules may start the watcher in this process.
+        paste_monitor::allow_fleet_start();
         tauri::async_runtime::spawn(async move {
             // Base delay and cap in seconds.
             const BASE_SECS: u64 = 60;
@@ -1749,6 +1752,7 @@ pub(crate) fn ensure_fleet_apply_loop() {
                 if !still_on || license::require_service_feature("fleet").is_err() {
                     // Not enrolled or unlicensed — reset streak and keep
                     // checking at the normal cadence.
+                    paste_monitor::set_organisation_standing(false);
                     fleet_agent::clear_epoch_adoption_issue();
                     if fail_streak > 0 {
                         fleet_agent::clear_sidecar_error();
@@ -1756,6 +1760,8 @@ pub(crate) fn ensure_fleet_apply_loop() {
                     fail_streak = 0;
                     continue;
                 }
+
+                paste_monitor::set_organisation_standing(true);
 
                 // After a device-state notice, adopt the command state
                 // first so the UI sees it without waiting for the posture
@@ -2702,8 +2708,8 @@ pub fn run() {
             // Re-arm the VPN-drop kill switch if it was armed before restart.
             vpn_kill_switch::init_if_armed(app.handle());
 
-            // Initialize the Flow Engine — starts trigger listeners for all enabled flows
-            flow_engine::init(app.handle());
+            // Arm the contingency key (F12 pressed three times).
+            contingency_key::init(app.handle());
 
             // Initialize the v2 flows bridge (Pro-backed engine): subscribe the
             // Free-side event sources (settings-changed, gaze, monitors) and
@@ -2911,11 +2917,6 @@ pub fn run() {
             pro_install::get_defender_status,
             pro_install::fetch_pro_manifest,
             pro_install::delete_pro_binary,
-            investigator_install::fetch_investigator_manifest,
-            investigator_install::get_investigator_install_status,
-            investigator_install::install_investigator_product,
-            investigator_install::launch_investigator_product,
-            investigator_install::delete_investigator_product,
             // ── F-1 Paste monitor (clipboard credential watcher) ──
             paste_monitor::start_paste_monitor,
             paste_monitor::stop_paste_monitor,
@@ -3128,6 +3129,9 @@ pub fn run() {
             usb_guard::set_usb_autosandbox_config,
             usb_guard::get_usb_autosandbox_recent,
             usb_guard::clear_usb_autosandbox_recent,
+            usb_guard::set_usb_policy_block,
+            usb_guard::stop_usb_policy_block,
+            usb_guard::usb_policy_block_status,
             // ── #10 AI Security Advisor — FREE context assembler ──
             advisor::advisor_build_context,
             // ── Network guard quick-toggles (PAID) ──
@@ -3360,24 +3364,8 @@ pub fn run() {
             system_metrics::get_scan_drive_list,
             // ── Storage capability probe (free, READ-ONLY secure-erase detection) ──
             storage_probe::probe_drive_capabilities,
-            // ── Flow Engine ──
-            flow_engine::get_flows,
-            flow_engine::save_flow,
-            flow_engine::delete_flow,
-            flow_engine::toggle_flow,
-            flow_engine::get_flow_executions,
-            flow_engine::fire_flow,
-            flow_engine::list_usb_devices,
-            flow_engine::list_backend_commands,
-            flow_engine::preflight_validate_flow,
-            flow_engine::reload_flows,
-            flow_bundle::export_flow_bundle,
-            flow_bundle::verify_flow_bundle,
-            flow_bundle::import_flow_bundle,
-            flow_bundle::get_flow_signer_pubkey,
-            flow_capabilities::probe_flow_capabilities,
-            flow_health::get_flow_health,
-            // ── Flows v2 (Pro-backed engine bridge) ──
+            // ── Flows (Pro-backed engine bridge) ──
+            flow_bridge::list_backend_commands,
             flow_bridge::flow_list_rules,
             flow_bridge::flow_save_rule,
             flow_bridge::flow_delete_rule,

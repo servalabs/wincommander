@@ -2319,7 +2319,7 @@ export const TWEAKS_TOGGLES: ToggleDef[] = [
     proOnly: false,
     id: "contextMenuShred",
     label: "Delete",
-    description: "Permanent secure deletion in right-click menu",
+    description: "Overwrite-and-delete in the right-click menu (cannot be undone; best effort on SSDs)",
     section: "radar-only",
     domain: "tweaks",
     settingsPath: "app.contextMenuEnabled",

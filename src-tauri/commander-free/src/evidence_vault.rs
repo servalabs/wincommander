@@ -15,8 +15,8 @@
 //     3. Ship the entries + an RFC-3339 exportedAt timestamp to the Pro
 //        sidecar ("export_evidence_vault").  Pro hash-chains the entries
 //        using the same SHA-256 prev-hash pattern as audit_chain.rs and
-//        signs the bundle with the device Ed25519 key (flow_bundle.rs
-//        get_or_create_signing_key pattern).
+//        signs the bundle with the device Ed25519 key (the stored
+//        `flow_signing_seed_b64` seed).
 //     4. Write the returned signed-bundle JSON to user-chosen output_path.
 //     5. Return { ok, path, entryCount, chainHead } to the frontend.
 //

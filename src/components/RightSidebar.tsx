@@ -153,6 +153,7 @@ function RightSidebar() {
         getEncryptionPartitions,
         openQuickMountDrive,
         safePastePrepare,
+        releaseOrphanedVaultDriveLetters,
     } = useBackend();
 
     const visibility = useVisibility();
@@ -347,7 +348,13 @@ function RightSidebar() {
         setQmFeedback('');
         setQmMountedTarget(null);
         try {
-            const result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            let result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            if (result.state !== 'mounted' && result.reason === 'engine_drive_letter_unavailable') {
+                // A stale global drive-letter reservation (e.g. left by another signed-out
+                // Windows account) can block this letter even though it is otherwise free.
+                const cleanup = await releaseOrphanedVaultDriveLetters();
+                if (cleanup.success) result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            }
             if (result.state === 'mounted') {
                 const confirmed = await refreshFleetVaults();
                 if (!confirmed || !vaultMountResultConfirmed(result, confirmed)) throw new Error('vault_mount_readback_unconfirmed');
@@ -379,7 +386,7 @@ function RightSidebar() {
             setFleetVaultMounting(false);
             qmOperation.current = false;
         }
-    }, [fleetVaultEntryId, qmBusy, fleetVaultNeedsCleanup, fleetVaultPassword, mountFleetVaultEntry, refreshFleetVaults, refreshVault, setQmFeedback, explorerPreference.enabled, openQuickMountTarget]);
+    }, [fleetVaultEntryId, qmBusy, fleetVaultNeedsCleanup, fleetVaultPassword, mountFleetVaultEntry, releaseOrphanedVaultDriveLetters, refreshFleetVaults, refreshVault, setQmFeedback, explorerPreference.enabled, openQuickMountTarget]);
 
     const handleFleetVaultCleanup = useCallback(async () => {
         if (!fleetVaultEntryId || qmBusy || qmOperation.current) return;

@@ -475,3 +475,48 @@ fn standalone_settings_remain_editable_and_import_preserves_device_identity() {
     assert_eq!(updated["createdAt"], before["createdAt"]);
     assert_eq!(updated["app"]["theme"], "light");
 }
+
+#[test]
+fn local_shield_sensitivity_is_validated_outside_fleet_locks_and_frozen_during_policy_transition() {
+    use crate::shield_sensitivity::LocalShieldSensitivity;
+    let mut current = create_default_settings();
+    current.policy.sync_mode = "managed".into();
+    current.policy.locked_paths = vec!["privacy.privacyShield".into()];
+    let mut candidate = current.clone();
+    candidate.app.local_privacy_shield_sensitivity = Some(LocalShieldSensitivity {
+        mode: Some("custom".into()),
+        yaw_blur: Some(0.2),
+        look_away_delay_seconds: Some(30),
+        ..Default::default()
+    });
+    assert!(validate(&current, &candidate).is_ok());
+    for bad in [
+        LocalShieldSensitivity { mode: Some("loud".into()), ..Default::default() },
+        LocalShieldSensitivity { look_away_delay_seconds: Some(31), ..Default::default() },
+        LocalShieldSensitivity { yaw_blur: Some(f64::NAN), ..Default::default() },
+    ] {
+        let mut rejected = current.clone();
+        rejected.app.local_privacy_shield_sensitivity = Some(bad);
+        assert!(validate(&current, &rejected).is_err());
+    }
+    current.app.fleet.privacy_shield_policy_transaction =
+        Some(crate::settings::ShieldPolicyTransaction {
+            epoch_version: 1,
+            epoch_signature_hash: "a".repeat(64),
+            resolution_revision: 1,
+            shield_revision: 1,
+            attempt_id: "attempt".into(),
+            was_running: true,
+            was_fleet_owned: false,
+            owner_session_id: Some(1),
+            pre_pause_mode: None,
+            pre_pause_camera_index: None,
+            pre_pause_native_options: None,
+            local_stop_requested: false,
+            attempt_count: 1,
+            retry_not_before_ms: 0,
+            expected_hash: "hash".into(),
+            last_stage: None,
+        });
+    assert!(validate(&current, &candidate).is_err());
+}

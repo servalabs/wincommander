@@ -384,9 +384,9 @@ fn with_verified_readonly(
 ) -> Result<(), String> {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
 
-    // Windows refuses a writable handle to a read-only file even when its
-    // owner explicitly chose Secure Delete. Clear only that transient DOS
-    // attribute; if secure erase cannot complete, restore the exact original
+    // Windows refuses a writable handle to a read-only file, and deletion of a
+    // read-only folder, even when its owner explicitly chose Secure Delete.
+    // Clear only that transient DOS attribute; if secure erase cannot complete, restore the exact original
     // attributes so a failed operation does not silently change the file.
     let original_attributes = expected.attributes()?;
     let readonly_handle = if original_attributes & FILE_ATTRIBUTE_READONLY != 0 {
@@ -603,7 +603,10 @@ fn secure_erase_directory(root: &Path, root_pin: identity::ObjectPin) -> Result<
         cursor += 1;
     }
     for (path, pin) in files { overwrite_and_delete_expected(&path, &pin)?; }
-    for (_, pin) in directories.into_iter().rev() { pin.delete_directory()?; }
+    for (path, pin) in directories.into_iter().rev() {
+        // Windows also refuses to delete a read-only folder, which many user folders are.
+        with_verified_readonly(&path, &pin, || pin.delete_directory())?;
+    }
     Ok(())
 }
 
@@ -922,6 +925,50 @@ mod tests {
 
         execute_cli(vec![file.to_string_lossy().into_owned()]).unwrap();
         assert!(!file.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn securely_erases_readonly_folders_instead_of_leaving_them_emptied() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("erase-folder");
+        let nested = folder.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("inside.txt"), b"sensitive").unwrap();
+        for path in [&nested, &folder] {
+            let mut permissions = fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(path, permissions).unwrap();
+        }
+
+        execute_cli(vec![folder.to_string_lossy().into_owned()]).unwrap();
+        assert!(!folder.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)] // clears the Windows read-only attribute on a fixture
+    fn failed_erase_restores_readonly_on_a_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("erase-folder");
+        fs::create_dir(&folder).unwrap();
+        let mut permissions = fs::metadata(&folder).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&folder, permissions).unwrap();
+        let pin = identity::ObjectPin::capture(&folder, true, true).unwrap();
+
+        let error = with_verified_readonly(&folder, &pin, || {
+            assert!(!fs::metadata(&folder).unwrap().permissions().readonly());
+            Err("fixture erase failure".into())
+        })
+        .unwrap_err();
+
+        assert_eq!(error, "fixture erase failure");
+        assert!(fs::metadata(&folder).unwrap().permissions().readonly());
+        drop(pin);
+        let mut permissions = fs::metadata(&folder).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&folder, permissions).unwrap();
     }
 
     #[cfg(windows)]

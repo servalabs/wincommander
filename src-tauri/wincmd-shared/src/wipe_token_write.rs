@@ -34,6 +34,9 @@
 //! The verifying key is written at provisioning time so the initramfs never
 //! needs to network-fetch it.
 
+mod scoped;
+pub use scoped::{write_scoped_wipe_token_to_usb, ScopedWipeUsbPaths};
+
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::VerifyingKey;
@@ -187,4 +190,5 @@ mod tests {
         assert_eq!(paths.token_path, expected_token);
         assert_eq!(paths.pubkey_path, expected_pubkey);
     }
+
 }

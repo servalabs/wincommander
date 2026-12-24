@@ -3,6 +3,8 @@
 This document owns repository-wide responsiveness behavior, measurement scope,
 and public performance evidence. It does not define product capabilities or
 architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+It describes the current source (3.7.0, not yet released), not the latest
+published release (v3.6.9).
 
 ## Responsiveness design
 
@@ -204,6 +206,35 @@ architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.
   12 files, and the next start took 1.2 s. That is one index on one machine,
   not a general figure.
 
+## Content-index size
+
+Synthetic corpus of 95.9 MB (150 prose files, 8+8 multi-MB logs, 6+6 JSONL, 6 CSV
+and 6 trace files) rewritten six times across restarts, with a sampler recording
+the largest on-disk size seen (`wincmd-search/examples/churn_budget_proof.rs`,
+Windows, release build, one machine).
+
+| | Documents | Steady size | Largest sampled |
+| --- | --- | --- | --- |
+| Before (full body stored, no limits) | 190 | 104–111 MB | 293.7 MB |
+| After, 2 GB limit | 176 | 22.0 MB | 51.5 MB |
+| After, 20 MB limit | 162 | 19.7 MB | 19.7 MB |
+
+The 14 documents missing at the 2 GB limit are the multi-MB logs and JSONL files
+that the new per-type size limits skip on purpose (about 44 MB of the 95.9 MB
+corpus), so the drop in size is partly files that are no longer indexed, not only
+less overhead per file. The 20 MB run stops adding files just below the limit (the
+last 2 percent is kept for segments written between size checks) and reports
+"full"; its largest sampled size stayed under the limit in all six rounds.
+
+A second run (`examples/enormous_corpus_proof.rs`) uses 24,000 small text files in
+three roots plus binaries under a 20 MB limit, churned over four restarts: 4,614
+documents were indexed first (all 4,000 recent files of the first root before most
+old ones), the largest size sampled was 19.9 MB of the 20.0 MB limit, and "full"
+with 19,386 files left out was reported. Raising the limit to 200 MB and restarting
+indexed the remaining files (27,000 documents). Two merge paths once let this run
+peak at 31 MB; both now respect the limit. This simulates, and does not measure, a machine
+with many terabytes of files.
+
 ## File-icon reuse
 
 Native icon lookup keeps the existing eight-request concurrency limit and
@@ -309,10 +340,10 @@ re-enter the window callback while its keyboard-state mutex is held. This
 dependency requirement does not establish installed RDP/session-transition
 acceptance or a timing benchmark.
 
-No reproducible public baseline, device-class budget, or benchmark result is
-currently published. Treat responsiveness statements as design descriptions,
-not measured performance claims. This document owns that gap; it is not
-qualified elsewhere.
+No reproducible public baseline or device-class budget is currently published.
+The figures above come from single development machines. Treat other
+responsiveness statements as design descriptions, not measured performance
+claims. This document owns that gap.
 
 The loading logo covers document/module loading, not time before WebView2
 creates the document. A recorded dashboard render milestone is not proof that

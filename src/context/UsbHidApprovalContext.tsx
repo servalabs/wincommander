@@ -21,6 +21,8 @@ interface UsbHidApprovalContextValue {
   pending: PendingUsbHidApproval[];
   status: UsbHidApprovalGateStatus | null;
   refresh: () => Promise<void>;
+  /** Status only: unlike refresh, never brings the window forward. */
+  refreshStatus: () => Promise<void>;
   start: (approvalTtlSecs: number) => Promise<void>;
   stop: () => Promise<void>;
   keepBlocked: (deviceKey: string) => Promise<void>;
@@ -56,6 +58,10 @@ export function UsbHidApprovalProvider({ children }: { children: ReactNode }) {
     if (unresolved.length > 0) {
       void usbHidApprovalIpc.revealSecurityAlert().catch(() => {});
     }
+  }, []);
+
+  const refreshStatus = useCallback(async () => {
+    setStatus(await usbHidApprovalIpc.status());
   }, []);
 
   const receiveUpdate = useCallback((item: PendingUsbHidApproval) => {
@@ -134,6 +140,7 @@ export function UsbHidApprovalProvider({ children }: { children: ReactNode }) {
     pending,
     status,
     refresh,
+    refreshStatus,
     start,
     stop,
     keepBlocked,
@@ -143,6 +150,7 @@ export function UsbHidApprovalProvider({ children }: { children: ReactNode }) {
     pending,
     status,
     refresh,
+    refreshStatus,
     start,
     stop,
     keepBlocked,
