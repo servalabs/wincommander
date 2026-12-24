@@ -96,6 +96,10 @@ Pro features need a sibling clone of the private Pro repository (looked up as
 `WINCOMMANDER_PRO_WORKSPACE` to override. It is not part of the public Free
 build. See [OPEN_CORE.md](OPEN_CORE.md).
 
+`bun run dev:all` and `bun run build:fleet-kit` also need the Fleet server, which
+is a separate private repository (looked up as `../fleet`; set
+`WINCOMMANDER_FLEET_WORKSPACE` to override).
+
 ### The `encrypt-backend` step
 
 Debug builds embed the plaintext PowerShell sources directly, so ordinary
