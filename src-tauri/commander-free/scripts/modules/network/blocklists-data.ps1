@@ -9,6 +9,69 @@ function Get-HardcodedBlocklists {
         if ($script:CachedHardcodedBlocklists) { return $script:CachedHardcodedBlocklists }
 
         $script:CachedHardcodedBlocklists = @{
+                # social-media: major consumer social networks only (Facebook, Instagram, Threads, TikTok,
+                # X/Twitter, Snapchat, Pinterest, Reddit). A hosts file has no wildcards, so each name is exact.
+                # Deliberately NOT listed: YouTube, LinkedIn, WhatsApp, Messenger, Discord, Telegram, Twitch,
+                # and shared Meta endpoints that businesses depend on (graph.facebook.com, connect.facebook.net,
+                # business.facebook.com, *.fbcdn.net). Edit this list and keep features.ts in step.
+                'social-media'        = @'
+0.0.0.0 facebook.com
+0.0.0.0 www.facebook.com
+0.0.0.0 m.facebook.com
+0.0.0.0 web.facebook.com
+0.0.0.0 mbasic.facebook.com
+0.0.0.0 touch.facebook.com
+0.0.0.0 fb.com
+0.0.0.0 www.fb.com
+0.0.0.0 fb.watch
+0.0.0.0 instagram.com
+0.0.0.0 www.instagram.com
+0.0.0.0 i.instagram.com
+0.0.0.0 threads.net
+0.0.0.0 www.threads.net
+0.0.0.0 threads.com
+0.0.0.0 www.threads.com
+0.0.0.0 tiktok.com
+0.0.0.0 www.tiktok.com
+0.0.0.0 m.tiktok.com
+0.0.0.0 vm.tiktok.com
+0.0.0.0 vt.tiktok.com
+0.0.0.0 api.tiktok.com
+0.0.0.0 x.com
+0.0.0.0 www.x.com
+0.0.0.0 api.x.com
+0.0.0.0 twitter.com
+0.0.0.0 www.twitter.com
+0.0.0.0 mobile.twitter.com
+0.0.0.0 api.twitter.com
+0.0.0.0 t.co
+0.0.0.0 pbs.twimg.com
+0.0.0.0 abs.twimg.com
+0.0.0.0 video.twimg.com
+0.0.0.0 snapchat.com
+0.0.0.0 www.snapchat.com
+0.0.0.0 web.snapchat.com
+0.0.0.0 accounts.snapchat.com
+0.0.0.0 pinterest.com
+0.0.0.0 www.pinterest.com
+0.0.0.0 api.pinterest.com
+0.0.0.0 pinimg.com
+0.0.0.0 i.pinimg.com
+0.0.0.0 reddit.com
+0.0.0.0 www.reddit.com
+0.0.0.0 old.reddit.com
+0.0.0.0 new.reddit.com
+0.0.0.0 np.reddit.com
+0.0.0.0 m.reddit.com
+0.0.0.0 oauth.reddit.com
+0.0.0.0 gateway.reddit.com
+0.0.0.0 i.redd.it
+0.0.0.0 v.redd.it
+0.0.0.0 preview.redd.it
+0.0.0.0 www.redditstatic.com
+0.0.0.0 www.redditmedia.com
+'@
+
                 'remote-access' = @'
 0.0.0.0 anydesk.com
 0.0.0.0 www.anydesk.com

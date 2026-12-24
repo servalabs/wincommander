@@ -12,7 +12,11 @@ test("machine-wide Explorer changes never terminate interactive shells", () => {
   expect(utils).not.toContain("Stop-Process -Force");
   expect(utils).toContain("Server Core|ServerCore");
   expect(utils).toContain("Existing RDS and console sessions apply them when each user signs out and back in.");
-  expect(ui).toContain("Set-AllUserExplorerDword");
+  // Taskbar choices reach other profiles only through the all-users scope.
+  expect(utils).toContain("return Set-AllUserExplorerDword");
+  expect(ui).toContain("Set-UserExplorerDword");
+  expect(ui).not.toContain("Set-AllUserExplorerDword");
+  expect(ui).not.toMatch(/Restart-Explorer -AllUsers\s*$/m);
   expect(ui).toContain("Test-ExplorerShellAvailable");
   expect(ui).toContain("unavailable on Windows Server Core");
   expect(ui).toContain("Taskbar Debloat requires Explorer Desktop Experience");

@@ -18,6 +18,8 @@ use tauri::{AppHandle, Emitter};
 mod activity;
 #[path = "usb_observation.rs"]
 mod observation;
+#[path = "usb_poll_decision.rs"]
+mod poll_decision;
 
 const TIMELINE_CAP: usize = 200;
 static BASIC_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -27,6 +29,7 @@ static BASIC_TASK: OnceLock<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>
 static BASIC_LOADED: OnceLock<Mutex<bool>> = OnceLock::new();
 static BASIC_CURRENT_KEYS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 static BASIC_HEALTH: OnceLock<Mutex<BasicMonitorHealth>> = OnceLock::new();
+static BASIC_POLL_MEMORY: Mutex<VolumePollMemory> = Mutex::new(VolumePollMemory::new());
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +65,7 @@ impl Default for BasicTimeline {
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BasicIdentity {
     key: String,
@@ -101,6 +104,35 @@ struct BasicSession {
     volume_letter: Option<String>,
     #[serde(default)]
     attached_at_estimated: bool,
+}
+
+/// What the previous poll saw, so the expensive volume query can be skipped when nothing changed.
+struct VolumePollMemory {
+    identities: BTreeMap<String, BasicIdentity>,
+    drive_mask: u32,
+    volume_query_failed: bool,
+}
+
+impl VolumePollMemory {
+    const fn new() -> Self {
+        Self {
+            identities: BTreeMap::new(),
+            drive_mask: 0,
+            volume_query_failed: false,
+        }
+    }
+}
+
+fn logical_drive_mask() -> u32 {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLogicalDrives takes no arguments and only reads system state.
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
 }
 
 #[derive(Clone, Default, serde::Serialize)]
@@ -422,7 +454,6 @@ fn basic_identity(row: BasicPnpRow) -> Option<BasicIdentity> {
     };
     let class = row.class.unwrap_or_default().to_ascii_uppercase();
     let service = row.service.unwrap_or_default().to_ascii_uppercase();
-    let usb_storage_service = wincmd_shared::command_strings::join_parts(&["USB~", "STOR~"]);
     Some(BasicIdentity {
         key: format!("USB:{vid}:{pid}:{stable_serial}"),
         vid,
@@ -431,7 +462,7 @@ fn basic_identity(row: BasicPnpRow) -> Option<BasicIdentity> {
         is_hid: bus == "HID" || class.contains("HID") || service.contains("HID"),
         is_mass_storage: class.contains("DISK")
             || class.contains("STORAGE")
-            || service.contains(&usb_storage_service)
+            || service.contains("USBSTOR")
             || service.contains("UASPSTOR"),
         instance_id,
         pnp_status: row.status.unwrap_or_default(),
@@ -590,28 +621,53 @@ async fn basic_poll(app: &AppHandle, first_poll: bool) -> Result<(), String> {
             return Err(safe);
         }
     };
-    let volumes = observation::volumes().await;
+    let current: BTreeMap<String, BasicIdentity> = devices
+        .into_iter()
+        .map(|device| (device.key.clone(), device))
+        .collect();
+    // Sampled before the query so a drive letter that appears mid-query is seen next tick.
+    let drive_mask = logical_drive_mask();
+    let query_volumes = {
+        let memory = BASIC_POLL_MEMORY.lock().unwrap();
+        poll_decision::should_query_volumes(
+            &memory.identities,
+            &current,
+            memory.drive_mask,
+            drive_mask,
+            memory.volume_query_failed,
+            first_poll,
+        )
+    };
+    let volumes = if query_volumes {
+        Some(observation::volumes().await)
+    } else {
+        None
+    };
     let now = epoch();
     let started_at = basic_health()
         .lock()
         .unwrap()
         .monitor_started_at
         .unwrap_or(now);
-    let current: BTreeMap<String, BasicIdentity> = devices
-        .into_iter()
-        .map(|device| (device.key.clone(), device))
-        .collect();
 
     let (attached, detached) = {
         let mut state = basic_state().lock().unwrap();
         let changes = apply_basic_snapshot(&mut state, &current, now, started_at, first_poll);
-        if let Ok(volumes) = &volumes {
+        if let Some(Ok(volumes)) = &volumes {
             activity::observe_mounts(&mut state, &current, volumes, now, started_at);
         }
         changes
     };
 
     *basic_current_keys().lock().unwrap() = current.keys().cloned().collect();
+    {
+        let mut memory = BASIC_POLL_MEMORY.lock().unwrap();
+        memory.identities = current;
+        if let Some(result) = &volumes {
+            memory.drive_mask = drive_mask;
+            memory.volume_query_failed = result.is_err();
+        }
+    }
     let snapshot = basic_state().lock().unwrap().clone();
     let merged = persist_basic_timeline(&snapshot, true).inspect_err(|_| {
         set_monitor_error(monitor_failure(
@@ -622,7 +678,7 @@ async fn basic_poll(app: &AppHandle, first_poll: bool) -> Result<(), String> {
     })?;
     *basic_state().lock().unwrap() = merged;
     clear_monitor_error(now);
-    if volumes.is_err() {
+    if matches!(volumes, Some(Err(_))) {
         set_monitor_error(monitor_failure(
             "volume_query_failed",
             "USB presence was observed, but Windows could not resolve mounts.",
@@ -672,6 +728,7 @@ pub async fn start_usb_monitor(app: AppHandle) -> Result<Value, String> {
     }
     basic_current_keys().lock().unwrap().clear();
     basic_state().lock().unwrap().observed_mounts.clear();
+    *BASIC_POLL_MEMORY.lock().unwrap() = VolumePollMemory::new();
 
     if let Err(error) = basic_poll(&app, true).await {
         BASIC_RUNNING.store(false, Ordering::SeqCst);
@@ -683,6 +740,7 @@ pub async fn start_usb_monitor(app: AppHandle) -> Result<Value, String> {
     let task_app = app.clone();
     let task = tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(3));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ticker.tick().await;
         while BASIC_RUNNING.load(Ordering::SeqCst) {
             if let Err(error) = basic_poll(&task_app, false).await {
@@ -1046,6 +1104,111 @@ pub async fn clear_usb_autosandbox_recent() -> Result<Value, String> {
     dispatch_paid("clear_usb_autosandbox_recent", "USB Guard", Value::Null).await
 }
 
+/// The setting as registry locks name it: a path in the settings document.
+const POLICY_BLOCK_SETTING: &str = "ideal.privacy.usbSecurity.policyBlockEnabled";
+
+/// Managed configuration names locked paths with or without the leading `ideal`.
+fn lock_path_covers(lock: &str) -> bool {
+    let strip = |path: &'static str| path.strip_prefix("ideal.").unwrap_or(path);
+    let setting = strip(POLICY_BLOCK_SETTING);
+    let lock = lock.strip_prefix("ideal.").unwrap_or(lock);
+    lock.is_empty()
+        || lock == "ideal"
+        || setting
+            .strip_prefix(lock)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// A lock keeps a value: the forced one, else the recorded one. Only a change
+/// away from that value is refused, so a lock cannot trap a block it never asked
+/// for, and a lock that asks for the block still lets it be turned on.
+fn lock_refuses(enabling: bool, forced: Option<bool>, recorded: bool) -> bool {
+    forced.unwrap_or(recorded) != enabling
+}
+
+/// Checked before forwarding, because Windows changes before anything is saved.
+/// Returns the recorded preference.
+fn refuse_locked_policy_block(enabling: bool) -> Result<bool, String> {
+    let settings = crate::settings::read_settings()?;
+    let recorded = settings.ideal.privacy.usb_security.policy_block_enabled == Some(true);
+    let refusal = "Windows policy blocking for USB is managed by your administrator.";
+    let registry = crate::gpo_policy::refuse_if_locked(POLICY_BLOCK_SETTING);
+    let mut forced = None;
+    if let Err(message) = &registry {
+        let state = crate::gpo_policy::is_setting_locked(POLICY_BLOCK_SETTING);
+        if !state.confirmed {
+            return Err(message.clone());
+        }
+        forced = state.value.and_then(|value| value.as_bool());
+    }
+    let locked = registry.is_err()
+        || settings
+            .policy
+            .locked_paths
+            .iter()
+            .any(|lock| lock_path_covers(lock));
+    if locked && lock_refuses(enabling, forced, recorded) {
+        return Err(registry.err().unwrap_or_else(|| refusal.to_string()));
+    }
+    Ok(recorded)
+}
+
+/// Remember whether the block was asked for, for when Pro cannot be asked. This
+/// is a record of what happened, so it is written past the settings lock.
+fn record_policy_block(enabled: bool) -> Result<(), String> {
+    crate::settings::patch_settings(json!({
+        "ideal": { "privacy": { "usbSecurity": { "policyBlockEnabled": enabled } } }
+    }))
+    .map(|_| ())
+}
+
+/// Experimental: also block removable disks by Windows policy. The setting and
+/// the registry work live in Pro; this forwards and keeps the record.
+#[tauri::command]
+pub async fn set_usb_policy_block(enabled: bool) -> Result<Value, String> {
+    if !enabled {
+        return stop_usb_policy_block().await;
+    }
+    crate::license::require_paid("USB Guard")?;
+    let was_recorded = refuse_locked_policy_block(true)?;
+    // Recorded first, so a block is never on without the lapse path knowing.
+    record_policy_block(true)?;
+    let result = dispatch_paid(
+        "set_usb_policy_block",
+        "USB Guard",
+        json!({ "enabled": true }),
+    )
+    .await;
+    // Forget it again only when Pro confirms nothing is on: a timed-out request
+    // may still have applied.
+    if result.is_err() && !was_recorded {
+        let status = usb_policy_block_status().await;
+        if status.is_ok_and(|status| status["policyBlock"] == false) {
+            let _ = record_policy_block(false);
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn stop_usb_policy_block() -> Result<Value, String> {
+    // An administrator's lock holds while the licence does. Without one the
+    // block can always be lifted, so it never outlives the licence.
+    if crate::license::has_paid_entitlement() {
+        refuse_locked_policy_block(false)?;
+    }
+    let result = dispatch_cleanup("stop_usb_policy_block").await?;
+    // Already lifted: a stale record only causes a harmless retry later.
+    if let Err(error) = record_policy_block(false) {
+        crate::log_message("warn", &format!("[UsbPolicyBlock] record failed: {error}"));
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn usb_policy_block_status() -> Result<Value, String> {
+    dispatch_paid("usb_policy_block_status", "USB Guard", Value::Null).await
+}
 #[tauri::command]
 pub async fn block_usb_device(args: Value) -> Result<Value, String> {
     activity::control("Set-UsbDeviceBlock", "block", args).await
@@ -1086,6 +1249,39 @@ mod tests {
 
     fn current(key: &str) -> BTreeMap<String, BasicIdentity> {
         BTreeMap::from([(key.to_string(), identity(key, "USB drive"))])
+    }
+
+    #[test]
+    fn a_lock_refuses_only_a_change_away_from_the_value_it_keeps() {
+        // Forced off, or locked while off: cannot be turned on, can be lifted.
+        assert!(lock_refuses(true, Some(false), false));
+        assert!(!lock_refuses(false, Some(false), true));
+        assert!(lock_refuses(true, None, false));
+        assert!(!lock_refuses(false, None, false));
+        // Forced on, or locked while on: can be turned on, not off.
+        assert!(!lock_refuses(true, Some(true), false));
+        assert!(lock_refuses(false, Some(true), false));
+        assert!(lock_refuses(false, None, true));
+    }
+
+    #[test]
+    fn a_managed_lock_covers_the_setting_with_or_without_the_ideal_prefix() {
+        for lock in [
+            "privacy.usbSecurity.policyBlockEnabled",
+            "ideal.privacy.usbSecurity",
+            "privacy",
+            "ideal",
+            "",
+        ] {
+            assert!(lock_path_covers(lock), "{lock}");
+        }
+        for lock in [
+            "privacy.usbSecurity.monitorEnabled",
+            "privacy.usb",
+            "app.persona",
+        ] {
+            assert!(!lock_path_covers(lock), "{lock}");
+        }
     }
 
     #[test]

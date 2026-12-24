@@ -58,6 +58,16 @@ fn verify_component_with(
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(part)
         .map_err(|_| PeerAuthError::IdentityUnavailable)?;
+    // The path check above can race a swap; the opened object cannot.
+    if file
+        .metadata()
+        .map_err(|_| PeerAuthError::IdentityUnavailable)?
+        .file_attributes()
+        & 0x400
+        != 0
+    {
+        return Err(PeerAuthError::PathNotAllowed);
+    }
     inspect(file.as_raw_handle())
 }
 

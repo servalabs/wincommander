@@ -1,3 +1,6 @@
+import { areUpdatesManagedByIt } from "../../lib/rolloutPolicy";
+import { useRolloutAccess } from "../../lib/rolloutStore";
+import UpdatesManagedByIt from "../UpdatesManagedByIt";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
@@ -107,9 +110,11 @@ export default function VersionManagementCard() {
         }
     }, []);
 
+    const rollout = useRolloutAccess();
+    const updatesManagedByIt = areUpdatesManagedByIt(rollout);
     useEffect(() => {
-        void refreshVersions();
-    }, [refreshVersions]);
+        if (!updatesManagedByIt) void refreshVersions();
+    }, [refreshVersions, updatesManagedByIt]);
 
     const freeCompare = compareVersions(freeLatest, freeCurrent);
     const freeNeedsUpdate = freeCompare === 1;
@@ -138,6 +143,14 @@ export default function VersionManagementCard() {
             setChannelChanging(false);
         }
     };
+
+    if (updatesManagedByIt) {
+        return (
+            <SectionCard title="Versions & Updates" icon="download" className="version-management-card">
+                <UpdatesManagedByIt />
+            </SectionCard>
+        );
+    }
 
     return (
         <SectionCard

@@ -20,6 +20,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { buildContentQueryArgs, contentHitToDisplayRow } from "@/lib/contentSearch";
 import type { ContentDisplayRow } from "@/lib/contentSearch";
 import type { ContentHit } from "@/types/wincmd-search";
+import { buildIndexQuery, indexFilterTokens } from "@/lib/fileIndexSearch";
+import { searchFileNames } from "./useFileSearchEngine";
 import { formatFileSearchError, isDirectoryResult, requireCompleteEmptySearch, sfExtOf } from "@/lib/fileNameSearch";
 import type { SearchResponse, SearchResult } from "@/lib/fileNameSearch";
 import { resolveMotionDisabled } from "@/lib/motionPolicy";
@@ -267,16 +269,40 @@ function builtinMatches(termLower: string): BrowseResult[] {
     }));
 }
 
-function fetchNames(plan: EverythingPlan, limit: number, extra?: string): Promise<SearchResponse> {
+// `term` is the user's raw text. The index gets it unchanged; only the
+// Everything path uses the wildcard-wrapped tokens already in the plan. A browse
+// (no term) stays on Everything: the index has no most-recently-modified order.
+type NameFetcher = (
+  plan: EverythingPlan,
+  limit: number,
+  extra?: string,
+  term?: string,
+  isCancelled?: () => boolean,
+) => Promise<SearchResponse>;
+
+function fetchNames(
+  plan: EverythingPlan,
+  limit: number,
+  extra?: string,
+  term?: string,
+  isCancelled?: () => boolean,
+): Promise<SearchResponse> {
   const tokens = extra ? [...plan.tokens, extra] : plan.tokens;
-  return invoke<SearchResponse>("search_everything", {
-    // `tokens` wins over `query` in the backend; the empty string keeps the
-    // required parameter satisfied without ever being parsed.
-    query: "",
+  const filters = term && !plan.isBrowse ? indexFilterTokens(tokens) : null;
+  return searchFileNames({
+    indexQuery: filters === null ? null : buildIndexQuery(term ?? "", filters),
     maxResults: limit,
-    tokens,
-    sort: plan.sort,
     scopePath: plan.scopePath,
+    everythingArgs: {
+      // `tokens` wins over `query` in the backend; the empty string keeps the
+      // required parameter satisfied without ever being parsed.
+      query: "",
+      maxResults: limit,
+      tokens,
+      sort: plan.sort,
+      scopePath: plan.scopePath,
+    },
+    isCancelled,
   });
 }
 
@@ -299,7 +325,7 @@ function synthesizeRow(path: string): BrowseResult {
 }
 
 /** The empty-box list: recency from the index, led by what the user opens. */
-export async function fetchBrowse(plan: EverythingPlan, filtered: boolean, fetch = fetchNames): Promise<BrowseResult[]> {
+export async function fetchBrowse(plan: EverythingPlan, filtered: boolean, fetch: NameFetcher = fetchNames): Promise<BrowseResult[]> {
   const resp = await fetch(plan, BROWSE_FETCH);
   const rows: BrowseResult[] = resp.results.filter((r) => !isNoisePath(r.full_path));
   requireCompleteEmptySearch(resp, rows.length);
@@ -329,6 +355,8 @@ export interface MatchPage {
   rows: BrowseResult[];
   /** True when the compact shortcut intentionally hides confirmed matches. */
   hasMore: boolean;
+  /** Engine that answered the primary request. */
+  source?: SearchResponse["source"];
 }
 
 /**
@@ -336,7 +364,12 @@ export interface MatchPage {
  * compact, but it must retain the provider's continuation signal so a search
  * with more matches can always open the complete Search Files panel.
  */
-export async function fetchMatchPage(plan: EverythingPlan, term: string, fetch = fetchNames): Promise<MatchPage> {
+export async function fetchMatchPage(
+  plan: EverythingPlan,
+  term: string,
+  fetch: NameFetcher = fetchNames,
+  isCancelled?: () => boolean,
+): Promise<MatchPage> {
   const termLower = term.toLowerCase();
   const boost = appsBoostApplies(plan);
   // The overlay previously launched three es.exe requests on every settled
@@ -347,13 +380,13 @@ export async function fetchMatchPage(plan: EverythingPlan, term: string, fetch =
   // genuinely sparse. The primary request must succeed: its failure is an
   // unavailable search, not evidence that no files match. Supplemental ranking
   // requests remain best-effort after a successful primary search.
-  const sorted = await fetch(plan, MATCH_FETCH);
+  const sorted = await fetch(plan, MATCH_FETCH, undefined, term, isCancelled);
   requireCompleteEmptySearch(sorted);
   const needsRecovery = sorted.results.length < MATCH_SHOW;
   const [apps, unsorted] = needsRecovery
     ? await Promise.all([
-      boost ? fetch(plan, 30, APP_EXT_TOKEN).catch(() => EMPTY_SEARCH_RESPONSE) : Promise.resolve<SearchResponse>(EMPTY_SEARCH_RESPONSE),
-      fetch({ ...plan, sort: undefined }, MATCH_FETCH).catch(() => EMPTY_SEARCH_RESPONSE),
+      boost ? fetch(plan, 30, APP_EXT_TOKEN, term, isCancelled).catch(() => EMPTY_SEARCH_RESPONSE) : Promise.resolve<SearchResponse>(EMPTY_SEARCH_RESPONSE),
+      fetch({ ...plan, sort: undefined }, MATCH_FETCH, undefined, term, isCancelled).catch(() => EMPTY_SEARCH_RESPONSE),
     ])
     : [EMPTY_SEARCH_RESPONSE, EMPTY_SEARCH_RESPONSE];
   // ONE pool, sorted ONCE below — not two independently-sorted arrays
@@ -394,6 +427,7 @@ export async function fetchMatchPage(plan: EverythingPlan, term: string, fetch =
     merged.push(row);
   }
   return {
+    source: sorted.source,
     rows: merged.slice(0, MATCH_SHOW),
     // `total` is deliberately not trusted: it cannot account for rows hidden
     // by the per-result privacy check. The verified page signal and the
@@ -407,7 +441,7 @@ export async function fetchMatchPage(plan: EverythingPlan, term: string, fetch =
 }
 
 /** Existing pure-test seam for callers that only need the visible preview. */
-export async function fetchMatches(plan: EverythingPlan, term: string, fetch = fetchNames): Promise<BrowseResult[]> {
+export async function fetchMatches(plan: EverythingPlan, term: string, fetch: NameFetcher = fetchNames): Promise<BrowseResult[]> {
   return (await fetchMatchPage(plan, term, fetch)).rows;
 }
 
@@ -555,12 +589,14 @@ export function useChipSearch(active: boolean, blockSearch?: ChipSearchBlocker):
       }
       setIsSearching(true);
       void (async () => {
+        let fromIndex = false;
         try {
           const page = plan.isBrowse
             ? { rows: await fetchBrowse(plan, searchState.chips.length > 0), hasMore: false }
-            : await fetchMatchPage(plan, jump.term);
+            : await fetchMatchPage(plan, jump.term, undefined, () => !live());
           await refreshSearchPrivacy(true);
           if (!live()) return;
+          fromIndex = page.source === "index";
           const visible = page.rows.filter((row) => mayShowSearchPath(row.full_path));
           setPrimary(visible);
           setHasMore(page.hasMore);
@@ -581,7 +617,8 @@ export function useChipSearch(active: boolean, blockSearch?: ChipSearchBlocker):
         // The count is a second, slower round-trip that must never gate the
         // rows. With no tokens at all it would report "every file on this PC",
         // which is noise rather than information.
-        if (!live() || plan.tokens.length === 0) {
+        // The count command is Everything-only; an index answer reports has_more instead.
+        if (!live() || plan.tokens.length === 0 || fromIndex) {
           if (live()) setTotalCount(null);
           return;
         }

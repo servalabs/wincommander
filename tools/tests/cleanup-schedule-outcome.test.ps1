@@ -13,14 +13,14 @@ $oldProgramData = $env:ProgramData; $oldLocalAppData = $env:LOCALAPPDATA
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('wc-outcome-fixture-' + [guid]::NewGuid())
 try {
     $env:ProgramData = Join-Path $tempRoot 'program'; $env:LOCALAPPDATA = Join-Path $tempRoot 'local'
-    $script:SystemMaintenanceTaskPath = '\System Maintenance\'
+    $script:AutoEraseTaskPath = '\WinCommander\'
     $scripts = Join-Path $env:ProgramData 'WinCommander\auto-erase\scripts'
     $state = Join-Path $env:LOCALAPPDATA 'WinCommander\auto-erase'
     New-Item -ItemType Directory -Path $scripts, $state -Force | Out-Null
     $payload = Join-Path $scripts 'dnsCache.user-test.ps1'
     [IO.File]::WriteAllText($payload, "`$categoryId = 'dnsCache'`n`$scopeKey = 'user-test'`n")
     $receipt = Join-Path $state 'dnsCache.user-test.result.json'
-    $task = [pscustomobject]@{ TaskPath = '\System Maintenance\'; TaskName = 'SM-U-08-TEST'; Actions = @([pscustomobject]@{ Arguments = "-NoProfile -File `"$payload`"" }) }
+    $task = [pscustomobject]@{ TaskPath = '\WinCommander\'; TaskName = 'SM-U-08-TEST'; Actions = @([pscustomobject]@{ Arguments = "-NoProfile -File `"$payload`"" }) }
     $identity = @{ categoryId = 'dnsCache'; ownerSid = 'S-1-5-21-1'; taskName = 'SM-U-08-TEST' }
     $result = @{ attemptedUtc = [DateTime]::UtcNow.AddSeconds(1).ToString('o'); success = $true; removed = 2; deferred = 0; failed = 0; intervalMinutes = 60 }
     [IO.File]::WriteAllText($receipt, ($result | ConvertTo-Json -Compress))
@@ -74,7 +74,7 @@ try {
     $systemReceipt = Join-Path $systemState 'dnsCache.system.result.json'
     $result.attemptedUtc = [DateTime]::UtcNow.AddSeconds(1).ToString('o')
     [IO.File]::WriteAllText($systemReceipt, ($result | ConvertTo-Json -Compress))
-    $task.TaskPath = '\System Maintenance\'; $task.Actions[0].Arguments = "-File `"$systemPayload`""
+    $task.TaskPath = '\WinCommander\'; $task.Actions[0].Arguments = "-File `"$systemPayload`""
     $identity.ownerSid = 'S-1-5-18'
     if (-not (Get-AutoEraseRecordedOutcome $task $identity 'S-1-5-21-1' 60)) { throw 'A matching system outcome was not returned.' }
     $identity.ownerSid = 'S-1-5-21-1'

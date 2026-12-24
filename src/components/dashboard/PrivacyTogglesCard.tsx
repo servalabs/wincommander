@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Camera, CameraOff, Mic, MicOff, Globe, GlobeLock } from "lucide-react";
 import RadarControlStrip from "./RadarControlStrip";
 import BluetoothControl from "./BluetoothControl";
@@ -23,7 +24,7 @@ interface PrivacyTogglesCardProps {
  * on the left; Public IP + DNS readouts live near the radar). Each is its own
  * independent toggle.
  */
-export default function PrivacyTogglesCard({
+function PrivacyTogglesCard({
   cameraBlocked = null,
   cameraPresence = "unknown",
   cameraMixed = false,
@@ -96,3 +97,5 @@ export default function PrivacyTogglesCard({
     </div>
   );
 }
+
+export default memo(PrivacyTogglesCard);

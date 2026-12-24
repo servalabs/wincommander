@@ -200,14 +200,8 @@ pub(crate) fn reveal_elevated_primary(executable: &std::path::Path) -> bool {
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
-/// Background duplicates must not ask Scheduler for a fresh elevated GUI.
-pub fn is_background_duplicate(args: &[String]) -> bool {
-    if !args
-        .iter()
-        .any(|arg| arg == "--autostart" || arg == "--minimized")
-    {
-        return false;
-    }
+/// Another instance (any account) already owns this session's lock.
+pub(crate) fn primary_running() -> bool {
     let name = encode_wide(&instance_object_name(current_session_id(), "lock"));
     let handle = unsafe { OpenMutexW(0x00100000, 0, name.as_ptr()) }; // SYNCHRONIZE
     if handle.is_null() {
@@ -217,15 +211,27 @@ pub fn is_background_duplicate(args: &[String]) -> bool {
     true
 }
 
+/// The update relaunch counts as automatic: beside a live primary it must
+/// neither prompt nor reveal, or one update would surface a second copy.
+fn is_automatic_launch_marker(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--autostart" | "--minimized" | crate::startup_elevation::AFTER_UPDATE_FLAG
+    )
+}
+
+/// Background duplicates must not ask Scheduler for a fresh elevated GUI.
+pub fn is_background_duplicate(args: &[String]) -> bool {
+    args.iter().any(|arg| is_automatic_launch_marker(arg)) && primary_running()
+}
+
 fn duplicate_forward_arguments(args: &[String]) -> Option<Vec<String>> {
-    let background = args
-        .iter()
-        .any(|arg| arg == "--autostart" || arg == "--minimized");
+    let background = args.iter().any(|arg| is_automatic_launch_marker(arg));
     let meaningful: Vec<_> = args
         .iter()
         .skip(1)
         .filter(|arg| {
-            !matches!(arg.as_str(), "--autostart" | "--minimized")
+            !is_automatic_launch_marker(arg)
                 && !(background && arg.as_str() == "--elevated-relaunch")
         })
         .cloned()
@@ -506,7 +512,9 @@ fn focus_preserved_primary(sid: u32, pid: Option<u32>) -> bool {
 }
 
 fn read_calculator_lock() -> Option<bool> {
-    crate::settings::read_startup_calculator_lock(std::time::Duration::from_secs(2))
+    // A cold elevated child can need far more than 2 s for the settings read;
+    // a timeout here silently keeps the non-elevated primary.
+    crate::settings::read_startup_calculator_lock(std::time::Duration::from_secs(15))
 }
 
 fn calculator_allows_elevation_handoff(calculator_lock: Option<bool>) -> bool {
@@ -1078,6 +1086,20 @@ mod resolve_context_menu_event_tests {
             duplicate_forward_arguments(&["app.exe".into(), "--scrub".into(), "file.txt".into()]),
             Some(vec!["--scrub".into(), "file.txt".into()])
         );
+    }
+
+    #[test]
+    fn update_relaunch_beside_a_running_primary_neither_reveals_nor_hands_off() {
+        for args in [
+            vec!["app.exe".to_string(), "--after-update".into()],
+            vec![
+                "app.exe".to_string(),
+                "--elevated-relaunch".into(),
+                "--after-update".into(),
+            ],
+        ] {
+            assert_eq!(duplicate_forward_arguments(&args), None);
+        }
     }
 
     #[test]

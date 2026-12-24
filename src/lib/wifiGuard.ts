@@ -1,5 +1,10 @@
 import type { WifiGuardBaselineEntry } from '../types/settings';
 
+/** The guard should run: the stored switch is on, or policy (EnforceWifiGuard) forces it on. Policy never rewrites the stored switch. */
+export function isWifiGuardWanted(storedEnabled: boolean | null | undefined, enforcedByPolicy: boolean): boolean {
+  return storedEnabled === true || enforcedByPolicy;
+}
+
 export function wifiBaselineIdentity(entries: WifiGuardBaselineEntry[]): string {
   return JSON.stringify(entries.map((entry) => JSON.stringify([
     entry.ssidHex ?? null, entry.ssid, [...entry.bssids].map((value) => value.toLowerCase()).sort(),

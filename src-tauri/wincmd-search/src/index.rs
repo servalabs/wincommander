@@ -40,7 +40,10 @@ use crate::types::{ContentHit, ContentQuery, DocId, DocProps, FileMeta, MatchKin
 /// N digits matches. Existing installs re-index once to backfill the new
 /// prefix postings for already-extracted documents.
 // v7: nanosecond modification stamps support bounded incremental reconciliation.
-const SCHEMA_VERSION: &str = "7";
+// v8: `body` is indexed only; a short stored `preview` (plus `body_len`) serves
+// snippets and previews. Existing installs rebuild once, which also reclaims
+// dead segments written by older builds.
+const SCHEMA_VERSION: &str = "8";
 const SCHEMA_VERSION_FILE: &str = "schema.version";
 
 /// Wraps a tantivy `Index` with typed field handles.
@@ -48,7 +51,7 @@ pub struct ContentIndex {
     pub index: Index,
     /// Shared, long-lived reader. Rebuilding a reader per query cost ~11 ms;
     /// this one is kept current by `commit()` calling `reload()`.
-    reader: IndexReader,
+    pub(crate) reader: IndexReader,
     pub f_doc_id: tantivy::schema::Field,
     pub f_path: tantivy::schema::Field,
     pub f_name: tantivy::schema::Field,
@@ -63,6 +66,16 @@ pub struct ContentIndex {
     pub f_tags: tantivy::schema::Field,
     pub f_doc_title: tantivy::schema::Field,
     pub(crate) f_revision_ns: tantivy::schema::Field,
+    /// Stored prefix of the body (`limits::PREVIEW_MAX_BYTES`); the body itself is not stored.
+    pub f_preview: tantivy::schema::Field,
+    /// Byte length of the full indexed body, to tell whether `preview` is complete.
+    pub f_body_len: tantivy::schema::Field,
+    pub(crate) budget: std::sync::Mutex<Option<std::sync::Arc<crate::budget::BudgetRuntime>>>,
+    pub(crate) dir: PathBuf,
+    /// Set only for an ordinary writable index; encrypted layouts are never swept.
+    pub(crate) sweep_dir: Option<PathBuf>,
+    pub(crate) swept: std::sync::atomic::AtomicBool,
+    pub(crate) gc_pending: std::sync::atomic::AtomicBool,
 }
 
 impl ContentIndex {
@@ -152,12 +165,20 @@ impl ContentIndex {
         // fallback path, mirroring mtime.
         let f_size = sb.add_u64_field("size", INDEXED | STORED | FAST);
         let f_title = sb.add_text_field("title", code_text.clone());
-        let f_body = sb.add_text_field("body", code_text.clone());
+        // Full text is searchable but not stored: the stored copy was ~65% of the index.
+        let body_indexed = TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default()
+                .set_tokenizer(CODE_TOKENIZER)
+                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        );
+        let f_body = sb.add_text_field("body", body_indexed);
         let f_name_lc = sb.add_text_field("name_lc", raw_lc_text);
         let f_author = sb.add_text_field("author", code_text.clone());
         let f_tags = sb.add_text_field("tags", code_text.clone());
         let f_doc_title = sb.add_text_field("doc_title", code_text);
         let f_revision_ns = sb.add_u64_field("revision_ns", STORED);
+        let f_preview = sb.add_text_field("preview", TextOptions::default().set_stored());
+        let f_body_len = sb.add_u64_field("body_len", STORED);
         let schema = sb.build();
 
         let open_plain = || -> Result<Index> {
@@ -216,7 +237,7 @@ impl ContentIndex {
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
 
-        Ok(Self {
+        let this = Self {
             index,
             reader,
             f_doc_id,
@@ -233,12 +254,26 @@ impl ContentIndex {
             f_tags,
             f_doc_title,
             f_revision_ns,
-        })
+            f_preview,
+            f_body_len,
+            budget: Default::default(),
+            dir: dir.to_path_buf(),
+            sweep_dir: (protected.is_none() && !read_only).then(|| dir.to_path_buf()),
+            swept: Default::default(),
+            gc_pending: Default::default(),
+        };
+        this.sweep_at_open();
+        Ok(this)
     }
 
-    /// Acquire an `IndexWriter` with a 50 MB heap.
+    /// Acquire an `IndexWriter`: two indexing threads and a 50 MB heap, or one thread
+    /// and the minimum heap under a small budget (each flush writes a segment).
     pub fn writer(&self) -> Result<IndexWriter> {
-        Ok(self.index.writer(50_000_000)?)
+        let small_budget = self.budget_runtime().is_some_and(|rt| rt.cap() < 256 << 20);
+        let (threads, heap) = if small_budget { (1, 15_000_000) } else { (2, 50_000_000) };
+        let writer = self.index.writer_with_num_threads(threads, heap)?;
+        self.prepare_writer(&writer);
+        Ok(writer)
     }
 
     /// Index (or re-index) a single file.
@@ -272,6 +307,13 @@ impl ContentIndex {
         props: &DocProps,
         revision_ns: u64,
     ) -> Result<()> {
+        // A full budget refuses new files before anything is deleted or added.
+        let body = crate::limits::char_prefix(body, crate::limits::body_cap(&meta.ext));
+        let preview = crate::limits::char_prefix(body, crate::limits::PREVIEW_MAX_BYTES);
+        let growth = crate::budget::estimate_growth(body.len(), preview.len());
+        if !self.admit(meta.doc_id, growth) {
+            return Ok(());
+        }
         // Persist the extraction's observed stamp, never a newer unextracted revision.
         let term = tantivy::Term::from_field_u64(self.f_doc_id, meta.doc_id);
         writer.delete_term(term);
@@ -292,6 +334,8 @@ impl ContentIndex {
             self.f_size      => meta.size,
             self.f_title     => title,
             self.f_body      => body,
+            self.f_preview   => preview,
+            self.f_body_len  => body.len() as u64,
             // Analyzer lowercases; feed the raw name.
             self.f_name_lc   => meta.name.as_str(),
             // Empty strings are fine to index — most files have no metadata.
@@ -300,6 +344,10 @@ impl ContentIndex {
             self.f_doc_title => props.doc_title.as_str(),
             self.f_revision_ns => revision_ns,
         ))?;
+        // Queued data must reach disk before the estimate outgrows the headroom.
+        if self.note_pending(crate::budget::estimate_growth(body.len(), preview.len())) {
+            self.commit(writer)?;
+        }
         Ok(())
     }
 
@@ -309,12 +357,24 @@ impl ContentIndex {
         writer.delete_term(term);
     }
 
+    /// Remove the document stored for `path`. Unlike `delete`, this does not
+    /// depend on hashing a path that may no longer exist on disk.
+    pub fn delete_path(&self, writer: &mut IndexWriter, path: &Path) {
+        writer.delete_term(Term::from_field_text(self.f_path, &path.to_string_lossy()));
+        // Documents written by older versions of the watcher are keyed by raw-path hash.
+        self.delete(writer, crate::crawler::doc_id_for(path));
+    }
+
     /// Flush buffered writes to the index.
     pub fn commit(&self, writer: &mut IndexWriter) -> Result<()> {
         writer.commit()?;
         // Force the shared reader to the just-committed generation so searches
-        // and get_chunks see new/updated/deleted docs immediately.
+        // and get_chunks see new/updated/deleted docs immediately. Collection
+        // follows the reload: on Windows files still mapped by the old reader
+        // generation cannot be deleted.
         self.reader.reload()?;
+        let _ = self.reload_and_collect(writer);
+        self.after_commit(writer);
         Ok(())
     }
 
@@ -346,17 +406,17 @@ impl ContentIndex {
         let (text_terms, filters) = filters::parse_filters(&query.terms);
         let text_is_empty = text_terms.trim().is_empty();
 
-        let qp = QueryParser::for_index(
-            &self.index,
-            vec![
-                self.f_title,
-                self.f_body,
-                self.f_name,
-                self.f_author,
-                self.f_tags,
-                self.f_doc_title,
-            ],
-        );
+        let parse_fields = vec![
+            self.f_title,
+            self.f_body,
+            self.f_name,
+            self.f_author,
+            self.f_tags,
+            self.f_doc_title,
+        ];
+        // Every typed word must match; explicit OR / quotes / field: syntax still work.
+        let mut qp = QueryParser::for_index(&self.index, parse_fields);
+        qp.set_conjunction_by_default();
         let fetch = scoped_fetch(query.limit + query.offset, &query.roots);
 
         // `text_query` is the TEXT-only sub-query — used both for scoring
@@ -435,6 +495,21 @@ impl ContentIndex {
                     }
                 }
             }
+            // Last rungs, only for two or more words and decided on the whole
+            // ranking (not on this page's slice), so every page of one query
+            // runs in the same mode. All words first, then any word.
+            for occur in [Occur::Must, Occur::Should] {
+                if !top_docs.is_empty() {
+                    break;
+                }
+                if let Some(q) = words_query(&qp, &text_terms, occur) {
+                    let searched = self.filtered_query(q.box_clone(), &filters);
+                    top_docs = searcher.search(&searched, &TopDocs::with_limit(fetch).order_by_score())?;
+                    if !top_docs.is_empty() {
+                        text_query = Some(q);
+                    }
+                }
+            }
         } else if !filters.is_empty() {
             // Filters-only query (e.g. `ext:pdf` alone) — legal. Score
             // everything via AllQuery; `text_query` stays `None` since there's
@@ -477,7 +552,7 @@ impl ContentIndex {
             }
             let snippet = match &snippet_gen {
                 Some(sg) => {
-                    let mut snippet = sg.snippet_from_doc(&doc);
+                    let mut snippet = sg.snippet(&owned_str(&doc, self.f_preview));
                     // tantivy defaults highlights to <b>…</b>; the frontend splits on
                     // <mark> (and the ContentHit contract says <mark>). Emit <mark> so
                     // matches actually render highlighted instead of leaking literal
@@ -703,7 +778,7 @@ impl ContentIndex {
     /// "HTML-escaped snippet" contract breaks on files containing <, >, & or "
     /// (common in indexed source code).
     fn fallback_snippet(&self, doc: &TantivyDocument) -> String {
-        let body = owned_str(doc, self.f_body);
+        let body = owned_str(doc, self.f_preview);
         let prefix: String = body.chars().take(200).collect();
         let fallback = if prefix.trim().is_empty() {
             owned_str(doc, self.f_title)
@@ -826,6 +901,17 @@ fn has_unquoted_hyphen(text: &str) -> bool {
         }
     }
     false
+}
+
+/// One clause per plain word of `text`; `None` for fewer than two words, where
+/// these fallbacks would only repeat the earlier rungs.
+fn words_query(qp: &QueryParser, text: &str, occur: Occur) -> Option<Box<dyn Query>> {
+    let clauses: Vec<(Occur, Box<dyn Query>)> = sanitize_query(text)
+        .split_whitespace()
+        .filter_map(|word| qp.parse_query(word).ok())
+        .map(|query| (occur, query))
+        .collect();
+    (clauses.len() >= 2).then(|| Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>)
 }
 
 /// Replace every character tantivy's query grammar treats specially with a
@@ -1498,9 +1584,10 @@ mod tests {
     fn hyphenated_query_merges_sanitized_hits_even_when_raw_parse_is_non_empty() {
         // "budget-report" parses as `budget AND NOT report`. With a SECOND doc
         // that contains "budget" but not "report", the raw parse returns a
-        // non-empty hit set (that doc alone) — so the old zero-hit-only retry
-        // never fires, and the doc containing BOTH words stays silently
-        // excluded. The merge must surface both docs.
+        // non-empty hit set — so the old zero-hit-only retry never fires, and
+        // the doc containing BOTH words stays silently excluded. The merge must
+        // surface it. Words are all-required, so the budget-only doc no longer
+        // matches (it only did while multi-word queries were OR).
         let dir = TempDir::new().unwrap();
         let ci = ContentIndex::open_or_create(dir.path()).unwrap();
         let mut w = ci.writer().unwrap();
@@ -1528,11 +1615,7 @@ mod tests {
             names.contains(&"finance.txt"),
             "doc containing BOTH words must not stay excluded by the NOT-interpretation: {names:?}"
         );
-        assert!(
-            names.contains(&"other.txt"),
-            "doc matching the raw NOT-interpretation must still be present: {names:?}"
-        );
-        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.len(), 1, "a document with only one of the words must not match: {names:?}");
     }
 
     #[test]

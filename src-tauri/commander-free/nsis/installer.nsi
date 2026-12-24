@@ -2,7 +2,14 @@
 ; 8909f221d1515955fc843808032bdc5d62209c96, crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi.
 ; Upstream SHA-256: 20F4ECC730DEFB71F1342EAEAEC4021DF13BE3D843ABBA0EFFE88EA5835FA079.
 ; WinCommander change: keep existing NSIS installations in place on setup/reinstall.
+; WinCommander change: /UPDATE restores a missing shortcut that this installation never
+; offered before (see ShouldRestoreShortcut), instead of never creating one.
+; WinCommander change: /UPDATE never restores a shortcut while hide/Calculator mode is on.
 ; Tauri 2.12 utilities require Restart Manager and an absolute installed image path.
+; WinCommander change: with downgrades disabled, EarlyChecks refuses any older version in
+; every mode (/UPDATE, passive, silent), not only silent setups that showed the page.
+; WinCommander change: WebView2 setup is staged in a new admin-only directory and its
+; Microsoft signature is verified before it runs; the HKCU updater path is not trusted.
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -81,6 +88,7 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var WCShortcutsConcealed
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -432,9 +440,17 @@ Var AppStartMenuFolder
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW HideRunCheckboxOnUpdate
 !insertmacro MUI_PAGE_FINISH
 
+Function HideRunCheckboxOnUpdate
+  ; An update relaunches by itself; the checkbox would offer a second copy.
+  ${IfThen} $UpdateMode = 1 ${|} ShowWindow $mui.FinishPage.Run ${SW_HIDE} ${|}
+FunctionEnd
+
 Function RunMainBinary
+  ; An update relaunches from .onInstSuccess; launching here too would start a second copy.
+  ${IfThen} $UpdateMode = 1 ${|} Return ${|}
   !ifdef WC_EXPERIMENTAL_SEARCH_FENCE
     !insertmacro WC_RELEASE_SEARCH_BEFORE_LAUNCH
   !endif
@@ -546,6 +562,42 @@ FunctionEnd
 
 
 Section EarlyChecks
+  ; The reinstall page is skipped in passive and /UPDATE modes and never runs
+  ; silently, so it cannot be the downgrade gate. A signed older installer
+  ; served as an "update" must not replace a newer installed version.
+  !if "${ALLOWDOWNGRADES}" == "false"
+  ${If} $WixMode <> 1
+    ReadRegStr $R8 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ; A registry entry whose install is gone (folder deleted by hand) must not
+    ; block every older setup; only a copy that still exists can be downgraded.
+    ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" ""
+    StrCpy $R6 0
+    ${If} $R7 != ""
+      ${If} ${FileExists} "$R7\uninstall.exe"
+      ${OrIf} ${FileExists} "$R7\${MAINBINARYNAME}.exe"
+        StrCpy $R6 1
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 = 0
+      StrCpy $R8 ""
+    ${EndIf}
+    ${If} $R8 != ""
+      nsis_tauri_utils::SemverCompare "${VERSION}" $R8
+      Pop $R9
+      ${If} $R9 = -1
+        ${If} ${Silent}
+          System::Call 'kernel32::AttachConsole(i -1)i.r0'
+          ${If} $0 <> 0
+            System::Call 'kernel32::GetStdHandle(i -11)i.r0'
+            FileWrite $0 "WinCommander $R8 is installed; setup will not replace it with older version ${VERSION}.$\r$\n"
+          ${EndIf}
+        ${EndIf}
+        Abort "WinCommander $R8 is installed. This setup (${VERSION}) is older and will not replace it. Uninstall the newer version first."
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  !endif
+
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -581,33 +633,34 @@ Section WebView2
     ; Skip if updating
     ${If} $UpdateMode <> 1
       !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        !insertmacro WC_CREATE_PRIVATE_STAGING_DIR_OR_ABORT $7
         DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$7\MicrosoftEdgeWebview2Setup.exe"
         Pop $0
         ${If} $0 == "success"
           DetailPrint "$(webview2DownloadSuccess)"
         ${Else}
           DetailPrint "$(webview2DownloadError)"
+          RMDir /r "$7"
           Abort "$(webview2AbortError)"
         ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$7\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        !insertmacro WC_CREATE_PRIVATE_STAGING_DIR_OR_ABORT $7
+        File "/oname=$7\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$7\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+        !insertmacro WC_CREATE_PRIVATE_STAGING_DIR_OR_ABORT $7
+        File "/oname=$7\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        StrCpy $6 "$7\MicrosoftEdgeWebView2RuntimeInstaller.exe"
         Goto install_webview2
       !endif
 
@@ -615,8 +668,10 @@ Section WebView2
 
       install_webview2:
         DetailPrint "$(installingWebview2)"
-        ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+        ; $6 holds the path to the webview2 installer inside private directory $7
+        !insertmacro WC_VERIFY_MICROSOFT_SIGNATURE_OR_ABORT "$6" "$7"
+        ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
+        RMDir /r "$7"
         ${If} $1 = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
@@ -636,9 +691,13 @@ Section WebView2
           ${Else}
             ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
+          ; An elevated per-machine setup must not execute a path that the
+          ; signed-in user can write in HKCU.
+          !if "${INSTALLMODE}" != "perMachine"
           ${If} $R1 == ""
             ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
+          !endif
           ${If} $R1 != ""
             ; Chromium updater docs: https://source.chromium.org/chromium/chromium/src/+/main:docs/updater/user_manual.md
             ; Modified from "HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft EdgeWebView\ModifyPath"
@@ -751,6 +810,13 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; Written after the shortcut calls above, which read it. A later /UPDATE
+  ; then treats a missing shortcut as the user's choice.
+  ${If} $WCShortcutsConcealed <> 1
+    WriteRegDWORD SHCTX "${UNINSTKEY}" "StartMenuShortcutOffered" 1
+    WriteRegDWORD SHCTX "${UNINSTKEY}" "DesktopShortcutOffered" 1
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -762,6 +828,15 @@ Section Install
 SectionEnd
 
 Function .onInstSuccess
+  ; Every update relaunches once. The old process's /ARGS are dropped: its --elevated-relaunch
+  ; made the de-elevated copy exit at once, and a forwarded file verb would run again.
+  ${If} $UpdateMode = 1
+    !ifdef WC_EXPERIMENTAL_SEARCH_FENCE
+      !insertmacro WC_RELEASE_SEARCH_BEFORE_LAUNCH
+    !endif
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--after-update"
+    Return
+  ${EndIf}
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
@@ -870,6 +945,13 @@ Section Uninstall
       !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
+
+    ; Shortcuts carrying the edition label are not found by
+    ; the exact-name checks above. See WC_REMOVE_OWNED_EDITION_SHORTCUT.
+    !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$SMPROGRAMS\$AppStartMenuFolder"
+    !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$SMPROGRAMS"
+    !insertmacro WC_REMOVE_OWNED_EDITION_SHORTCUTS "$DESKTOP"
+    RMDir "$SMPROGRAMS\$AppStartMenuFolder"
   ${EndIf}
 
   ; Remove registry information for add/remove programs
@@ -935,6 +1017,42 @@ Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
 FunctionEnd
 
+; /UPDATE restores a missing shortcut only if no earlier setup offered it (an
+; install from before this marker, or one whose shortcut an uninstall removed)
+; and hide/Calculator mode has not parked it. The parked names match
+; shared_shortcuts_store.rs. In: $R1 = marker value, $R2 = parked file.
+; Out: $R3 = 1 to create the shortcut.
+Function ShouldRestoreShortcut
+  StrCpy $R3 0
+  ReadRegStr $R4 SHCTX "${UNINSTKEY}" "$R1"
+  ${If} $R4 == 1
+    Return
+  ${EndIf}
+  !insertmacro WC_LOAD_PROGRAMDATA_OR_ABORT "shortcut-restore"
+  ${If} ${FileExists} "$R5\WinCommanderSharedShortcuts\$R2"
+    Return
+  ${EndIf}
+  ; Hide, Calculator or Stealth mode may conceal a shortcut that was never
+  ; parked; the marker stays unset so the first update after them restores it.
+  ${If} ${FileExists} "$R5\WinCommander\session_state.dat"
+  ${OrIf} ${FileExists} "$R5\WinCommander\calc_shortcut_state.json"
+  ${OrIf} ${FileExists} "$R5\WinCommanderSharedShortcuts\state.json"
+    StrCpy $WCShortcutsConcealed 1
+    Return
+  ${EndIf}
+  !if "${INSTALLMODE}" == "perMachine"
+    SetShellVarContext current
+  !endif
+  ${If} ${FileExists} "$APPDATA\WinCommander\calc_shortcut_state.json"
+    StrCpy $WCShortcutsConcealed 1
+  ${Else}
+    StrCpy $R3 1
+  ${EndIf}
+  !if "${INSTALLMODE}" == "perMachine"
+    SetShellVarContext all
+  !endif
+FunctionEnd
+
 Function CreateOrUpdateStartMenuShortcut
   ; We used to use product name as MAINBINARYNAME
   ; migrate old shortcuts to target the new MAINBINARYNAME
@@ -958,12 +1076,19 @@ Function CreateOrUpdateStartMenuShortcut
     Return
   ${EndIf}
 
-  ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
+  ; Skip creating shortcut in no shortcut mode, or in update mode unless this
+  ; shortcut was never offered; always create if migrating from wix
   ${If} $WixMode = 0
-    ${If} $UpdateMode = 1
-    ${OrIf} $NoShortcutMode = 1
+    ${If} $NoShortcutMode = 1
       Return
+    ${EndIf}
+    ${If} $UpdateMode = 1
+      StrCpy $R1 "StartMenuShortcutOffered"
+      StrCpy $R2 "start.lnk"
+      Call ShouldRestoreShortcut
+      ${If} $R3 <> 1
+        Return
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 
@@ -987,12 +1112,19 @@ Function CreateOrUpdateDesktopShortcut
     Return
   ${EndIf}
 
-  ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
+  ; Skip creating shortcut in no shortcut mode, or in update mode unless this
+  ; shortcut was never offered; always create if migrating from wix
   ${If} $WixMode = 0
-    ${If} $UpdateMode = 1
-    ${OrIf} $NoShortcutMode = 1
+    ${If} $NoShortcutMode = 1
       Return
+    ${EndIf}
+    ${If} $UpdateMode = 1
+      StrCpy $R1 "DesktopShortcutOffered"
+      StrCpy $R2 "desktop.lnk"
+      Call ShouldRestoreShortcut
+      ${If} $R3 <> 1
+        Return
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 

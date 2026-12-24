@@ -33,7 +33,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useUpdater } from "./updaterStore";
 import useProInstall, { isProVersionCompatible, getCachedFreeVersion } from "./useProInstall";
-import { shouldAutomaticallyReplacePro } from "../lib/proUpdateDecision";
+import { shouldAutomaticallyReplacePro, updateFlowProbePolicy } from "../lib/proUpdateDecision";
 import { handoffFreeUpdate } from "../lib/pendingProUpdate";
 import type { ProInstallStatus } from "./useProInstall";
 
@@ -57,17 +57,14 @@ interface DohUpdateInfo {
 /**
  * `automaticProInstallConsent` controls the Pro leg once it is needed:
  * - `null`: leave the Pro action to the visible flow.
- * - `true`: the visible flow has collected Defender consent.
- * - `false`: background updates may replace an already-approved Pro install,
- *   but Rust refuses to create a new Defender exclusion.
+ * - `true`: the visible flow confirmed the update.
+ * - `false`: background updates may replace an already-approved Pro install.
+ * Neither path adds a Defender exclusion; that stays an explicit opt-in on
+ * the standalone Pro install dialog.
  */
 export function useUpdateFlow(canUpdatePro: boolean, automaticProInstallConsent: boolean | null = null) {
     const updater = useUpdater();
-    const pro = useProInstall({
-        status: canUpdatePro,
-        manifest: canUpdatePro,
-        defender: canUpdatePro,
-    });
+    const pro = useProInstall(updateFlowProbePolicy(canUpdatePro, automaticProInstallConsent));
     const { refreshForFreeVersion, reset: resetProInstall } = pro;
     const [phase, setPhase] = useState<UpdateFlowPhase>("idle");
     const [freeOutcome, setFreeOutcome] = useState<"updated" | "up-to-date" | null>(null);
@@ -194,8 +191,8 @@ export function useUpdateFlow(canUpdatePro: boolean, automaticProInstallConsent:
         setPhase("pro-step");
     }, [phase, pro.manifest, pro.manifestError, pro.status, targetFreeVersion, automaticProInstallConsent]);
 
-    // The visible flow supplies true after consent; the background coordinator
-    // supplies false and can therefore update only an existing approved install.
+    // The visible flow supplies true after confirmation; the background
+    // coordinator supplies false and can update only an existing approved install.
     const { install } = pro;
     const proInstallKind = pro.installState.kind;
     useEffect(() => {
@@ -206,7 +203,7 @@ export function useUpdateFlow(canUpdatePro: boolean, automaticProInstallConsent:
             setPhase("done");
             return;
         }
-        void install(automaticProInstallConsent);
+        void install(false);
     }, [phase, automaticProInstallConsent, proInstallKind, pro.status, pro.manifest, install]);
 
     // Pro step reports success → the combined flow is done. (Rendering never

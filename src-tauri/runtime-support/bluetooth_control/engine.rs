@@ -115,7 +115,7 @@ fn reply(
     let same_context = journal
         .context
         .as_ref()
-        .map_or(true, |context| context == &observation.context);
+        .is_none_or(|context| context == &observation.context);
     let (state, message) = if !observation.supported {
         ("unsupported", UNSUPPORTED)
     } else if observation.managed || !same_context {

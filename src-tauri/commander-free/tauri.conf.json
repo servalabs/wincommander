@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "WinCommander",
-  "version": "3.6.7",
+  "version": "3.7.0",
   "identifier": "com.servalabs.wincommander",
   "build": {
     "beforeDevCommand": {
@@ -58,6 +58,7 @@
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
       "timestampUrl": "",
+      "allowDowngrades": false,
       "nsis": {
         "installMode": "perMachine",
         "startMenuFolder": "ServaLabs\\WinCommander",

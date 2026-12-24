@@ -5,9 +5,10 @@ import { getToggleById } from "../registry";
 import type { AppSettings } from "../types/settings";
 import type { ToggleDef } from "../types/toggles";
 
-const toggle = { id: "test", label: "Test setting", settingsPath: "ideal.privacy.enabled", currentPath: "current.privacy.enabled", enableCmd: "Enable-Test", disableCmd: "Disable-Test" } as ToggleDef;
+// A free, always-visible Windows Settings row, so only the healer logic is under test.
+const toggle = { id: "test", label: "Test setting", section: "ui", tier: "free", settingsPath: "ideal.privacy.enabled", currentPath: "current.privacy.enabled", enableCmd: "Enable-Test", disableCmd: "Disable-Test" } as ToggleDef;
 function fixture() {
-  let settings = { app: { firstRunComplete: true, autoHeal: true }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
+  let settings = { app: { firstRunComplete: true, autoHeal: true, modules: { tweaks: true } }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
   let time = 0;
   let current: unknown = false;
   let fail = false;
@@ -65,7 +66,7 @@ test("unknown and absent observations never become OFF or cause a repair", async
 
 test("unknown location readback does not trigger an automatic repair", async () => {
   const location = getToggleById("location")!;
-  const cached = { app: { firstRunComplete: true, autoHeal: true }, ideal: { privacy: { telemetry: { locationTrackingDisabled: true } } }, current: { privacy: { telemetry: { locationTrackingDisabled: true } } } } as unknown as AppSettings;
+  const cached = { app: { firstRunComplete: true, autoHeal: true, modules: { privacy: true } }, ideal: { privacy: { telemetry: { locationTrackingDisabled: true } } }, current: { privacy: { telemetry: { locationTrackingDisabled: true } } } } as unknown as AppSettings;
   const unknown = { ...cached, current: { privacy: { telemetry: { locationTrackingDisabled: null } } } } as unknown as AppSettings;
   let repairs = 0;
   const run = createAutoHealer({ getSettings: () => cached, toggles: [location], canUse: () => true, probe: async () => unknown,
@@ -93,7 +94,7 @@ test("managed locks heal only their exact path or children when Auto Heal is OFF
 
 test("overlapping scans and disabling during a probe cannot queue duplicate repairs", async () => {
   let active = true;
-  const settings = { app: { firstRunComplete: true, autoHeal: true }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
+  const settings = { app: { firstRunComplete: true, autoHeal: true, modules: { tweaks: true } }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
   let finish!: (settings: AppSettings) => void;
   let probes = 0;
   let repairs = 0;
@@ -114,7 +115,7 @@ test("irreversible actions and unknown desired state never count as drift to rep
 
 test("disabling while a repair is pending stops subsequent repairs and verification", async () => {
   let active = true;
-  const settings = { app: { firstRunComplete: true, autoHeal: true }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
+  const settings = { app: { firstRunComplete: true, autoHeal: true, modules: { tweaks: true } }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
   let finish!: () => void;
   let started!: () => void;
   const pending = new Promise<void>(resolve => { started = resolve; });
@@ -134,7 +135,7 @@ test("disabling while a repair is pending stops subsequent repairs and verificat
 
 test("disabling during final readback does not publish a completed repair", async () => {
   let active = true;
-  const settings = { app: { firstRunComplete: true, autoHeal: true }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
+  const settings = { app: { firstRunComplete: true, autoHeal: true, modules: { tweaks: true } }, ideal: { privacy: { enabled: true } }, current: { privacy: { enabled: false } } } as unknown as AppSettings;
   let finish!: (value: AppSettings) => void;
   let started!: () => void;
   const pending = new Promise<void>(resolve => { started = resolve; });

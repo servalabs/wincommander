@@ -53,6 +53,7 @@ impl SearchEngine {
                 }
             }
             FsEventAction::Delete(id) => self.ci.delete(&mut writer, id),
+            FsEventAction::DeletePath(path) => self.ci.delete_path(&mut writer, &path),
         }
         if !ready(available())? {
             writer.rollback()?;

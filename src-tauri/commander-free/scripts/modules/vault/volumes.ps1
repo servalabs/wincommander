@@ -406,14 +406,15 @@ public class VcDosDevices {
 
 function Get-BitLockerVolumes {
     # Read-only enumeration of every BitLocker volume for the selective
-    # crypto-erase picker. No mutation. Returns [] when BitLocker is absent
-    # (Home SKU / cmdlet missing) rather than throwing. escrowRisk is derived
-    # by the caller from recoveryPasswordPresent/backupUsed.
+    # crypto-erase picker. No mutation. Returns an empty list when BitLocker is
+    # absent (Home SKU / cmdlet missing) rather than throwing. escrowRisk is
+    # derived by the caller from recoveryPasswordPresent/backupUsed. The router
+    # serializes the return value and unrolls bare arrays, so wrap the list.
     $out = @()
     try {
         $vols = Get-BitLockerVolume -ErrorAction Stop
     } catch {
-        return (ConvertTo-Json @($out))
+        return @{ volumes = @() }
     }
     foreach ($v in $vols) {
         $protectors = @($v.KeyProtector | ForEach-Object { "$($_.KeyProtectorType)" })
@@ -429,7 +430,7 @@ function Get-BitLockerVolumes {
             backupUsed              = $backupUsed
         }
     }
-    return (ConvertTo-Json @($out) -Depth 4)
+    @{ volumes = @($out) }
 }
 
 function Open-EncryptionVolume {

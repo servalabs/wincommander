@@ -152,10 +152,11 @@ test('actual polling hooks respect startup, visibility, resume, and in-flight ow
         const { useActivePanelPoller } = await import('./src/hooks/useActivePanelPoller');
         let activePanel = 'dashboard';
         let paused = false;
+        let panelPollsPaused = false;
         render = () => {
             cursor = 0;
             pendingEffects = [];
-            useActivePanelPoller({ activePanel, paused });
+            useActivePanelPoller({ activePanel, paused, panelPollsPaused });
             const effects = pendingEffects;
             pendingEffects = [];
             effects.forEach(effect => effect());
@@ -256,6 +257,42 @@ test('actual polling hooks respect startup, visibility, resume, and in-flight ow
         paused = false;
         render();
         await settle();
+
+        // Idle pauses the panel refresh only; live gauges keep moving.
+        activePanel = 'dashboard';
+        render();
+        await settle();
+        panelPollsPaused = true;
+        render();
+        await settle();
+        const idleBase = { ...calls };
+        await advance(10_000);
+        assert.equal(calls.metrics, idleBase.metrics + 5, 'idle keeps live metrics moving');
+        assert.equal(calls.dashboard, idleBase.dashboard, 'idle stops the panel refresh');
+        // Low-performance mode pauses both.
+        paused = true;
+        render();
+        await settle();
+        const lowBase = { ...calls };
+        await advance(10_000);
+        assert.equal(calls.metrics, lowBase.metrics, 'low-performance stops live metrics');
+        assert.equal(calls.dashboard, lowBase.dashboard);
+        // Un-pausing does exactly one entry refresh.
+        paused = false;
+        panelPollsPaused = false;
+        render();
+        await settle();
+        assert.equal(calls.dashboard, lowBase.dashboard + 1, 'resume does one entry refresh');
+        // A panel navigation just refreshed does not get a second entry read.
+        const { markPanelPrioritized } = await import('./src/lib/panelEntryRefresh');
+        activePanel = 'privacy';
+        markPanelPrioritized('privacy', Date.now());
+        const privacyBefore = calls.privacy;
+        render();
+        await settle();
+        assert.equal(calls.privacy, privacyBefore, 'recently prioritized panel skips the poller entry refresh');
+        await advance(10_000);
+        assert.equal(calls.privacy, privacyBefore + 1, 'its interval still runs');
 
         mounted = false;
         slots.forEach(slot => slot?.cleanup?.());

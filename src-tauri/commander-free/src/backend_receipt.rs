@@ -1,16 +1,55 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use serde::Deserialize;
 use serde_json::Value;
+use std::sync::LazyLock;
+
+/// Receipt status tiers shared with the dashboard (`src/lib/backendStatusContract.ts`).
+/// The `succeeded` and `observed` tiers exist for the script scan; anything
+/// outside the three tiers below keeps legacy success behaviour.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusContract {
+    failed: Vec<String>,
+    not_applied: Vec<String>,
+    pending: Vec<String>,
+}
+
+static CONTRACT: LazyLock<StatusContract> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("backend_status_contract.json"))
+        .expect("backend_status_contract.json is a compile-time constant")
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusTier {
+    /// The command refused or failed, or Windows did not take the change.
+    NotApplied,
+    /// The change is written but takes effect after a restart or later step.
+    Pending,
+    /// Success, an observation, or an unclassified legacy status.
+    Other,
+}
+
+pub(super) fn status_tier(status: Option<&str>) -> StatusTier {
+    let Some(status) = status else {
+        return StatusTier::Other;
+    };
+    let contains = |list: &[String]| list.iter().any(|known| known == status);
+    if contains(&CONTRACT.failed) || contains(&CONTRACT.not_applied) {
+        StatusTier::NotApplied
+    } else if contains(&CONTRACT.pending) {
+        StatusTier::Pending
+    } else {
+        StatusTier::Other
+    }
+}
 
 pub(super) fn is_explicit_failure(result: &Value) -> bool {
     result.get("error").and_then(Value::as_bool) == Some(true)
         || ["ok", "success"]
             .iter()
             .any(|key| result.get(key).and_then(Value::as_bool) == Some(false))
-        || matches!(
-            result.get("status").and_then(Value::as_str),
-            Some("failed" | "error" | "blocked" | "partial")
-        )
+        || status_tier(result.get("status").and_then(Value::as_str)) == StatusTier::NotApplied
         || result.as_str().is_some_and(has_legacy_failure)
         || result
             .get("stdout")
@@ -33,17 +72,7 @@ pub(super) fn check_flow_command_receipt(result: Value) -> Result<(), String> {
     if is_explicit_failure(&result) {
         return Err("Backend command reported a failed or partial outcome".into());
     }
-    if matches!(
-        result.get("status").and_then(Value::as_str),
-        Some(
-            "pending"
-                | "reboot_required"
-                | "preference_set_reboot_needed"
-                | "unsupported"
-                | "not_supported"
-                | "partially_applied"
-        )
-    ) {
+    if status_tier(result.get("status").and_then(Value::as_str)) == StatusTier::Pending {
         return Err("Backend command did not report a completed outcome".into());
     }
     // Unclassified legacy data retains its existing behavior; this is not OS read-back.
@@ -64,6 +93,58 @@ mod tests {
             json!({"status":"partial"}),
         ] {
             assert!(is_explicit_failure(&value));
+        }
+    }
+
+    #[test]
+    fn status_contract_parses_with_disjoint_tiers() {
+        let raw: Value =
+            serde_json::from_str(include_str!("backend_status_contract.json")).unwrap();
+        let mut seen = std::collections::HashMap::new();
+        for tier in ["failed", "notApplied", "pending", "succeeded", "observed"] {
+            for status in raw[tier].as_array().unwrap() {
+                let status = status.as_str().unwrap();
+                assert_eq!(
+                    seen.insert(status.to_string(), tier),
+                    None,
+                    "{status} is in two tiers"
+                );
+            }
+        }
+        assert_eq!(status_tier(Some("blocked")), StatusTier::NotApplied);
+        assert_eq!(status_tier(Some("reboot_required")), StatusTier::Pending);
+        assert_eq!(status_tier(Some("applied")), StatusTier::Other);
+        assert_eq!(status_tier(None), StatusTier::Other);
+    }
+
+    #[test]
+    fn hardening_block_receipts_are_saved_as_applied() {
+        // Block-WDigestCredentials and friends used to report status "blocked",
+        // which every classifier reads as a refusal.
+        for value in [
+            json!({"status":"applied", "state":"blocked"}),
+            json!({"status":"applied", "state":"blocked", "requiresRestart":true}),
+            json!({"status":"allowed"}),
+        ] {
+            assert!(!is_explicit_failure(&value), "{value}");
+            assert!(check_flow_command_receipt(value.clone()).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn unsupported_or_unverified_changes_are_never_saved_as_applied() {
+        for status in [
+            "unsupported",
+            "not_supported",
+            "skipped",
+            "no-gpu",
+            "unverified",
+            "rolled_back",
+            "cancelled",
+            "partially_applied",
+        ] {
+            let value = json!({"status":status, "message":"nothing changed"});
+            assert!(is_explicit_failure(&value), "{value}");
         }
     }
 

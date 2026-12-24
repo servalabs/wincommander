@@ -11,7 +11,7 @@ One command console to switch off Microsoft's tracking, block trackers on your n
 [![Platform: Windows 11 + Server](https://img.shields.io/badge/platform-Windows%2011%20%2B%20Server-0078D4)](https://github.com/servalabs/wincommander/releases)
 [![Telemetry: zero](https://img.shields.io/badge/telemetry-zero-brightgreen)](SECURITY.md)
 
-[**Download**](https://github.com/servalabs/wincommander/releases) · [Features](FEATURES.md) · [Security](SECURITY.md) · [Why it exists](POSITIONING.md)
+[**Download**](https://github.com/servalabs/wincommander/releases) · [Features](FEATURES.md) · [Security](SECURITY.md) · [Transparency](TRANSPARENCY.md) · [Why it exists](POSITIONING.md)
 
 </div>
 
@@ -31,7 +31,7 @@ WinCommander is the third option: a single, open-source command console that sho
 - **Stand guard 24/7** — Free includes ransomware/USB attach alerts, clipboard watch, and a VPN kill-switch; Pro adds attack attribution, device intelligence, reactive containment, and a human-presence approval challenge for newly detected keyboards.
 - **Emergency lockdown** — an opt-in panic sequence you can fire with a single hotkey (default `Ctrl+Shift+Q`) when it matters most.
 
-**Free needs no cloud account. No product telemetry or analytics in Free.** Network use includes the update check, licence and trial activation (device hash only), downloads of optional components when you enable the feature that needs them (for example the Everything search CLI, the Pro installer, and detector models for Privacy Shield), and Fleet traffic after explicit enrollment. Optional Pro Vault cloud backup uses your own third-party account and uploads only after setup consent; its provider has separate privacy terms. This source path still requires installed and real-account acceptance. This list is not an exhaustive network audit; see [SECURITY.md](SECURITY.md).
+**Free needs no cloud account. No product telemetry or analytics in Free.** Network use includes the update check, licence and trial activation (device hash only), downloads of optional components when you enable the feature that needs them (for example the Everything search CLI, the Pro installer, and detector models and Python packages for Privacy Shield), and Fleet traffic after explicit enrollment. Optional Pro Vault cloud backup uses your own third-party account and uploads only after setup consent; its provider has separate privacy terms. This source path still requires installed and real-account acceptance. This list is not an exhaustive network audit; see [SECURITY.md](SECURITY.md).
 
 Settings backups created in Backup & Restore are password-protected. Keep the password safe: a backup cannot be restored without it. Existing version 2 plaintext settings backups can still be imported; version 1 and versionless backups cannot be imported safely. Older plaintext backups remain readable to anyone who can access them.
 
@@ -78,6 +78,7 @@ on the GitHub Release:
 | [FEATURES.md](FEATURES.md)         | Public capability and Free/Pro/Fleet/Investigator boundary    |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Public architecture, trust boundaries, and source map         |
 | [SECURITY.md](SECURITY.md)         | Threat model, security posture, how to report a vulnerability |
+| [TRANSPARENCY.md](TRANSPARENCY.md) | What runs on your PC, what Fleet can and cannot do, anti-coercion features |
 | [PERFORMANCE.md](PERFORMANCE.md)   | Responsiveness design and public measurement status           |
 | [POSITIONING.md](POSITIONING.md)   | Who it's for and how it compares to alternatives              |
 | [NON-GOALS.md](NON-GOALS.md)       | What WinCommander deliberately is not                         |

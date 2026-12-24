@@ -6,6 +6,8 @@ import { useAppState } from "../../context/AppContext";
 import { getDisplayBranding } from "../../lib/branding";
 import { showError } from "../../utils/toast";
 import { Switch } from "../ui/switch";
+import { isFeatureShown } from "../../lib/rolloutPolicy";
+import { useRolloutAccess } from "../../lib/rolloutStore";
 
 /**
  * WinCommander right-click integrations: Shred (secure single-pass
@@ -34,6 +36,7 @@ export default function ContextMenuIntegrationCard({
         toggleSafeCopyContextMenu, getSafeCopyContextMenuStatus,
     } = useBackend();
 
+    const rollout = useRolloutAccess();
     const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
     const [scrubContextMenuEnabled, setScrubContextMenuEnabled] = useState(false);
     const [safeCopyContextMenuEnabled, setSafeCopyContextMenuEnabled] = useState(false);
@@ -150,7 +153,7 @@ export default function ContextMenuIntegrationCard({
         || "safe copy notifications".includes(q) || "copy notifications".includes(q)
         || "progress window".includes(q) || "show progress window".includes(q);
     const matchesSection = "context menu".includes(q) || "right-click".includes(q) || "explorer integration".includes(q);
-    const showShred = !q || matchesShred || matchesSection;
+    const showShred = isFeatureShown(rollout, "shred") && (!q || matchesShred || matchesSection);
     const showScrub = !q || matchesScrub || matchesSection;
     const showSafeCopy = !q || matchesSafeCopy || matchesSection;
     if (q && !showShred && !showScrub && !showSafeCopy) return null;
@@ -176,7 +179,7 @@ export default function ContextMenuIntegrationCard({
                 {showShred && (
                     <UniversalToggle
                         label="Secure Delete"
-                        description="Add a separate secure-shred action to right-click on selected files and folders. It permanently deletes the selected items; Windows' normal Delete remains unchanged."
+                        description="Add a separate secure-shred action to right-click on selected files and folders. It overwrites and deletes the selected items, which cannot be undone; on SSDs the old data may remain in remapped blocks. Windows' normal Delete remains unchanged."
                         icon="trash"
                         checked={contextMenuEnabled}
                         onChange={handleShredToggle}

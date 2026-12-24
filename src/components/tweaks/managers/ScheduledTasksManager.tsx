@@ -1,42 +1,26 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { Button, Tag, Spinner, InputGroup, Switch, Icon } from "@/components/ui/bp";
+import { useEffect, useState, useCallback, useMemo, useRef, useDeferredValue } from "react";
+import { Button, Tag, Spinner, InputGroup, Switch } from "@/components/ui/bp";
 import SectionCard from "../../shared/SectionCard";
 import { executeBackendCommand } from "../../../hooks/useBackend";
 import { showSuccess, showError } from "../../../utils/toast";
 import "./ScheduledTasksManager.css";
-import { enabledRowsFirst } from "./systemManagerSort";
-import { AnimatedList, AnimatedTableRow, staggerDelay } from "../../shared/AnimatedList";
+import { filterTasks } from "./managerFilters";
+import { ScheduledTaskRowItem, type ScheduledTask } from "./ScheduledTaskRowItem";
+import { AnimatedList, staggerDelay } from "../../shared/AnimatedList";
 import { useAppConfirm } from "../../shared/AppConfirmDialog";
-
-interface ScheduledTask {
-    Name: string;
-    Path: string;
-    State: string;
-    Description: string | null;
-    Author: string | null;
-    IsMicrosoft: boolean;
-    LastRunTime: string | null;
-    NextRunTime: string | null;
-    LastResult: number | null;
-}
-
-function hasTaskAuthor(author: string | null): author is string {
-    const normalized = author?.trim();
-    return Boolean(normalized && normalized !== "\\");
-}
-
-function hasTaskPath(path: string): boolean {
-    return path.trim().length > 0 && path.trim() !== "\\";
-}
 
 export default function ScheduledTasksManager({ embedded = false, scanKey = 0 }: { embedded?: boolean; scanKey?: number }) {
     const requestConfirm = useAppConfirm();
+    // Latest confirm fn, so handleDelete stays stable for memoized rows without going stale.
+    const requestConfirmRef = useRef(requestConfirm);
+    useEffect(() => { requestConfirmRef.current = requestConfirm; }, [requestConfirm]);
     // Collapsed by default + lazy fetch — see StartupManager comment.
     const [isOpen, setIsOpen] = useState(false);
     const [tasks, setTasks] = useState<ScheduledTask[]>([]);
     const [loading, setLoading] = useState(false);
     const [pending, setPending] = useState<Set<string>>(new Set());
     const [filter, setFilter] = useState("");
+    const deferredFilter = useDeferredValue(filter);
     const [showMicrosoft, setShowMicrosoft] = useState(false);
     const embeddedScanKey = useRef<number | undefined>(undefined);
 
@@ -78,17 +62,21 @@ export default function ScheduledTasksManager({ embedded = false, scanKey = 0 }:
         }
     }, [refresh]);
 
-    const filtered = useMemo(() => {
-        const q = filter.trim().toLowerCase();
-        const matches = tasks.filter(t => {
-            if (!showMicrosoft && t.IsMicrosoft) return false;
-            if (!q) return true;
-            return t.Name.toLowerCase().includes(q)
-                || t.Path.toLowerCase().includes(q)
-                || (t.Description || "").toLowerCase().includes(q);
+    const handleAction = useCallback((cmd: string, t: ScheduledTask, verb: string) => { void callAction(cmd, t, verb); }, [callAction]);
+
+    const handleDelete = useCallback(async (t: ScheduledTask) => {
+        const accepted = await requestConfirmRef.current({
+            title: "Delete scheduled task?",
+            description: `Permanently delete “${t.Name}” at ${t.Path}? This cannot be undone.`,
+            confirmLabel: "Delete task",
         });
-        return enabledRowsFirst(matches, task => task.State !== "Disabled");
-    }, [tasks, filter, showMicrosoft]);
+        if (accepted) await callAction("Remove-ScheduledTaskByPath", t, "Removed");
+    }, [callAction]);
+
+    const filtered = useMemo(
+        () => filterTasks(tasks, deferredFilter, showMicrosoft),
+        [tasks, deferredFilter, showMicrosoft],
+    );
 
     const headerRight = (
         <>
@@ -131,59 +119,15 @@ export default function ScheduledTasksManager({ embedded = false, scanKey = 0 }:
                 )}
                 {filtered.map((t, idx) => {
                     const key = t.Path + t.Name;
-                    const isPending = pending.has(key);
-                    const disabled = t.State === "Disabled";
                     return (
-                        <AnimatedTableRow
+                        <ScheduledTaskRowItem
                             key={key}
-                            layoutId={key}
+                            task={t}
+                            isPending={pending.has(key)}
                             entranceDelay={staggerDelay(idx)}
-                        >
-                            <div
-                                className="scheduled-tasks-manager__row"
-                                style={{
-                                    // opacity dims disabled rows — no height/left/width change
-                                    opacity: disabled ? 0.6 : 1,
-                                    transition: "opacity var(--dur-normal) var(--ease)",
-                                }}
-                            >
-                                    <div className="scheduled-tasks-manager__task">
-                                        <div className="scheduled-tasks-manager__name">
-                                            <span className="scheduled-tasks-manager__name-text">{t.Name}</span>
-                                            {t.IsMicrosoft && <Icon icon="symbol-square" size={10} title="Microsoft-shipped task" />}
-                                            {(hasTaskPath(t.Path) || hasTaskAuthor(t.Author)) && <span className="scheduled-tasks-manager__meta">
-                                                {hasTaskPath(t.Path) && <span className="scheduled-tasks-manager__path" title={t.Path}>{t.Path}</span>}
-                                                {hasTaskAuthor(t.Author) && <span className="scheduled-tasks-manager__author" title={t.Author}>{t.Author}</span>}
-                                            </span>}
-                                        </div>
-                                    {(t.Description || t.LastRunTime || t.NextRunTime) && (
-                                        <div className="scheduled-tasks-manager__detail">
-                                            {t.Description && <span>{t.Description}</span>}
-                                            {t.LastRunTime && <span>Last: {t.LastRunTime}</span>}
-                                            {t.NextRunTime && <span>Next: {t.NextRunTime}</span>}
-                                        </div>
-                                    )}
-                                </div>
-                                <Tag className="scheduled-tasks-manager__state" minimal intent={disabled ? "none" : "primary"}>{t.State}</Tag>
-                                <div className="scheduled-tasks-manager__actions">
-                                    <Button small icon="play" disabled={disabled} loading={isPending} aria-label={`Run ${t.Name}`}
-                                        onClick={() => callAction("Start-ScheduledTaskByPath", t, "Started")}>Run</Button>
-                                    <Button small icon={disabled ? "tick" : "disable"} intent={disabled ? "success" : "danger"} loading={isPending} aria-label={`${disabled ? "Enable" : "Disable"} ${t.Name}`}
-                                        onClick={() => callAction(disabled ? "Enable-ScheduledTaskByPath" : "Disable-ScheduledTaskByPath", t, disabled ? "Enabled" : "Disabled")}>
-                                        {disabled ? "Enable" : "Disable"}
-                                    </Button>
-                                    <Button small icon="trash" intent="danger" loading={isPending} aria-label={`Delete ${t.Name}`}
-                                        onClick={() => void (async () => {
-                                            const accepted = await requestConfirm({
-                                                title: "Delete scheduled task?",
-                                                description: `Permanently delete “${t.Name}” at ${t.Path}? This cannot be undone.`,
-                                                confirmLabel: "Delete task",
-                                            });
-                                            if (accepted) await callAction("Remove-ScheduledTaskByPath", t, "Removed");
-                                        })()}>Delete</Button>
-                                </div>
-                            </div>
-                        </AnimatedTableRow>
+                            onAction={handleAction}
+                            onDelete={handleDelete}
+                        />
                     );
                 })}
             </AnimatedList>

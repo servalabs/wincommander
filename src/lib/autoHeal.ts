@@ -1,6 +1,7 @@
 import type { AppSettings } from "../types/settings";
-import { getByPath, type ToggleDef } from "../types/toggles";
+import { getByPath, type Tier, type ToggleDef } from "../types/toggles";
 import { getToggleDrift, isToggleCheckedValue } from "./toggleDrift";
+import { getToggleAudience, isToggleUsableBy } from "./toggleAudience";
 
 export const HEAL_COOLDOWN_MS = 60_000;
 export const TOGGLE_REPAIR_VERIFIED_EVENT = "wc-toggle-repair-verified";
@@ -11,18 +12,25 @@ export function isAutoHealEnabled(settings: AppSettings | undefined): boolean {
     (settings.policy?.syncMode === "managed" && !!settings.policy.lockedPaths?.length));
 }
 
-export function mayAutoHeal(settings: AppSettings, toggle: ToggleDef): boolean {
+/**
+ * A path the organisation locked under managed sync is enforced whatever the
+ * user's persona or density. Otherwise Auto Heal repairs only toggles the user
+ * can see and switch in a panel right now.
+ */
+export function mayAutoHeal(settings: AppSettings, toggle: ToggleDef, canUse: (tier: Tier) => boolean): boolean {
   if (!isAutoHealEnabled(settings) || toggle.isAction || toggle.irreversible ||
       (!toggle.capabilityKey && (!toggle.enableCmd || !toggle.disableCmd))) return false;
   const path = toggle.settingsPath.replace(/^ideal\./, "");
-  return settings.app.autoHeal === true || (settings.policy?.syncMode === "managed" &&
-    !!settings.policy.lockedPaths?.some(locked => path === locked || path.startsWith(`${locked}.`)));
+  const isPolicyLocked = settings.policy?.syncMode === "managed" &&
+    !!settings.policy.lockedPaths?.some(locked => path === locked || path.startsWith(`${locked}.`));
+  if (isPolicyLocked) return canUse(toggle.tier);
+  return settings.app.autoHeal === true && isToggleUsableBy(getToggleAudience(settings, { canUse }), toggle);
 }
 
 interface HealDependencies {
   getSettings: () => AppSettings | undefined;
   toggles: readonly ToggleDef[];
-  canUse: (toggle: ToggleDef) => boolean;
+  canUse: (tier: Tier) => boolean;
   probe: () => Promise<AppSettings | undefined>;
   repair: (toggle: ToggleDef, target: boolean) => Promise<void>;
   failureMessage: (error: unknown) => string;
@@ -52,7 +60,7 @@ export function createAutoHealer(deps: HealDependencies) {
       const applied: { toggle: ToggleDef; target: boolean }[] = [];
       for (const toggle of deps.toggles) {
         const latest = deps.getSettings();
-        if (!latest || !mayAutoHeal(latest, toggle) || !deps.canUse(toggle)) continue;
+        if (!latest || !mayAutoHeal(latest, toggle, deps.canUse)) continue;
         const drift = getToggleDrift({ ...latest, current: observed.current }, toggle);
         if (!drift) {
           if (getByPath(observed, toggle.currentPath) != null) reportedFailures.delete(toggle.id);

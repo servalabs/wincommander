@@ -23,13 +23,19 @@ function Get-ChildItem {
     [pscustomobject]@{ FullName=(Join-Path $LiteralPath $name); Name=$name; Attributes=0 }
 }
 function Erase-OneFile { param($p) $script:erased += $p }
+function Erase-FileSet { param($Files) foreach ($file in @($Files)) { Erase-OneFile $file.FullName } }
 
+# Remote access mirrors the scan: per-user and machine-wide TeamViewer, AnyDesk
+# (including connection_trace*.txt), RealVNC, Chrome Remote Desktop, and the
+# Program Files TeamViewer folders (not recursive).
+$programRoots = @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | Select-Object -Unique).Count
 foreach ($id in @('remoteAccessLogs','gameLauncherLogs','spotlightCache')) {
     $script:paths = @(); $script:erased = @()
     & ([scriptblock]::Create($script:AutoEraseScripts[$id]))
-    $expected = switch ($id) { remoteAccessLogs { 15 }; gameLauncherLogs { 4 }; spotlightCache { 2 } }
+    $expected = switch ($id) { remoteAccessLogs { 20 + (3 * $programRoots) }; gameLauncherLogs { 4 }; spotlightCache { 2 } }
     if ($script:paths.Count -ne $expected) { throw "Unexpected source count for $id" }
-    if ($id -eq 'remoteAccessLogs' -and @($script:paths | Where-Object { $_.filter -notin @('Connections*.txt','*.trace','*.log') }).Count) { throw 'Remote log filtering widened.' }
+    if ($id -eq 'remoteAccessLogs' -and @($script:paths | Where-Object { $_.filter -notin @('Connections*.txt','connection_trace*.txt','*.trace','*.log') }).Count) { throw 'Remote log filtering widened.' }
+    if ($id -eq 'remoteAccessLogs' -and @($script:paths | Where-Object { $_.filter -eq 'connection_trace*.txt' -and $_.root -notlike '*AnyDesk*' }).Count) { throw 'AnyDesk trace pattern applied outside AnyDesk.' }
     if ($id -eq 'gameLauncherLogs' -and @($script:paths | Where-Object { $_.root -notlike '*\Logs' }).Count) { throw 'Game logs targeted non-log state.' }
     $script:missing = $true; $script:erased = @(); $Error.Clear()
     & ([scriptblock]::Create($script:AutoEraseScripts[$id]))

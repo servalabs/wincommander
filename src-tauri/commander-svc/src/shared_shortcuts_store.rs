@@ -38,6 +38,12 @@ fn known_folder(id: &windows_sys::core::GUID) -> Result<PathBuf, &'static str> {
     }
 }
 
+pub(super) fn hide_flag() -> Result<PathBuf, &'static str> {
+    Ok(known_folder(&FOLDERID_ProgramData)?
+        .join("WinCommander")
+        .join("session_state.dat"))
+}
+
 pub(super) fn paths() -> Result<(PathBuf, [LinkSpec; 2]), &'static str> {
     let root = known_folder(&FOLDERID_ProgramData)?.join("WinCommanderSharedShortcuts");
     let target = known_folder(&FOLDERID_ProgramFiles)?

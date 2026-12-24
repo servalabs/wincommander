@@ -35,7 +35,6 @@ describe("Secure persona scheduled trace wipes", () => {
       "netDrives",
       "rdpHistory",
       "browserFootprints",
-      "shadowCopies",
       "notepadState",
       "crashDumps",
       "walFiles",
@@ -147,7 +146,7 @@ describe("Secure persona scheduled trace wipes", () => {
 
   test("refuses individual-only cards even when passed with an allowed scheduler ID", async () => {
     const original = SCHEDULABLE_CATEGORIES.find(category => category.id === "amcache")!;
-    const masquerading = { ...original, schedulerCategoryId: "eventLogs" };
+    const masquerading = { ...original, schedulerCategoryId: "dnsCache" };
     let writes = 0;
     const summary = await ensureForensicTraceSchedules(async () => {
       writes++;

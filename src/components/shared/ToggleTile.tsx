@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { memo, useCallback, useEffect, useState } from "react";
 import { playSound } from "../../utils/sound";
 import { showInfo } from "../../utils/toast";
+import { LOCKED_WRITE_MESSAGE, MANAGED_BY_ORG_LABEL } from "../../lib/rolloutPolicy";
 import { Switch } from "../ui/switch";
 import "./ToggleTile.css";
 
@@ -43,9 +44,11 @@ export interface ToggleTileProps {
     needsAdmin: boolean;
     irreversible: boolean;
     reducesSecurity: boolean;
-    defenderFlagged: boolean;
+    proOnly: boolean;
   };
   managedByOrg?: boolean;
+  /** Hover text for a managed tile; names who set the lock (Group Policy or Fleet). */
+  managedTooltip?: string;
   /** Labels of toggles that conflict with this one. No longer rendered as a
    *  passive badge here — ToggleSection now resolves conflicts at the point
    *  of activation via a confirm dialog. Kept for API compatibility with
@@ -74,6 +77,7 @@ function ToggleTile({
   onPulse,
   riskFlags,
   managedByOrg = false,
+  managedTooltip,
   // intentionally unused in tile layout:
   conflictLabels: _conflictLabels,
   riskLevel: _riskLevel,
@@ -115,9 +119,7 @@ function ToggleTile({
   const handleActivate = useCallback(() => {
     if (isAction) return;
     if (managedByOrg) {
-      showInfo(
-        "This setting is managed by your organization and cannot be changed."
-      );
+      showInfo(LOCKED_WRITE_MESSAGE);
       return;
     }
     if (isInteractive) handleChange(!checked);
@@ -134,9 +136,7 @@ function ToggleTile({
     (next: boolean) => {
       if (isAction) return;
       if (managedByOrg) {
-        showInfo(
-          "This setting is managed by your organization and cannot be changed."
-        );
+        showInfo(LOCKED_WRITE_MESSAGE);
         return;
       }
       if (isInteractive) handleChange(next);
@@ -161,11 +161,13 @@ function ToggleTile({
       data-needs-admin={riskFlags?.needsAdmin ? "true" : undefined}
       data-reduces-security={riskFlags?.reducesSecurity ? "true" : undefined}
       data-irreversible={riskFlags?.irreversible ? "true" : undefined}
-      data-defender-flagged={riskFlags?.defenderFlagged ? "true" : undefined}
+      data-pro-only={riskFlags?.proOnly ? "true" : undefined}
       title={
-        riskFlags
+        managedByOrg && managedTooltip
+          ? managedTooltip
+          : riskFlags
           ? [
-              riskFlags.defenderFlagged && "Defender / SmartScreen will flag this",
+              riskFlags.proOnly && "Runs only in WinCommander Pro",
               riskFlags.irreversible && "Permanent — cannot be undone",
               riskFlags.reducesSecurity && "Weakens a Windows security feature",
               riskFlags.needsAdmin && "Requires administrator elevation",
@@ -202,7 +204,7 @@ function ToggleTile({
                 icon="lock"
                 size={10}
                 style={{ color: "var(--color-text-muted)", marginLeft: 4 }}
-                title="Managed by your organization"
+                title={managedTooltip ?? MANAGED_BY_ORG_LABEL}
               />
             )}
           </span>
@@ -212,10 +214,10 @@ function ToggleTile({
           {managedByOrg && (
             <span
               className="tile-managed-badge"
-              title="This setting is enforced by your organization's admin config."
+              title={managedTooltip ?? "This setting is enforced by your organisation's admin config."}
               onClick={(e) => e.stopPropagation()}
             >
-              MANAGED
+              {MANAGED_BY_ORG_LABEL}
             </span>
           )}
           {isAction ? (

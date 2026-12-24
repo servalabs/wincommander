@@ -16,6 +16,7 @@ import type { ScanReport } from '@/lib/scanFindings';
 import { buildRadarReport, shouldProbeBrowserHardening, type ServiceProfileStatus } from '../lib/radarScan';
 import { isModuleEnabled } from '../types/modules';
 import { getPersona } from '../types/settings';
+import type { Tier } from '../types/toggles';
 import {
   loadDiskCleanupSchedules,
   subscribeToDiskCleanupScheduleInvalidation,
@@ -28,7 +29,11 @@ export interface DashboardRadar {
   report: ScanReport | null;
 }
 
-export function useDashboardRadar({ scheduledWipesEnabled = false }: { scheduledWipesEnabled?: boolean } = {}): DashboardRadar {
+export function useDashboardRadar({ scheduledWipesEnabled = false, canUse }: {
+  scheduledWipesEnabled?: boolean;
+  /** Licence check for paid toggles; omitted offers only free toggles. */
+  canUse?: (tier: Tier) => boolean;
+} = {}): DashboardRadar {
   const {
     systemInfo,
     networkBlocklistStatus: cachedNetworkBlocklistStatus,
@@ -153,9 +158,10 @@ export function useDashboardRadar({ scheduledWipesEnabled = false }: { scheduled
       browserHardening,
       autoEraseSchedules,
       serviceProfile,
+      canUse,
     });
   }, [
-    systemInfo, hasData, dashboardBlocklistStatus, appSettings, browserHardening, autoEraseSchedules, serviceProfile
+    systemInfo, hasData, dashboardBlocklistStatus, appSettings, browserHardening, autoEraseSchedules, serviceProfile, canUse
   ]);
 
   const phase: DashboardRadar['phase'] = hasData ? 'complete' : 'scanning';

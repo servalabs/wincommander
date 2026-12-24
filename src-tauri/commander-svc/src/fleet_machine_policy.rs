@@ -1338,7 +1338,7 @@ impl FleetMachinePolicy {
         if guard
             .contact_challenge
             .as_ref()
-            .map_or(true, |pending| pending.nonce != nonce)
+            .is_none_or(|pending| pending.nonce != nonce)
         {
             return Err("contact_not_pending");
         }

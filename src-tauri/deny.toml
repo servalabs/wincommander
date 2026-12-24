@@ -1,6 +1,6 @@
 # cargo-deny configuration — WI-4 of the SSOT Foundation spec.
 #
-# Purpose: prove the AV-clean Free binary (and the shared crate it links) never
+# Purpose: prove the Free binary (and the shared crate it links) never
 # pull in a copyleft or commercial-licensed *dependency*. Run by the `license-gate`
 # CI job: `cargo deny --manifest-path commander-free/Cargo.toml check licenses`.
 #
@@ -44,6 +44,10 @@ ignore = [
     "RUSTSEC-2026-0098", # Name constraints for URI names were incorrectly accepted
     "RUSTSEC-2026-0099", # Name constraints accepted for certs asserting a wildcard name
     "RUSTSEC-2026-0104", # Reachable panic in certificate revocation list parsing
+    # curve25519-dalek 4.1.3 (AVX-512 scalar-multiplication bug, fixed only in
+    # >=5.1.0): fleet-proto's dev-only ed25519-dalek 2.2.0 signature oracle.
+    # Not in any shipped binary; rationale in .cargo/audit.toml. Reviewed 2026-12-09.
+    "RUSTSEC-2026-0620",
 ]
 
 [licenses]

@@ -13,7 +13,8 @@ import {
 import { Icon } from "./ui/icon";
 import { getSidebarManifests, PANEL_MANIFESTS, type PanelId } from "../types/panels";
 import { ALL_TOGGLES } from "../registry";
-import { getToggleVisibility, resolveToggleText, type ToggleDef } from "../types/toggles";
+import { resolveToggleText, type ToggleDef } from "../types/toggles";
+import { isToggleRowVisible } from "../lib/toggleAudience";
 import useVisibility from "../hooks/useVisibility";
 import useBorrowedActive from "../hooks/useBorrowedActive";
 import { useSearchQuery } from "../context/SearchContext";
@@ -28,6 +29,8 @@ import {
   DEFAULT_BORROWED_PANELS,
 } from "../lib/visibilityDefaults";
 import { canOpenFleetNavigation } from "../lib/fleetNavigationAccess";
+import { isFeatureShown, isPanelHiddenByPolicy } from "../lib/rolloutPolicy";
+import { useRolloutAccess } from "../lib/rolloutStore";
 import {
   isCommandPaletteActionVisible,
   isCommandPaletteFeatureVisible,
@@ -179,6 +182,7 @@ export default function GlobalCommandPalette() {
     )),
     [panelsUnlocked, borrowedActive, appSettings?.app?.lockedPanelIds]
   );
+  const rollout = useRolloutAccess();
   const paletteVisibility = useMemo(() => ({
     alwaysHiddenPanels: appSettings?.app?.permanentlyHiddenPanels ?? DEFAULT_ALWAYS_PANELS,
     // `lockedIds` already accounts for unlock mode and the borrowed-mode
@@ -204,27 +208,30 @@ export default function GlobalCommandPalette() {
     () =>
       getSidebarManifests(visibility).filter((p) => {
         if (p.id === "fleet" && !canOpenFleetNavigation(systemInfo?.isAdmin)) return false;
+        if (isPanelHiddenByPolicy(p.id, rollout)) return false;
         if (!isCommandPalettePanelVisible(p.id, paletteVisibility)) return false;
         return p.id === "secret" ? secretSettingsRevealed : true;
       }),
-    [visibility, paletteVisibility, secretSettingsRevealed, systemInfo?.isAdmin],
+    [visibility, paletteVisibility, secretSettingsRevealed, systemInfo?.isAdmin, rollout],
   );
   const canShowPanel = useCallback(
     (id: PanelId) => {
+      if (isPanelHiddenByPolicy(id, rollout)) return false;
       if (!isCommandPalettePanelVisible(id, paletteVisibility)) return false;
       if (id === "secret") return secretSettingsRevealed;
       if (id === "advisor") return isCommandPaletteActionVisible("ai-advisor", paletteVisibility);
       if (id === "search-files") return isCommandPaletteActionVisible("search", paletteVisibility);
       return true;
     },
-    [paletteVisibility, secretSettingsRevealed],
+    [paletteVisibility, secretSettingsRevealed, rollout],
   );
 
   // Settings/toggles are also undiscoverable when their parent panel is hidden.
   const settings = useMemo(() => {
     return ALL_TOGGLES
-      .filter((t) => visibility.isVisible(getToggleVisibility(t, visibility.profiles)))
+      .filter((t) => isToggleRowVisible(t, visibility))
       .filter((t) => isCommandPalettePanelVisible(DOMAIN_PANEL[t.domain], paletteVisibility))
+      .filter((t) => !isPanelHiddenByPolicy(DOMAIN_PANEL[t.domain], rollout))
       .map((t) => {
         const wording = resolveToggleText(t, level);
         return {
@@ -235,7 +242,7 @@ export default function GlobalCommandPalette() {
           keywords: [...(t.keywords ?? []), t.domain, wording.label],
         };
       });
-  }, [visibility, level, paletteVisibility]);
+  }, [visibility, level, paletteVisibility, rollout]);
 
   const goSetting = useCallback((s: { label: string; panel: PanelId }) => {
     setOpen(false);
@@ -314,7 +321,7 @@ export default function GlobalCommandPalette() {
                 <span>Notifications</span>
               </CommandItem>
             )}
-          {isCommandPaletteActionVisible("delete", paletteVisibility) && (
+          {isFeatureShown(rollout, "shred") && isCommandPaletteActionVisible("delete", paletteVisibility) && (
             <CommandItem value="secure delete shred file folder" onSelect={() => fire("open-shred-dialog")}>
               <div className={ICON_TILE}>
                 <Icon icon="trash" size={13} className={ICON_CLS} />

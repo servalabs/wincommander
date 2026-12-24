@@ -6,8 +6,8 @@
 //
 // Argus is the disclosed-consent app-usage / productivity monitoring
 // subsystem. It lives entirely in the Pro sidecar (commander-pro/src/
-// session_monitor.rs). All toggles are tier:"paid" + defenderFlagged:true
-// because the Win32 foreground-window polling code will be flagged by AV.
+// session_monitor.rs). All toggles are tier:"paid" + proOnly:true
+// because Free ships no user-monitoring collectors.
 //
 // The panel (ArgusAppUsageSection.tsx) calls the Tauri invoke wrappers
 // directly — it does NOT use enableCmd/disableCmd. The toggles here exist
@@ -23,9 +23,8 @@ export const ARGUS_TOGGLES: ToggleDef[] = [
     needsAdmin: false,
     irreversible: false,
     reducesSecurity: false,
-    // Win32 foreground-window enumeration is flagged by behavioural AV rules.
-    // Must live in the Pro sidecar — never the Free binary.
-    defenderFlagged: true,
+    // Foreground-window collection runs only in the Pro sidecar.
+    proOnly: true,
 
     // ── Identity ──────────────────────────────────────────────────────
     id: "argus-app-usage",
@@ -58,15 +57,15 @@ export const ARGUS_TOGGLES: ToggleDef[] = [
   // ── Argus DLP Monitor ───────────────────────────────────────────────────
   // Watches USB large-transfer events + clipboard sensitive-pattern hits +
   // coarse cloud-upload TCP signal. Requires admin for USB byte accounting.
-  // Collector lives in commander-pro/src/dlp_monitor.rs (AV domain).
+  // Collector lives in commander-pro/src/dlp_monitor.rs.
   {
     tier: "paid",
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    // USB metering, ETW-backed clipboard sniff, and raw TCP connection
-    // enumeration are all flagged by behavioural AV heuristics.
-    defenderFlagged: true,
+    // USB metering, clipboard signals and TCP connection enumeration run
+    // only in the Pro sidecar.
+    proOnly: true,
 
     id: "argus-dlp",
     label: "DLP Signal Monitor",
@@ -99,8 +98,8 @@ export const ARGUS_TOGGLES: ToggleDef[] = [
     needsAdmin: false,
     irreversible: false,
     reducesSecurity: false,
-    // Integrity-check code is flagged by some AV engines as anti-analysis.
-    defenderFlagged: true,
+    // Integrity checks run only in the Pro sidecar.
+    proOnly: true,
 
     id: "argus-tamper",
     label: "Tamper Detection",
@@ -132,9 +131,9 @@ export const ARGUS_TOGGLES: ToggleDef[] = [
     needsAdmin: true,
     irreversible: false,
     reducesSecurity: false,
-    // ETW/WMI-backed USB enumeration and print-service event reading are
-    // flagged by behavioural AV rules.
-    defenderFlagged: true,
+    // USB enumeration and print-service event reading run only in the Pro
+    // sidecar.
+    proOnly: true,
 
     id: "argus-print-usb",
     label: "Print Monitor",

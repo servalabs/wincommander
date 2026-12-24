@@ -14,8 +14,10 @@ export function hasLimitedCleanupCoverage(id: string, raw: unknown): boolean {
   return object(raw) && (raw.coverage === "limited" || (id === "srumData" && raw.historicalRecordsAvailable === false) || (id === "searchIndex" && typeof raw.coverage === "string" && raw.coverage.length > 0));
 }
 
-export function cleanupCoverageLimitation(id: string, raw: unknown, excludedProfiles: boolean): string | undefined {
-  if (id === "wlanProfiles" && excludedProfiles) return "Private or policy-managed profiles were excluded from cleanup.";
+export function cleanupCoverageLimitation(id: string, raw: unknown, receiptIncomplete: boolean, receiptNote?: string): string | undefined {
+  if (id === "wlanProfiles" && receiptIncomplete) return "Private or policy-managed profiles were excluded from cleanup.";
+  // A clear that deliberately left items in place (protected or in use) says why in its receipt.
+  if (receiptIncomplete && typeof receiptNote === "string" && receiptNote.trim()) return receiptNote.trim();
   if (!hasLimitedCleanupCoverage(id, raw)) return undefined;
   return object(raw) && typeof raw.coverageNote === "string" && raw.coverageNote.trim()
     ? raw.coverageNote.trim()
@@ -112,6 +114,31 @@ export function observedProcessRows(id: string, raw: unknown): number | null {
   return seen.size;
 }
 
+/**
+ * Process review reads whatever Windows allows. Protected system processes and
+ * processes that exit mid-scan are normal, so a scan that returned rows is a
+ * usable result with a warning-level note, never a failure. Returns the note,
+ * or null when this is not a usable partial process scan.
+ */
+export function processReviewLimitedNote(id: string, raw: unknown): string | null {
+  const observed = observedProcessRows(id, raw);
+  if (!observed || !object(raw)) return null;
+  const whole = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+  const limited = Math.min(whole(raw.unavailableDetails), observed);
+  const skipped = whole(raw.skippedProcesses);
+  const head = limited > 0
+    ? `${limited} of ${observed} ${observed === 1 ? "process has" : "processes have"} limited details`
+    : "Some processes have limited details";
+  const tail = skipped > 0 ? ` ${skipped} ${skipped === 1 ? "process" : "processes"} could not be listed.` : "";
+  return `${head} (Windows protects some system processes; others may exit during the scan).${tail}`;
+}
+
+/** The collector's own explanation of why a Recycle Bin scan is incomplete, for cards that would otherwise say only "Scan incomplete". */
+export function recycleBinPartialNote(id: string, raw: unknown): string | null {
+  if (id !== 'recycleBin' || !object(raw) || raw.error === true || raw.partial !== true) return null;
+  return typeof raw.message === 'string' && raw.message.trim() ? raw.message.trim() : null;
+}
+
 /** Count returned metadata rows without presenting them as a complete inventory. */
 export function observedPartialRows(id: string, raw: unknown): number | null {
   if (!['wslData', 'credentialManager', 'gitActivity'].includes(id) || !object(raw) || raw.error || raw.status !== 'partial' || raw.partial !== true) return null;
@@ -177,6 +204,7 @@ export function summarizeCleanupGroups(count: number, groups: Array<{ count: num
   if (count === 0 && groups.some(group => object(group.rawData) && group.rawData.coverage === "limited")) {
     if (id === "remoteAccessLogs" || id === "gameLauncherLogs") return { ...base, count, state: "empty", message: "No logs found in selected locations", nextStep: "Other products and custom locations were not checked." };
     if (["credentialManager", "gitActivity", "wslData"].includes(id ?? "")) return { ...base, count, state: "empty", message: "No records found in checked sources", nextStep: "Review Scan scope for the sources included." };
+    if (id === "recycleBin") return { ...base, count, state: "empty", message: "No deleted items found", nextStep: "Other accounts' Recycle Bins were not checked." };
     return { ...base, count, state: "limited", message: "No items found in checked locations", nextStep: "" };
   }
   if (count === 0) return { ...base, count, state: "empty", message: "No items found", nextStep: "No action is needed from this scan." };
@@ -214,18 +242,24 @@ export function summarizeCleanupResult(input: { id: string; count: number; items
   if (raw?.error === true || (typeof raw?.error === "string" && raw.error.length > 0) || raw?.status === "failed" || raw?.status === "error") return { ...base, state: "error", count: null, message: "Scan failed", nextStep: "Try scanning again or check access." };
   if (raw?.status === "unavailable") return { ...base, state: "unavailable", count: null, message: "Scan unavailable", nextStep: "Try again when the source is available." };
   if (isClipboardHistoryOff(input.id, raw)) return { ...base, state: "disabled", count: null, message: "Clipboard history is off", nextStep: "Previously stored items cannot be checked while history is off." };
+  const processNote = processReviewLimitedNote(input.id, raw);
+  if (processNote !== null) return { ...base, state: "found", count: observedProcessRows(input.id, raw), message: `${observedProcessRows(input.id, raw)} processes observed`, nextStep: processNote };
   if (raw?.partial === true || raw?.complete === false || raw?.status === "partial" || raw?.coverage === "partial" || raw?.accessDenied === true) {
     const observed = observedProcessRows(input.id, raw);
     const records = observedPartialRows(input.id, raw);
+    const binNote = recycleBinPartialNote(input.id, raw);
     const missing = typeof raw?.unavailableDetails === "number" && Number.isInteger(raw.unavailableDetails) && raw.unavailableDetails >= 0 ? raw.unavailableDetails : null;
-    return { ...base, state: "partial", count: null, message: observed !== null ? `${observed} ${observed === 1 ? "process" : "processes"} observed` : records !== null ? `${records} ${records === 1 ? "record" : "records"} observed` : "Scan incomplete", nextStep: observed === null ? "Review coverage and scan again." : missing !== null ? `${missing} listed ${missing === 1 ? "process has" : "processes have"} unavailable details; some processes may have exited during the scan.` : "Some process details or processes could not be checked." };
+    return { ...base, state: "partial", count: null, message: observed !== null ? `${observed} ${observed === 1 ? "process" : "processes"} observed` : records !== null ? `${records} ${records === 1 ? "record" : "records"} observed` : "Scan incomplete", nextStep: observed === null ? binNote ?? "Review coverage and scan again." : missing !== null ? `${missing} listed ${missing === 1 ? "process has" : "processes have"} unavailable details; some processes may have exited during the scan.` : "Some process details or processes could not be checked." };
   }
   if (input.error) return { ...base, state: "error", count: null, message: "Scan failed", nextStep: "Try scanning again or check access." };
   if (input.count < 0 || !Number.isFinite(input.count)) return { ...base, state: "not-scanned", count: null, message: "Not scanned", nextStep: "Select Scan to check this item." };
   if (!raw) return { ...base, state: "unavailable", count: null, message: "Scan details unavailable", nextStep: "Scan again to verify the result." };
   if (input.id === "cellularHistory" && raw.noHardware === true && raw.status === "not_applicable" && input.count === 0 && Array.isArray(raw.files) && raw.files.length === 0) {
-    const service = raw.mobileService === "unavailable" ? " The Windows Mobile Broadband service is unavailable." : raw.mobileService === "stopped" ? " The Windows Mobile Broadband service is stopped." : "";
-    return { ...base, state: "empty", message: "No mobile broadband adapter detected", nextStep: `For cellular, connect a mobile broadband modem and install its driver.${service} Profiles for disconnected devices were not checked.` };
+    // A PC without a cellular modem is a normal state: nothing to review, not a failed or partial scan.
+    return { ...base, state: "empty", message: "Not applicable: no cellular adapter", nextStep: "This PC has no mobile broadband adapter, so there is no cellular connection history to review." };
+  }
+  if (input.id === "wlanProfiles" && raw.noHardware === true && raw.status === "not_applicable" && input.count === 0 && Array.isArray(raw.profiles) && raw.profiles.length === 0) {
+    return { ...base, state: "empty", message: "Not applicable: Wi-Fi not in use", nextStep: "The Windows WLAN service is not running and no saved Wi-Fi networks exist on this PC, so there is nothing to review." };
   }
   if (groupedKey && (!accountActivity || Array.isArray(groupedValue))) {
     // Only compare counts that the producer defines in the same units.
@@ -243,6 +277,7 @@ export function summarizeCleanupResult(input: { id: string; count: number; items
   if (input.count === 0 && hasLimitedCleanupCoverage(input.id, raw)) {
     if (input.id === "remoteAccessLogs" || input.id === "gameLauncherLogs") return { ...base, state: "empty", message: "No logs found in selected locations", nextStep: "Other products and custom locations were not checked." };
     if (["credentialManager", "gitActivity", "wslData"].includes(input.id)) return { ...base, state: "empty", message: "No records found in checked sources", nextStep: "Review Scan scope for the sources included." };
+    if (input.id === "recycleBin") return { ...base, state: "empty", message: "No deleted items found", nextStep: "Other accounts' Recycle Bins were not checked." };
     return { ...base, state: "limited", message: "No items found in checked locations", nextStep: "" };
   }
   if (input.count === 0) return { ...base, state: "empty", message: "No items found", nextStep: "No action is needed from this scan." };

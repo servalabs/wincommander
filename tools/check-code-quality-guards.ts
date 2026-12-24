@@ -93,6 +93,16 @@ function lineCount(path: string): number {
   return existsSync(absolute) ? readFileSync(absolute, "utf8").split("\n").length : 0;
 }
 
+/** Maps a renamed file's new path to its path at the baseline. */
+function renamedFrom(base: string): Map<string, string> {
+  const renames = new Map<string, string>();
+  for (const line of git(["diff", "--no-ext-diff", "-M", "--name-status", base, "--"]).split("\n")) {
+    const [status, from, to] = line.split("\t");
+    if (status?.startsWith("R") && from && to) renames.set(to, from);
+  }
+  return renames;
+}
+
 function baselineExists(base: string, path: string): boolean {
   return spawnSync("git", ["cat-file", "-e", `${base}:${path}`], { cwd: ROOT }).status === 0;
 }
@@ -127,14 +137,16 @@ function main(): void {
 
   const changedFiles = new Set(additions.map((addition) => addition.path));
   for (const path of untrackedSourceFiles()) changedFiles.add(path);
+  const renames = renamedFrom(base);
   for (const path of changedFiles) {
     const lines = lineCount(path);
-    const existed = baselineExists(base, path);
+    const basePath = renames.get(path) ?? path;
+    const existed = baselineExists(base, basePath);
     if (!existed && lines > MAX_NEW_FILE_LINES) {
       violations.push(`${path} is a new ${lines}-line source file (limit ${MAX_NEW_FILE_LINES}); split it by responsibility.`);
     }
     if (existed && lines > MAX_SMALL_FILE_LINES) {
-      const oldLines = Number(git(["show", `${base}:${path}`]).split("\n").length);
+      const oldLines = Number(git(["show", `${base}:${basePath}`]).split("\n").length);
       if (oldLines <= MAX_NEW_FILE_LINES) {
         violations.push(`${path} grew from ${oldLines} to ${lines} lines (limit ${MAX_SMALL_FILE_LINES}); extract the new responsibility.`);
       }
