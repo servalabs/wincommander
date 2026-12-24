@@ -65,7 +65,34 @@ not been validated in the named environment. Acceptance work is tracked in
   confirmed or run. The local operation history is a clearable
   display aid, not an audit log ([SECURITY.md](SECURITY.md)). Checked by
   reading the source; not exercised on Windows.
-
+- **Index format change (schema 8).** An ordinary index from an older build is
+  rebuilt once when the app next opens it for writing. Until then, and for any
+  reader that opens it without writing, the old index is reported as needing a
+  rebuild: this includes the Pro Fleet content-search reader, so Pro must be
+  built from a Free checkout at or after this change, and a VeraCrypt volume
+  mounted read-only keeps an index that cannot be read until one writable mount
+  rebuilds it. Checked in the source and the unit tests, not on an installed
+  upgrade.
+- **Content-index limit is local, and full means partial search.** The limit
+  (default 2 GB, minimum 512 MB, no maximum) is a per-PC setting, not a Fleet policy.
+  New files stop being added at the limit (less a flush reserve of about 2 percent);
+  files that were left out are only indexed after the user raises the limit (each
+  raise is 3 GB and is asked for again at the next limit) or frees space, and a file that is more important than ones
+  already indexed does not replace them. The ordering across a very large file tree
+  is exact only within each ten-minute crawl window and each pass keeps at most
+  100,000 candidates in memory. Candidate ordering uses modified time, because access
+  times are unreliable on NTFS. Not measured on a real multi-terabyte machine.
+  The size is held at or under the limit in steady state (tested), but this is not a
+  guarantee at every instant: a merge writes its new segment next to the old ones,
+  and Windows cannot delete mapped files until the reader reloads. Merges are only
+  started when their inputs fit beside the existing files under the limit (a
+  mostly-deleted segment may use the last bytes), merges already running are
+  counted for a few seconds, and files written between two size checks are covered by
+  the 2 percent reserve. The stress runs stayed under a 20 MB limit (peaks 19.7 and
+  19.9 MB), but they are two synthetic workloads; an index of several GB that is
+  rewritten heavily has not been sampled. Free disk space is checked on the index volume at most every
+  few seconds, and only from the ordinary index; private (VeraCrypt) volumes are not
+  checked. The free-space reserve is not tested on a real full disk.
 
 ## Build and release
 

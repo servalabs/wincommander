@@ -16,6 +16,27 @@ pub fn extract_plain(path: &Path) -> Result<String> {
     }
 }
 
+/// Like `extract_plain` but reads at most `2 * max_text_bytes` raw bytes (UTF-16 doubles
+/// the byte count). HTML is read whole because stripping tags shrinks it.
+pub(crate) fn extract_plain_bounded(path: &Path, max_text_bytes: usize) -> Result<String> {
+    use std::io::Read;
+    let is_html = matches!(
+        path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref(),
+        Some("html" | "htm")
+    );
+    if is_html {
+        return extract_plain(path);
+    }
+    let limit = (max_text_bytes as u64).saturating_mul(2);
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    // A UTF-16 file cut mid code unit would decode a stray character.
+    if bytes.len() as u64 == limit && bytes.len() % 2 == 1 {
+        bytes.pop();
+    }
+    Ok(decode_text_bytes(&bytes))
+}
+
 /// Longest header sample checked by the BOM-less UTF-16 heuristic.
 const UTF16_HEURISTIC_SAMPLE_MAX: usize = 4096;
 

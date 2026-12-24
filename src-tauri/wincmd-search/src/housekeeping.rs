@@ -119,7 +119,7 @@ impl ContentIndex {
 
     /// Per-writer setup that must happen under the writer lock.
     pub(crate) fn prepare_writer(&self, writer: &IndexWriter) {
-        writer.set_merge_policy(merge_policy());
+        writer.set_merge_policy(self.merge_policy_for_writer());
         if self.sweep_dir.is_some() && !self.swept.swap(true, Ordering::AcqRel) {
             let _ = self.sweep_unreferenced_segment_files(writer);
         }

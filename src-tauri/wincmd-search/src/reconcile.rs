@@ -9,11 +9,12 @@ use std::{
 use tantivy::{schema::Value, DocAddress, TantivyDocument};
 
 use crate::{
+    crawl_queue::{Outcome, PassState, WALK_DRAIN_INTERVAL},
     crawler::doc_id_for,
     error::{Result, SearchError},
-    extract::extract_text,
+    priority::{root_index, Candidate, CandidateQueue},
     restricted::safe_path,
-    types::{DocId, DocProps, FileMeta},
+    types::{DocId, FileMeta},
     SearchEngine,
 };
 
@@ -23,6 +24,10 @@ pub struct ReconcileReport {
     pub updated: u64,
     pub removed: u64,
     pub indexed_docs: u64,
+    /// Files the crawl found that content indexing could take (indexed plus waiting).
+    pub eligible: u64,
+    /// New files that did not fit the candidate queue; another pass picks them up.
+    pub evicted: u64,
     /// False on cancellation or when the changed-document budget was consumed.
     pub complete: bool,
 }
@@ -80,8 +85,15 @@ impl SearchEngine {
                 Ok(report) => {
                     let mut state = status.lock().unwrap();
                     state.indexed_docs = report.indexed_docs;
+                    state.eligible_files = report.eligible;
                     if state.last_error.as_deref() == Some(crate::WRITER_WAIT_MESSAGE) {
                         state.last_error = None;
+                    }
+                    drop(state);
+                    // The queue held only the best new files; go again for the rest while
+                    // there is room and the last pass made progress.
+                    if report.evicted > 0 && report.updated > 0 && self.ci.new_docs_allowed() {
+                        continue;
                     }
                     return;
                 }
@@ -163,6 +175,30 @@ impl SearchEngine {
         let mut seen = HashSet::new();
         let mut directories = self.config.roots.clone();
         let mut writer = self.ci.writer()?;
+        if ordinary {
+            self.ci.reset_skipped();
+        }
+        // Only stored ids are remembered: the walk's memory must not grow with the file count.
+        let mut queue = CandidateQueue::new(crate::limits::CANDIDATE_QUEUE_MAX);
+        let mut counts = vec![0u64; self.config.roots.len() + 1];
+        for file in &existing {
+            counts[root_index(&self.config.roots, &file.path)] += 1;
+        }
+        let mut state = PassState {
+            per_root: counts,
+            per_root_limit: self.ci.max_docs_per_root(),
+            refused: 0,
+            unsupported: 0,
+            complete: true,
+            aborted: false,
+            last_commit: std::time::Instant::now(),
+        };
+        let mut known_eligible = 0u64;
+        let mut last_drain = std::time::Instant::now();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         let mut complete = true;
         // `aborted`: the scan stopped early. `vetoed`: the walk could not be trusted.
         // Either forbids deletions; a single unreadable folder only protects its own files.
@@ -203,6 +239,12 @@ impl SearchEngine {
                     self.ci.commit(&mut writer)?;
                     last_commit = std::time::Instant::now();
                 }
+                if ordinary && last_drain.elapsed() >= WALK_DRAIN_INTERVAL {
+                    let ranked = queue.take_ranked();
+                    self.drain_candidates(&mut writer, ranked, &mut state, cancel, &mut report)?;
+                    last_drain = std::time::Instant::now();
+                    state.last_commit = last_drain;
+                }
                 let path = match entry {
                     Ok(entry) => entry.path(),
                     Err(_) => {
@@ -231,7 +273,8 @@ impl SearchEngine {
                     continue;
                 }
                 let id = doc_id_for(&path);
-                if !seen.insert(id) {
+                let known = by_id.contains_key(&id);
+                if known && !seen.insert(id) {
                     continue;
                 }
                 report.visited += 1;
@@ -246,6 +289,7 @@ impl SearchEngine {
                     .get(&id)
                     .is_some_and(|f| f.size == metadata.len() && f.revision_ns == stamp)
                 {
+                    known_eligible += 1;
                     continue;
                 }
                 if report.updated >= max_files as u64 {
@@ -273,36 +317,38 @@ impl SearchEngine {
                     size: metadata.len(),
                     path,
                 };
-                let extracted = if meta.size > self.config.max_file_bytes {
-                    Err(SearchError::Unsupported(
-                        "file exceeds extraction size limit".into(),
-                    ))
-                } else {
-                    self.extractions.fetch_add(1, Ordering::Relaxed);
-                    extract_text(meta.clone())
-                };
-                let (title, body, props) = match extracted {
-                    Ok(doc) => (doc.title, doc.body, doc.props),
-                    Err(error) if error.is_per_file_skip() && ordinary => continue,
-                    Err(error) if error.is_per_file_skip() => {
-                        (String::new(), String::new(), DocProps::default())
+                let oversize = meta.size
+                    > crate::limits::file_size_limit(&meta.ext, self.config.max_file_bytes);
+                if ordinary && oversize {
+                    // A file that grew past the limit must not keep its stale content.
+                    if known {
+                        self.ci.delete(&mut writer, id);
                     }
-                    Err(SearchError::Io(_)) => {
-                        // Sync tools can replace or briefly lock a file during extraction.
-                        complete = false;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                if !self.permits_path(&meta.path) || revision_ns(&meta.path).ok() != Some(stamp) {
-                    complete = false;
                     continue;
                 }
-                self.ci
-                    .upsert_at_revision(&mut writer, &meta, &title, &body, &props, stamp)?;
-                report.updated += 1;
+                if ordinary && !known {
+                    // New files wait in the ranking queue instead of being stored in walk order.
+                    if !crate::limits::is_binary_ext(&meta.ext) {
+                        let root = root_index(&self.config.roots, &meta.path);
+                        queue.push(Candidate::new(meta, stamp, root, now_secs));
+                    }
+                    continue;
+                }
+                // Decide before extraction so a full budget does not re-read every new file.
+                if !oversize && !self.ci.admit_known(known) {
+                    continue;
+                }
+                match self.index_file(&mut writer, &meta, stamp, ordinary, oversize)? {
+                    Outcome::Indexed => {
+                        known_eligible += 1;
+                        report.updated += 1;
+                    }
+                    Outcome::Unsupported => {}
+                    Outcome::Unstable => complete = false,
+                }
             }
         }
+        let ranked = queue.take_ranked();
         if cancel.load(Ordering::Relaxed) {
             complete = false;
             aborted = true;
@@ -334,6 +380,20 @@ impl SearchEngine {
                 }
             }
         }
+        complete &= state.complete;
+        aborted |= state.aborted;
+        if ordinary && !aborted {
+            // Deletions first, so the space they free is there for the new files.
+            self.ci.commit(&mut writer)?;
+            state.last_commit = std::time::Instant::now();
+            self.drain_candidates(&mut writer, ranked, &mut state, cancel, &mut report)?;
+            complete &= state.complete;
+        }
+        if ordinary {
+            report.evicted = queue.evicted();
+            report.eligible = (known_eligible + queue.seen()).saturating_sub(state.unsupported);
+            self.ci.note_skipped(state.refused + queue.evicted());
+        }
         self.ci.commit(&mut writer)?;
         self.ci.finish_writer(writer)?;
         report.complete = complete;
@@ -345,7 +405,7 @@ impl SearchEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ContentQuery, IndexConfig};
+    use crate::types::{ContentQuery, DocProps, IndexConfig};
 
     #[test]
     fn configured_removed_root_and_exclusions_are_out_of_scope() {

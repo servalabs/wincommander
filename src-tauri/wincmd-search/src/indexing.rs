@@ -19,6 +19,9 @@ pub(crate) fn index_file(
     if !policy(&meta.path) {
         return Ok(());
     }
+    if !index.admit(meta.doc_id, 0) {
+        return Ok(());
+    }
     // Stamp before reading: a write during extraction then leaves the stored
     // stamp older than the file, so the next reconciliation re-reads it.
     let stamp = crate::reconcile::revision_ns(&meta.path).unwrap_or(0);

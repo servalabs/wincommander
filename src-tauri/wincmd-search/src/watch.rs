@@ -103,8 +103,9 @@ fn classify_path(
         }
         EventKind::Create(_) | EventKind::Modify(_) => {
             let meta = std::fs::metadata(path).ok()?;
-            if meta.len() > max_file_bytes {
-                return None;
+            if !crate::limits::size_allowed(path, meta.len(), max_file_bytes) {
+                // Grew past the limit: drop what was indexed rather than keep stale text.
+                return Some(FsEventAction::DeletePath(path.to_path_buf()));
             }
             let name = path
                 .file_name()
@@ -457,10 +458,10 @@ mod tests {
         ));
     }
 
-    // ── oversized file → None ────────────────────────────────────────
+    // ── oversized file → delete (never keep stale text) ──────────────
 
     #[test]
-    fn oversized_create_returns_none() {
+    fn oversized_create_removes_any_indexed_copy() {
         let dir = TempDir::new().unwrap();
         let file = dir.path().join("big.bin");
         // Write 10 bytes, cap is 5.
@@ -468,7 +469,21 @@ mod tests {
 
         let ev = make_event(EventKind::Create(CreateKind::File), &file);
         let action = apply_fs_event(&ev, &[], &no_exclusions(), 5);
-        assert!(action.is_none(), "oversized file should return None");
+        assert!(matches!(action, Some(FsEventAction::DeletePath(p)) if p == file));
+    }
+
+    #[test]
+    fn log_past_its_size_limit_is_dropped_but_a_small_one_is_indexed() {
+        let dir = TempDir::new().unwrap();
+        let big = dir.path().join("app.log");
+        fs::write(&big, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        let small = dir.path().join("small.log");
+        fs::write(&small, b"line").unwrap();
+        let limit = 50 * 1024 * 1024;
+        let big_event = make_event(EventKind::Modify(notify::event::ModifyKind::Any), &big);
+        let small_event = make_event(EventKind::Modify(notify::event::ModifyKind::Any), &small);
+        assert!(matches!(apply_fs_event(&big_event, &[], &no_exclusions(), limit), Some(FsEventAction::DeletePath(_))));
+        assert!(matches!(apply_fs_event(&small_event, &[], &no_exclusions(), limit), Some(FsEventAction::Upsert(_))));
     }
 
     // ── directory path → None ────────────────────────────────────────

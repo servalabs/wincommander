@@ -22,6 +22,31 @@ Merged into `main` on 2026-12-21, after the commit (`92724465`) actually
 tagged and released as 3.7.0. They are not in 3.7.0. None of them has been run
 in a released build.
 
+- Privacy Shield look-away sensitivity: choose Strict, Balanced, Relaxed or
+  Custom in the Privacy Shield card. Balanced is the new default on a PC that
+  is not Fleet-managed: small head movements are ignored, and a tilted or
+  partly visible face only blurs the screen. When the side of the face shows
+  (a full turn) the screen goes black with a "Look away" message after about a
+  second, and when the face leaves the frame it blurs, then goes black with a
+  "Presence lost" message after about five seconds. Strict is the previous behaviour. A second person
+  or a phone in view still blacks the screen out immediately in every mode, and
+  a Fleet-managed PC keeps the previous behaviour. The confidence slider is
+  renamed "Phone detection confidence".
+
+- Content search no longer grows without limit. The index of text inside files
+  stays under a hard size limit (2 GB by default; at least 512 MB, with no
+  maximum, in Search Files settings), stores only a 64 KB preview per file, caps large logs, data dumps and
+  unknown-type files more tightly than documents, and by default skips dependency
+  and build folders. Existing indexes are rebuilt once after the update. When the
+  index reaches its limit, new files stop (a warning shows from 90 percent) and the app
+  asks whether to keep the limit, raise it by 3 GB (for example from 13 to 16 GB) or
+  choose folders; it asks again each time the new limit is reached. Free disk space
+  is the only other blocker: indexing pauses and the app says so when the disk would
+  drop below 5 GB or 5 percent free, whichever is larger. Searching by file name is
+  unaffected. When not every file fits, personal folders and recent, small
+  documents are indexed first. Files left out and the share indexed are shown in
+  the status. See [PERFORMANCE.md](PERFORMANCE.md#content-index-size) for measured sizes.
+
 - **Removed: the Investigator button.** WinCommander no longer downloads,
   installs, updates or opens the separate Investigator application. A copy
   installed by an earlier version is left on the PC; uninstalling WinCommander

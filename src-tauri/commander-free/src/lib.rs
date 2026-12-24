@@ -192,6 +192,7 @@ mod file_package_picker;
 mod file_package_identity;
 mod shared_shortcut_claim;
 mod shield_quota;
+mod shield_sensitivity;
 mod lockdown_phrases;
 mod shortcut_cleaner;
 mod sidecar;

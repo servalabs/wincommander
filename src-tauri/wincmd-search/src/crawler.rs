@@ -127,7 +127,7 @@ fn collect_recursive(
             Ok(m) => m,
             Err(_) => continue,
         };
-        if meta.len() > max_file_bytes {
+        if !crate::limits::size_allowed(&path, meta.len(), max_file_bytes) {
             continue;
         }
 
