@@ -75,6 +75,8 @@ export default function usePasteMonitor(
   autoClearEnabled: boolean,
   autoClearSeconds: number,
   autoClearOnLock: boolean,
+  /** Licence state; null while it is still loading. */
+  paid: boolean | null = true,
 ) {
   const { cloudApi, aiApi, devTools, paymentComms, keysAndCrypto, personalData, maliciousCommand, unicode } = categories;
   // Start / stop the watcher.
@@ -131,8 +133,9 @@ export default function usePasteMonitor(
 
   // Sync the crypto-swap toggle.
   useEffect(() => {
+    if (paid === null) return;
     const operationId = newDiagnosticOperationId("clipboard");
-    invoke("set_paste_monitor_crypto_swap", { enabled: cryptoSwapEnabled }).then(() => {
+    invoke("set_paste_monitor_crypto_swap", { enabled: paid && cryptoSwapEnabled }).then(() => {
       recordDiagnostic({ operationId, feature: "clipboard", action: "crypto_swap_sync", stage: "runtime",
         lifecycle: "applied", outcome: "succeeded", severity: "info", retryability: "never",
         suggestedNextAction: "none", privacyClass: "restricted", context: { state: "synced" } });
@@ -143,13 +146,14 @@ export default function usePasteMonitor(
         severity: "warn", retryability: "manual", suggestedNextAction: "review_settings",
         privacyClass: "restricted", context: { state: "sync_failed" } });
     });
-  }, [cryptoSwapEnabled]);
+  }, [cryptoSwapEnabled, paid]);
 
   // Sync the auto-clear config.
   useEffect(() => {
+    if (paid === null) return;
     const operationId = newDiagnosticOperationId("clipboard");
     invoke("set_paste_monitor_auto_clear", {
-      enabled: autoClearEnabled,
+      enabled: paid && autoClearEnabled,
       seconds: autoClearSeconds,
     }).then(() => {
       recordDiagnostic({ operationId, feature: "clipboard", action: "auto_clear_sync", stage: "runtime",
@@ -162,7 +166,7 @@ export default function usePasteMonitor(
         severity: "warn", retryability: "manual", suggestedNextAction: "review_settings",
         privacyClass: "restricted", context: { state: "sync_failed" } });
     });
-  }, [autoClearEnabled, autoClearSeconds]);
+  }, [autoClearEnabled, autoClearSeconds, paid]);
 
   // Sync the auto-clear-on-lock toggle.
   useEffect(() => {

@@ -36,6 +36,16 @@ describe("USB Free/Pro security boundary", () => {
     expect(source).toContain('dispatch_cleanup("stop_usb_hid_approval_gate")');
   });
 
+  test("the policy block turns on paid and turns off without a licence", () => {
+    const slice = source.slice(source.indexOf("fn refuse_locked_policy_block"), source.indexOf("pub async fn block_usb_device"));
+    expect(slice).toContain('dispatch_paid(\n        "set_usb_policy_block"');
+    expect(slice).toContain('return stop_usb_policy_block().await;');
+    expect(slice).toContain('dispatch_cleanup("stop_usb_policy_block")');
+    expect(slice).toContain('dispatch_paid("usb_policy_block_status"');
+    // Free forwards only: no registry work of its own.
+    expect(slice).not.toContain("RemovableStorageDevices");
+  });
+
   test("Free only transports the Pro-owned visual challenge", () => {
     const approvalSlice = source.slice(source.indexOf("begin_usb_hid_visual_challenge"));
     expect(approvalSlice).toContain('"challengeId": challenge_id');

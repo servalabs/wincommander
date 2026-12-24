@@ -13,17 +13,21 @@
 //   activePanel        — currently selected panel ID
 //   onPanelChange      — callback when user clicks a navigation item
 
-import { ReactNode, useRef, useEffect } from "react";
+import { ReactNode, Suspense, lazy, useRef, useEffect } from "react";
 import TitleBar from "./TitleBar";
 import Sidebar from "./Sidebar";
 import RightSidebar from "./RightSidebar";
-import GlobalCommandPalette from "./GlobalCommandPalette";
 import type { PanelId } from "../types/panels";
 import { useDashboardScale } from "../hooks/useWindowScale";
 import { applyMotionClass } from "../lib/motionPolicy";
 import { useSearchQuery } from "../context/SearchContext";
 import { useAppState } from "../context/AppContext";
 import { PersonalSettingsNotice } from "./startup/PersonalSettingsNotice";
+import { importPanelWithRetry } from "../lib/panelLoading";
+
+// Mounted with the shell so it still records unlock events from the start, but
+// loaded beside the dashboard chunk and not inside it.
+const GlobalCommandPalette = lazy(importPanelWithRetry(() => import("./GlobalCommandPalette")));
 
 interface AppShellProps {
   activePanel: PanelId;
@@ -143,7 +147,9 @@ export default function AppShell({
       </div>
 
       {/* V2 global overlays — self-managed via window events */}
-      <GlobalCommandPalette />
+      <Suspense fallback={null}>
+        <GlobalCommandPalette />
+      </Suspense>
     </>
   );
 }

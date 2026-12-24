@@ -15,8 +15,8 @@
 // This lets a toggle remove real startup entries while preserving an explicit
 // opt-out across ordinary launches and updates.
 
-const AUTOSTART_TASK_NAME: &str = "SM-AS";
-const SYSTEM_MAINTENANCE_TASK_PATH: &str = r"\System Maintenance\";
+const AUTOSTART_TASK_NAME: &str = "WinCommander Sign-in Startup";
+const WINCOMMANDER_TASK_PATH: &str = r"\WinCommander\";
 const AUTOSTART_PREFERENCE_PATH: &str = r"HKLM:\Software\ServaLabs\WinCommander";
 const AUTOSTART_PREFERENCE_VALUE: &str = "AutostartEnabled";
 const ELEVATION_REQUIRED_EXIT_CODE: i32 = 77;
@@ -116,7 +116,7 @@ fn build_autostart_script(covered: bool, operation: AutostartOperation) -> Resul
         ("__TARGET_EXE__", ps_literal(&target_exe)),
         ("__DESIRED_TASK_NAME__", ps_literal(&desired_task_name)),
         ("__ALTERNATE_TASK_NAME__", ps_literal(&alternate_task_name)),
-        ("__TASK_PATH__", ps_literal(SYSTEM_MAINTENANCE_TASK_PATH)),
+        ("__TASK_PATH__", ps_literal(WINCOMMANDER_TASK_PATH)),
         ("__PREFERENCE_PATH__", ps_literal(AUTOSTART_PREFERENCE_PATH)),
         (
             "__PREFERENCE_VALUE_NAME__",
@@ -152,14 +152,20 @@ Set-StrictMode -Version Latest
 $targetExe = __TARGET_EXE__
 $desiredTaskName = __DESIRED_TASK_NAME__
 $alternateTaskName = __ALTERNATE_TASK_NAME__
-$systemMaintenanceTaskPath = __TASK_PATH__
-$systemMaintenanceTaskFolderPath = '\System Maintenance'
+$taskFolderPath = __TASK_PATH__
+# Admin/SYSTEM-only folder: authenticated users may read task state but cannot
+# create tasks in it (the old \System Maintenance folder inherited AU write).
+$taskFolderSddl = 'D:P(A;CI;FA;;;BA)(A;OI;0x1f019f;;;BA)(A;CI;FA;;;SY)(A;OI;0x1f019f;;;SY)(A;OICI;FR;;;AU)(A;OICIIO;FA;;;CO)'
+$legacyFolderTaskPath = '\System Maintenance\'
 $preferencePath = __PREFERENCE_PATH__
 $preferenceValueName = __PREFERENCE_VALUE_NAME__
 $legacyDataDirName = __LEGACY_DATA_DIR_NAME__
 $runValueNames = @(__RUN_VALUE_NAMES__)
-$manualTaskName = 'SM-EL'
-$legacyTaskNames = @('SL-AS', 'SL-EL', 'WinCommander Autostart', 'WinCommander Elevated Autostart', 'System Update Service', 'Sys Health Checker', 'WinCommander Input Service', 'WinCommander Elevated Launcher')
+$manualTaskName = 'WinCommander Administrator Launcher'
+$launcherTaskNames = @($manualTaskName, 'SM-EL', 'SL-EL', 'WinCommander Elevated Launcher')
+# SM-AS/SM-EL are the 3.6.x names in \System Maintenance\; the rest are at the root.
+$legacyFolderTaskNames = @('SM-AS', 'SM-EL')
+$legacyTaskNames = @('SM-AS', 'SM-EL', 'SL-AS', 'SL-EL', 'WinCommander Autostart', 'WinCommander Elevated Autostart', 'System Update Service', 'Sys Health Checker', 'WinCommander Input Service', 'WinCommander Elevated Launcher')
 $allTaskNames = @($desiredTaskName, $alternateTaskName, $manualTaskName) + $legacyTaskNames | Select-Object -Unique
 
 $exeFileName = [IO.Path]::GetFileName($targetExe)
@@ -248,7 +254,7 @@ function Require-AutostartElevation {
 function Get-TaskOrNull {
   param([Parameter(Mandatory)][string]$Name)
   try {
-    $taskPath = if ($Name -in @($desiredTaskName, $manualTaskName)) { $systemMaintenanceTaskPath } else { '\' }
+    $taskPath = Get-TaskPathForName $Name
     return Get-ScheduledTask -TaskPath $taskPath -TaskName $Name -ErrorAction Stop
   } catch {
     $hresult = $_.Exception.HResult
@@ -261,15 +267,23 @@ function Get-TaskOrNull {
   }
 }
 
-function Ensure-SystemMaintenanceTaskFolder {
+function Get-TaskPathForName {
+  param([Parameter(Mandatory)][string]$Name)
+  if ($Name -in @($desiredTaskName, $alternateTaskName, $manualTaskName)) { return $taskFolderPath }
+  if ($Name -in $legacyFolderTaskNames) { return $legacyFolderTaskPath }
+  return '\'
+}
+
+function Ensure-WinCommanderTaskFolder {
   try {
     $service = New-Object -ComObject Schedule.Service
     $service.Connect()
-    $root = $service.GetFolder('\')
-    try { [void]$service.GetFolder($systemMaintenanceTaskFolderPath) }
-    catch { [void]$root.CreateFolder('System Maintenance', $null) }
+    $folderPath = $taskFolderPath.TrimEnd('\')
+    try { $folder = $service.GetFolder($folderPath) } catch { $folder = $null }
+    if ($null -eq $folder) { [void]$service.GetFolder('\').CreateFolder($folderPath.TrimStart('\'), $taskFolderSddl) }
+    else { $folder.SetSecurityDescriptor($taskFolderSddl, 0) }
   } catch {
-    throw "Cannot prepare the System Maintenance task folder: $($_.Exception.Message)"
+    throw "Cannot prepare the WinCommander task folder: $($_.Exception.Message)"
   }
 }
 
@@ -349,7 +363,7 @@ function Test-OwnedManagedTask {
   if ($actions.Count -ne 1) { return $false }
   $arguments = [string]$actions[0].Arguments
   if (Test-OwnedExecutablePath -Path ([string]$actions[0].Execute)) {
-    if ($Name -in @($manualTaskName, 'SL-EL', 'WinCommander Elevated Launcher')) {
+    if ($Name -in $launcherTaskNames) {
       return $arguments -in @('--elevated-relaunch', '--elevated-relaunch $(Arg0)')
     }
     # Never remove a same-named task merely because its executable happens to
@@ -410,7 +424,7 @@ function Get-OwnedTaskEntries {
 
 function Test-AnyOwnedDisabledTask {
   foreach ($entry in @(Get-OwnedTaskEntries)) {
-    if ($entry.Name -notin @($manualTaskName, 'SL-EL', 'WinCommander Elevated Launcher') -and $entry.Task.State -eq 'Disabled') { return $true }
+    if ($entry.Name -notin $launcherTaskNames -and $entry.Task.State -eq 'Disabled') { return $true }
   }
   return $false
 }
@@ -562,7 +576,7 @@ function Remove-OwnedTasks {
   foreach ($entry in @(Get-OwnedTaskEntries)) {
     if (-not [string]::IsNullOrWhiteSpace($KeepTaskName) -and $entry.Name -eq $KeepTaskName) { continue }
     if (-not [string]::IsNullOrWhiteSpace($KeepTaskName) -and $entry.Name -eq $manualTaskName -and (Test-CanonicalLauncher -Task $entry.Task)) { continue }
-    $taskPath = if ($entry.Name -in @($desiredTaskName, $manualTaskName)) { $systemMaintenanceTaskPath } else { '\' }
+    $taskPath = Get-TaskPathForName $entry.Name
     Unregister-ScheduledTask -TaskPath $taskPath -TaskName $entry.Name -Confirm:$false -ErrorAction Stop
   }
 }
@@ -610,8 +624,8 @@ function Register-CanonicalTask {
   $trigger = New-ScheduledTaskTrigger -AtLogOn
   $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel (Get-AutostartRunLevel)
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel
-  Ensure-SystemMaintenanceTaskFolder
-  Register-ScheduledTask -TaskPath $systemMaintenanceTaskPath -TaskName $desiredTaskName -Description 'System Maintenance automatic sign-in startup' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+  Ensure-WinCommanderTaskFolder
+  Register-ScheduledTask -TaskPath $taskFolderPath -TaskName $desiredTaskName -Description 'WinCommander Sign-in Startup: starts WinCommander when a user signs in (turn off in WinCommander settings).' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
 
   $registered = Get-TaskOrNull -Name $desiredTaskName
   if (-not (Test-CanonicalTask -Task $registered)) {
@@ -641,7 +655,7 @@ function Test-CanonicalLauncher {
   if (-not (Test-InstalledLauncherEligible) -or $null -eq $Task -or $Task.State -eq 'Disabled' -or $null -eq $Task.Principal -or $null -eq $Task.Settings) { return $false }
   $actions = @($Task.Actions)
   return $actions.Count -eq 1 -and (Test-CurrentExecutablePath ([string]$actions[0].Execute)) -and
-    [string]$actions[0].Arguments -eq '--elevated-relaunch $(Arg0)' -and @($Task.Triggers | Where-Object { $null -ne $_ }).Count -eq 0 -and
+    [string]$actions[0].Arguments -eq '--elevated-relaunch' -and @($Task.Triggers | Where-Object { $null -ne $_ }).Count -eq 0 -and
     (Resolve-PrincipalSid ([string]$Task.Principal.GroupId)) -eq 'S-1-5-32-544' -and
     $Task.Principal.RunLevel -eq 'Highest' -and $Task.Settings.MultipleInstances -eq 'Parallel' -and
     $Task.Settings.ExecutionTimeLimit -eq 'PT0S' -and $Task.Settings.AllowDemandStart -and (Test-NoAutomaticRestart $Task.Settings)
@@ -669,11 +683,12 @@ function Register-CanonicalLauncher {
     throw "Scheduled task '$manualTaskName' already belongs to another program and was left untouched."
   }
   if (Test-CanonicalLauncher $existing) { return }
-  $action = New-ScheduledTaskAction -Execute $targetExe -Argument '--elevated-relaunch $(Arg0)'
+  # No $(Arg0): whoever starts the task must not be able to append arguments.
+  $action = New-ScheduledTaskAction -Execute $targetExe -Argument '--elevated-relaunch'
   $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-544' -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel
-  Ensure-SystemMaintenanceTaskFolder
-  Register-ScheduledTask -TaskPath $systemMaintenanceTaskPath -TaskName $manualTaskName -Description 'System Maintenance administrator launcher' -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+  Ensure-WinCommanderTaskFolder
+  Register-ScheduledTask -TaskPath $taskFolderPath -TaskName $manualTaskName -Description 'WinCommander Administrator Launcher: opens the installed WinCommander with administrator rights for members of Administrators without a repeat UAC prompt. Has no trigger.' -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
   if (-not (Test-CanonicalLauncher (Get-TaskOrNull -Name $manualTaskName))) { throw 'Windows did not confirm the administrator launcher.' }
 }
 "#;

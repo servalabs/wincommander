@@ -47,4 +47,12 @@ describe('privacy-safe cleanup verification history', () => {
     expect(cleanupCoverageLimitation('dnsCache', {}, false)).toBeUndefined();
     expect(reconcileCleanupClear(2, 0, true, !!cleanupCoverageLimitation('dockerDesktopData', docker, false)).result).toBe('limited');
   });
+
+  test('a clear that left protected or in-use items in place reports why instead of failing', () => {
+    const note = 'Some event logs are protected by Windows.';
+    expect(cleanupCoverageLimitation('eventLogs', {}, true, note)).toBe(note);
+    expect(reconcileCleanupClear(180, 12, true, !!cleanupCoverageLimitation('eventLogs', {}, true, note)).result).toBe('limited');
+    expect(cleanupCoverageLimitation('eventLogs', {}, false, note)).toBeUndefined();
+    expect(cleanupCoverageLimitation('eventLogs', {}, true, '  ')).toBeUndefined();
+  });
 });

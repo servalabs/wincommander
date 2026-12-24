@@ -181,7 +181,7 @@ fn risk_for(path: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn drive_free_and_total(root: &Path) -> (u64, u64) {
+pub(crate) fn drive_free_and_total(root: &Path) -> (u64, u64) {
     // GetDiskFreeSpaceExW accepts any path that lives on the target volume
     // (it resolves the volume itself) and returns the caller-visible free
     // bytes + the volume's total capacity. `Win32_Storage_FileSystem` is
@@ -228,7 +228,7 @@ fn drive_free_and_total(root: &Path) -> (u64, u64) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn drive_free_and_total(_root: &Path) -> (u64, u64) {
+pub(crate) fn drive_free_and_total(_root: &Path) -> (u64, u64) {
     (0, 0)
 }
 

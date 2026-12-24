@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// src-tauri/commander-free/src/metadata_scrubber.rs
+// src-tauri/commander-free/src/file_metadata.rs
 //
 // ═══════════════════════════════════════════════════════════════════════
 // METADATA SCRUBBER — Free-side dispatch wrappers (A-4 module 9)
@@ -65,6 +65,9 @@ pub struct ScrubResult {
     /// means the file is NOT safe to share. See commander-pro metadata_scrubber.
     #[serde(default)]
     pub residual_fields: Vec<StrippedField>,
+    /// Real type a misnamed file was cleaned as (Pro sends it only for a mismatch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleaned_as: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +94,12 @@ pub struct ScrubReport {
     /// the Pro producer field; drives the report-header warning.
     #[serde(default)]
     pub residual_count: u32,
+    /// Every file in the run exactly once, with its outcome and reason.
+    #[serde(default)]
+    pub files: Vec<crate::scrub_file_outcomes::ScrubFileOutcome>,
+    /// One summary per selected path, in the order the paths were sent.
+    #[serde(default)]
+    pub roots: Vec<crate::scrub_file_outcomes::ScrubRootSummary>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -154,7 +163,15 @@ pub async fn scrub_metadata_paths(
     paths: Vec<String>,
     options: Option<ScrubOptions>,
 ) -> Result<ScrubReport, String> {
-    scrub_metadata_paths_headless(paths, options).await
+    let recursive = options.as_ref().is_none_or(|o| o.recursive);
+    let roots = paths.clone();
+    let mut report = scrub_metadata_paths_headless(paths, options).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        (report.files, report.roots) = crate::scrub_file_outcomes::build(&roots, recursive, &report);
+        report
+    })
+    .await
+    .map_err(|e| format!("scrub report outcomes: {}", e))
 }
 
 /// The same paid scrub dispatch used by the Tauri command, without an app
@@ -166,10 +183,31 @@ pub async fn scrub_metadata_paths_headless(
     options: Option<ScrubOptions>,
 ) -> Result<ScrubReport, String> {
     crate::license::require_paid("metadata scrubber")?;
-    let args = serde_json::json!({
-        "paths": paths,
-        "options": options,
-    });
+    let args = scrub_request_args(paths, options);
     let v = crate::sidecar::dispatch_paid_command("scrub_metadata_paths", args).await?;
     serde_json::from_value(v).map_err(|e| format!("scrub report decode: {}", e))
+}
+
+// Without it Pro keeps its old 3-minute run cap; Free's own wait only ends when files stop finishing.
+const SCRUB_MAX_WAIT_SECS: u64 = 4 * 60 * 60 + 30;
+
+fn scrub_request_args(paths: Vec<String>, options: Option<ScrubOptions>) -> serde_json::Value {
+    serde_json::json!({
+        "paths": paths,
+        "options": options,
+        "maxWaitSecs": SCRUB_MAX_WAIT_SECS,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_request_lets_pro_run_a_large_folder_for_up_to_four_hours() {
+        let args = scrub_request_args(vec!["C:\\Pictures".into()], None);
+        assert_eq!(args["maxWaitSecs"], 14_430);
+        assert_eq!(args["paths"][0], "C:\\Pictures");
+        assert!(args["options"].is_null());
+    }
 }

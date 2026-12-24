@@ -4,6 +4,12 @@ This is the public disclosure policy, high-level threat model, and honest
 product-limit statement. Detailed internal designs, runbooks, vulnerability
 ledgers, and acceptance evidence are maintained privately.
 
+This page describes the current source (3.7.0, not yet released, plus the
+changes listed under "After 3.7.0" in [CHANGELOG.md](CHANGELOG.md), which are
+marked below). The latest published release, v3.6.9, differs: for example it
+has no service file-name index and does not report directory or device-health
+details to Fleet.
+
 > **Reconciliation caveat:** the threat-model and limits sections were not
 > reconciled feature by feature against the 859 commits merged on 2026-11-16;
 > see [STATUS.md](STATUS.md#the-2026-11-16-merge-of-dev).
@@ -109,8 +115,12 @@ ceiling remains 16 MiB. A transport timeout closes the connection rather than
 resuming a partially consumed frame. These deadlines do not cancel an already
 executing machine operation or replace Windows peer authorization. They bound
 specific resources; they are not a claim of complete denial-of-service immunity.
-The 32-connection limit is global and is taken before the client authenticates,
-so a local process can hold slots for up to the five-second Hello deadline;
+The 32-connection limit is global. After 3.7.0 (not yet released), the service
+also counts each connection that has not yet sent Hello against the connecting
+process's account (8 at once, 16 for an elevated or SYSTEM account, the same
+caps as after Hello) before it takes a global slot. In
+3.7.0 and earlier, the global slot is taken before the client authenticates, so
+a local process can hold slots for up to the five-second Hello deadline and
 per-account quotas apply only after Hello.
 
 Before sending even the Hello frame, clients verify the pipe server against the
@@ -124,6 +134,59 @@ the accept/grant race before any request or credentials are sent. Command
 authorization still uses the separately impersonated pipe caller. Restricted
 token tests exercise the metadata grant and denied process-control rights;
 installed-service standard-user acceptance remains a separate release check.
+
+Session-helper verbs are admitted by checking the caller's session, its
+executable path in the protected install folder, and a rate limit. That check
+is not a boundary against the signed-in user: any process that user runs can
+start or control a pinned helper. A session-helper verb that changes machine
+state must therefore verify a signature over its payload in the service
+handler. `svc.fleet.contact_observation` (its clear, connection-start, begin
+and offer pre-check steps) and `svc.clipboard.report_event` do not yet do so;
+the clipboard event is a bounded in-memory report only.
+
+The Fleet steps are the exposed ones. A process running as the signed-in user
+can drive a pinned Free image (start it, or inject into it), read the clear and
+connection tokens from the same verb's `get` step, and send `clear`. That
+removes the stored Fleet credential and leaves the device enrolled but
+disconnected, with no signature from the Fleet operator. A console-session or
+exact-image check in the service would not stop it, because that process is the
+user's own, and no operator signature exists for a local disconnect to verify.
+Closing this needs a signed local-disconnect authorization from Fleet or an
+administrator-consent step. Until then nothing on the device prevents or
+reports the disconnect; Fleet's server can only notice that the device stopped
+reporting.
+
+## Machine folders and elevated processes
+
+ProgramData lets a standard user create folders, so a folder under
+`%ProgramData%\WinCommander` that holds an executable (`bin`, `bin\engine`,
+`fleet-tools`, `remote-support`, `Scanner`, `ShellPriority`) is trusted only if
+SYSTEM, Administrators or TrustedInstaller own it and no other account can
+write to it. An elevated WinCommander repairs a folder that fails this check;
+other processes refuse to use it. The repair opens every object without following
+links, sets owner and permissions through that handle (never `takeown /R` or
+`icacls /T`, which follow junctions), deletes planted links, and keeps a child
+only if it was already administrator-only, so a file planted in a pre-created
+folder is removed rather than adopted. `Scanner`, `fleet-tools` and
+`ShellPriority` get no `Users` entry; the others give `Users` read and execute.
+
+Before the service starts Pro as SYSTEM, it opens the image without write or delete sharing, checks the file and each
+parent folder the same way, hashes it fresh and compares the hash with a release pin (set only when
+the service is built with `WINCMD_PRO_SHA256_CURRENT`/`_PREVIOUS`) or with the
+record the elevated installer wrote beside the image;
+the encryption driver gets the same check. The service never writes that record.
+The installer's post-install step (and an elevated app start) run
+`wincommander-free.exe --verify-pro-install`, which writes it for an existing
+administrator-only image only if this build pins the image hash; an image it
+cannot vouch for (a Fleet-kit or hand-copied Pro, or a release this build does
+not pin) is refused with a logged reason until Pro is reinstalled from Settings.
+The previous release pin is accepted on purpose, so a rollback to that one
+signed release is possible. An elevated app runs `es.exe` only
+from an administrator-owned folder and re-checks the voidtools signature before
+each run. Elevated code takes ProgramData, System32 and the user SID from
+Windows APIs and the process token rather than environment variables. The
+service does not itself re-verify the release signature; it trusts the record
+in the administrator-only folder.
 
 ## Personal settings and Windows password changes
 
@@ -220,7 +283,68 @@ an older host index removes its active records but is not secure erasure of
 previous disk data. Content already returned to another process cannot be
 recalled. Unsupported driver identities fail closed.
 
+## File-name index in the service
+
+The WinCommander service holds, in memory only, the names, sizes and dates of
+files on fixed NTFS volumes that `wincmd-volume` reports as not private. A
+volume is re-checked on every search and is dropped when its identity changes,
+so a drive letter reused by a private volume is not indexed. The service reads
+the NTFS change journal and never creates one. The table is released after 30
+idle minutes; until then names of files deleted since the last search can
+remain in service memory.
+
+The search verb requires a caller in the active interactive session. The
+caller's identity comes from the authenticated pipe peer. A caller who is not
+an elevated administrator does not receive names inside another user's profile
+folder, and does not receive a name whose parent folder that caller cannot
+list. The second rule is decided by Windows as the caller: for each parent
+folder the service impersonates the authenticated pipe client and opens the
+folder for listing, so ACLs, group membership, deny entries and filter drivers
+all apply. The open claims no backup intent, so a token that holds the backup
+privilege gets no bypass, and the path is rooted in the global device
+namespace, so a drive letter the caller defines for themselves cannot redirect
+the check. Both rules are applied after ranking and before paging, so neither a
+page nor its "more results" flag reveals an excluded name. Each distinct
+folder is checked at most once per search and only as far as needed to fill the
+page and learn whether more remain, so the cost follows the page, not the
+number of matches. No lock on the file-name table is held while a folder is
+checked, so a slow check cannot stall the journal or other searches. A search
+looks at the first 8192 ranked candidates, or at the first offset + limit + 1
+when a deep page needs more; if the page is still short it repeats the ranked
+scan once, at that depth, and no more than that.
+
+Semantics, stated deliberately. Only the immediate parent is tested. A caller
+who can list a folder but not its parent sees the folder's entries, as in
+Explorer, because Windows grants traversal through ancestors by default; a
+caller whose token lacks that traversal privilege fails the open and sees less.
+The check fails closed: an impersonation, open or path failure, a folder that no
+longer exists, a path containing U+FFFD (the index's stand-in for an unpaired
+surrogate, which could name a different folder), or a budget overrun hides the
+result. The budget is 1.5 seconds of wall-clock time from a search's first
+folder check to its end, so it also covers the repeated scan, which is not
+started once the budget is spent. When the budget runs out the search stops checking and hides
+every result whose folder was not yet checked, and the reply stays well formed;
+a very broad query on a caller who can list little may therefore return a short
+page and no "more results" flag. Elevated administrators skip the check. There
+is no cache between searches, so a permission change applies to the next
+search. The reply carries no match count.
+
+What remains weaker than a per-file access check: a name is shown if the caller
+can list its folder even when they cannot read the file; the full path of a
+shown result includes the names of ancestor folders the caller cannot list;
+and a word that matches only an ancestor folder's name can still make a visible
+file match. The permission check and the later use of a result are separate
+moments, so a folder whose rights change in between is judged by the earlier
+answer. The desktop app additionally applies the
+private-volume row policy described above. Queries, paths and names are not
+logged. Not verified here: an installed service answering as a standard user on
+a real machine; the checks are covered by unit tests and a temporary-folder ACL
+test.
+
 ## Privacy and managed monitoring
+
+For a plain-language list of what runs on the PC, what Fleet can and cannot do,
+and how the anti-coercion features behave, see [TRANSPARENCY.md](TRANSPARENCY.md).
 
 Free is local-first. Operational state and local search indexes remain on the
 device unless the user enrolls it into an organization-managed Fleet service or
@@ -237,6 +361,30 @@ configuration rather than rely on an absolute no-content claim. Collection is
 not controlled by a per-cycle in-app consent switch. Deploying organizations
 are responsible for a lawful basis, clear notice, appropriate roles, retention,
 export controls, and employee/user rights in their jurisdiction.
+
+From 3.7.0, a Fleet-enrolled device also reports how it is joined (Active Directory
+domain, Entra ID, both or neither), its domain, its distinguished name and
+site, and the signed-in account name with its type and whether it is a local
+administrator. Console administrators of the organization can see these.
+It also reports device health details hourly: hardware model and serial
+number, disk and battery health, counts of hardware errors and crashes,
+Windows build, antivirus and firewall state, the names and SIDs of local
+administrators and local accounts, a count of failed sign-ins, and the names,
+versions and publishers of installed programs.
+[TRANSPARENCY.md](TRANSPARENCY.md) section 3.4 lists every item.
+
+Privacy Shield can save a screenshot of all screens and a webcam clip when it
+detects a phone or several faces, if capture is switched on. Those files are
+uploaded to the Fleet server only if the device's own user switches on "Send
+incident captures to Fleet"; a Fleet policy cannot switch it on. Without that
+setting, Fleet receives detection and episode records, not images or video.
+
+On a device with remote commands (`app.fleet.dispatch`) switched on, signed
+Fleet commands can start Lockdown, the contingency sequence, the duress wipe
+and secure shutdown without the device's local Self-Destruct setting being on.
+Only the "all clear / revoke" command checks that setting. The protections are
+the on-device dispatch switch, the signature check, and the Fleet server's own
+roles and approvals. See [TRANSPARENCY.md](TRANSPARENCY.md).
 
 ## Current operational limits
 
@@ -274,7 +422,10 @@ authoritative statement of what WinCommander does not claim to defend against.
   explicit quit, a sign-out, a crash, a failed startup, or a sidecar or update
   failure can interrupt session-bound check-ins and enforcement. The installed
   LocalSystem service does not yet own the full Fleet lifecycle
-  (tracked in the private open-work ledger).
+  (tracked in the private open-work ledger). An administrator can opt in to a
+  separate SYSTEM scheduled task that keeps check-ins running without a
+  session; it applies no Fleet policy and accepts at most a short list of
+  device blocks ([TRANSPARENCY.md](TRANSPARENCY.md) section 3.6).
 - Managed-state enforcement is partial, not absent. Supported settings that
   have a mapped enable/disable command are periodically probed and re-applied,
   including organization-locked paths. Controls without such a mapping, and

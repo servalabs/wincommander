@@ -202,6 +202,40 @@ mod windows {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RunValue {
+        Absent,
+        Ours,
+        Other,
+        Unreadable,
+    }
+
+    // Mirrors what `update` does when hide mode is off: the child is only needed if it would change something.
+    fn child_needed(hidden: bool, stored: Option<&str>, shortcut: &str, run: RunValue) -> bool {
+        hidden || stored != Some(shortcut) || matches!(run, RunValue::Ours | RunValue::Unreadable)
+    }
+
+    fn read_stored(path: &std::path::Path) -> Option<String> {
+        if std::fs::metadata(path).ok()?.len() > 128 {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()
+    }
+
+    fn run_value_state(run_command: &str) -> RunValue {
+        match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, winreg::enums::KEY_READ)
+        {
+            Ok(run) => match run.get_value::<String, _>(VALUE) {
+                Ok(value) if value.eq_ignore_ascii_case(run_command) => RunValue::Ours,
+                Ok(_) => RunValue::Other,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => RunValue::Absent,
+                Err(_) => RunValue::Unreadable,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => RunValue::Absent,
+            Err(_) => RunValue::Unreadable,
+        }
+    }
+
     pub fn configure(shortcut: &str) -> Result<(), String> {
         validate(shortcut)?;
         if crate::startup_elevation::is_current_process_elevated() {
@@ -213,6 +247,19 @@ mod windows {
             .try_exists()
             .map_err(|e| e.to_string())?;
         if crate::startup_elevation::is_current_process_elevated() {
+            // Same account as the interactive shell (verified above), so APPDATA and HKCU match the child's.
+            if !is_hidden {
+                let stored = config_path().ok().and_then(|path| read_stored(&path));
+                let run_command = format!("\"{}\" --hide-recovery-listener", exe.display());
+                if !child_needed(
+                    false,
+                    stored.as_deref(),
+                    shortcut,
+                    run_value_state(&run_command),
+                ) {
+                    return Ok(());
+                }
+            }
             let name: Vec<u16> = MUTEX.encode_utf16().collect();
             crate::hide_recovery_launch::launch(&exe, shortcut)?;
             if !is_hidden {
@@ -306,6 +353,28 @@ mod windows {
             write_shortcut(&path, "Ctrl+Shift+G").unwrap();
             assert!(write_shortcut(&path, "Ctrl+BadKey").is_err());
             assert_eq!(std::fs::read_to_string(path).unwrap(), "Ctrl+Shift+G");
+        }
+        #[test]
+        fn child_skipped_only_when_nothing_would_change() {
+            let s = "Ctrl+Shift+G";
+            assert!(!child_needed(false, Some(s), s, RunValue::Absent));
+            assert!(!child_needed(false, Some(s), s, RunValue::Other));
+            assert!(child_needed(true, Some(s), s, RunValue::Absent));
+            assert!(child_needed(false, None, s, RunValue::Absent));
+            assert!(child_needed(false, Some("Ctrl+G"), s, RunValue::Absent));
+            assert!(child_needed(false, Some("Ctrl+Shift+G\n"), s, RunValue::Absent));
+            assert!(child_needed(false, Some(s), s, RunValue::Ours));
+            assert!(child_needed(false, Some(s), s, RunValue::Unreadable));
+        }
+        #[test]
+        fn stored_shortcut_read_rejects_missing_and_oversized_files() {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("shortcut.txt");
+            assert_eq!(read_stored(&path), None);
+            std::fs::write(&path, "Ctrl+Shift+G").unwrap();
+            assert_eq!(read_stored(&path).as_deref(), Some("Ctrl+Shift+G"));
+            std::fs::write(&path, "a".repeat(129)).unwrap();
+            assert_eq!(read_stored(&path), None);
         }
         #[test]
         fn configured_shortcut_requires_exact_modifiers() {

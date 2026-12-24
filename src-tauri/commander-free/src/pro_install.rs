@@ -38,12 +38,28 @@ mod hybrid_history;
 pub(crate) mod update_guard;
 #[path = "pro_download.rs"]
 mod pro_download;
+// Signed records that bind a Pro binary to its version and hash. The hybrid
+// release build verifies its own envelope and leaves part of this unused.
+#[cfg_attr(feature = "experimental-pq-pro-release", allow(dead_code))]
+#[path = "pro_install/release_proof.rs"]
+pub(crate) mod release_proof;
 #[path = "pro_manifest_body.rs"]
 mod pro_manifest_body;
 #[path = "pro_update_process.rs"]
 mod update_process;
 #[path = "pro_update_replace.rs"]
 mod update_replace;
+#[cfg(windows)]
+#[path = "pro_install/record.rs"]
+mod record;
+// Silent Pro install from the AD rollout share (`--provision --install-pro`).
+#[cfg(windows)]
+#[path = "pro_install/share_install.rs"]
+pub(crate) mod share_install;
+#[cfg(windows)]
+pub use record::run_verify_pro_install_if_requested;
+#[cfg(windows)]
+pub(crate) use record::verify_in_background as verify_install_record_in_background;
 use update_process::stop_running_pro_at_path;
 
 pub(crate) fn pro_operation_lease() -> Result<Option<update_guard::ImageLease>, String> {
@@ -165,13 +181,12 @@ fn is_managed_program_files_install(
 fn select_pro_binary(
     install: Option<PathBuf>,
     sibling: Option<PathBuf>,
-    legacy_install: Option<PathBuf>,
     prefer_managed_install: bool,
 ) -> Option<PathBuf> {
     if prefer_managed_install {
-        install.or(sibling).or(legacy_install)
+        install.or(sibling)
     } else {
-        sibling.or(install).or(legacy_install)
+        sibling.or(install)
     }
 }
 
@@ -210,17 +225,11 @@ pub fn pro_resolve_path() -> Option<PathBuf> {
     {
         return None;
     }
+    // The user-writable legacy %APPDATA% copy is never run: Pro comes only
+    // from the verified machine install or a side-by-side portable kit.
     let install = pro_install_path().ok().filter(|p| p.exists());
-    let legacy_install = crate::paths::legacy_pro_sidecar_path()
-        .ok()
-        .filter(|p| p.exists());
     let dev = pro_dev_path().ok().filter(|p| p.exists());
-    select_pro_binary(
-        install,
-        dev,
-        legacy_install,
-        should_prefer_managed_install(),
-    )
+    select_pro_binary(install, dev, should_prefer_managed_install())
 }
 
 #[cfg(test)]
@@ -245,7 +254,7 @@ mod path_selection_tests {
         let managed = PathBuf::from(r"C:\ProgramData\WinCommander\bin\wincommander-pro.exe");
         let sibling = PathBuf::from(r"C:\Program Files\WinCommander\wincommander-pro.exe");
         assert_eq!(
-            select_pro_binary(Some(managed.clone()), Some(sibling), None, true),
+            select_pro_binary(Some(managed.clone()), Some(sibling), true),
             Some(managed),
         );
     }
@@ -255,7 +264,7 @@ mod path_selection_tests {
         let managed = PathBuf::from(r"C:\ProgramData\WinCommander\bin\wincommander-pro.exe");
         let sibling = PathBuf::from(r"C:\FleetKit\wincommander-pro.exe");
         assert_eq!(
-            select_pro_binary(Some(managed), Some(sibling.clone()), None, false),
+            select_pro_binary(Some(managed), Some(sibling.clone()), false),
             Some(sibling),
         );
     }
@@ -284,14 +293,14 @@ struct ProInstallMetadata {
     version: Option<String>,
     sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    signed_manifest: Option<crate::investigator_install::manifest::SignedManifestEnvelope>,
+    signed_manifest: Option<crate::pro_install::release_proof::SignedManifestEnvelope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hybrid_manifest: Option<String>,
 }
 
 #[derive(Clone, Default)]
 struct ProReleaseProof {
-    signed_manifest: Option<crate::investigator_install::manifest::SignedManifestEnvelope>,
+    signed_manifest: Option<crate::pro_install::release_proof::SignedManifestEnvelope>,
     hybrid_manifest: Option<String>,
     #[cfg(feature = "experimental-pq-pro-release")]
     hybrid_signed_size: Option<u64>,
@@ -471,10 +480,10 @@ fn metadata_has_signed_hash(metadata: &ProInstallMetadata, hash: &str) -> bool {
         let Some(envelope) = &metadata.signed_manifest else {
             return false;
         };
-        if let Ok(release) = crate::investigator_install::manifest::verify_signed_pro(envelope) {
+        if let Ok(release) = crate::pro_install::release_proof::verify_signed_pro(envelope) {
             return signed_pro_release_matches(&release, metadata.version.as_deref(), hash);
         }
-        crate::investigator_install::manifest::verify_manifest(envelope)
+        crate::pro_install::release_proof::verify_manifest(envelope)
             .is_ok_and(|manifest| signed_pro_matches(&manifest, metadata.version.as_deref(), hash))
     }
 }
@@ -544,7 +553,10 @@ fn write_pro_install_metadata(
     };
     let bytes =
         serde_json::to_vec_pretty(&metadata).map_err(|e| format!("disk:metadata encode: {}", e))?;
-    atomic_replace_shared_file(&path, &bytes)
+    atomic_replace_shared_file(&path, &bytes)?;
+    // The service trusts the record only if an administrator owns it.
+    crate::paths::machine_security::adopt_admin_file(&path, true)
+        .map_err(|error| format!("disk:metadata owner: {error}"))
 }
 
 fn remove_file_if_present(
@@ -749,14 +761,13 @@ pub async fn get_pro_install_status() -> Result<serde_json::Value, String> {
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
-/// Add the Pro sidecar directory to Defender's path-exclusion list.
-/// Required before downloading Pro — the binary's Privacy Clean code
-/// will be quarantined or deleted otherwise.
+/// Optionally add the Pro sidecar directory to Defender's path-exclusion
+/// list. Pro installs and runs without it; the install dialog offers it
+/// unchecked and it runs only when the user ticks it.
 ///
-/// MUST be invoked with explicit user consent (the Phase 8b modal). We
-/// guard with `requires_consent: bool` so a future automation path that
-/// auto-excludes can't accidentally land without going through the
-/// consent flow.
+/// MUST be invoked with explicit user consent. We guard with
+/// `requires_consent: bool` so a future automation path that auto-excludes
+/// can't accidentally land without going through the consent flow.
 #[cfg(windows)]
 pub fn add_defender_exclusion(requires_consent: bool) -> Result<(), String> {
     if !requires_consent {
@@ -787,11 +798,10 @@ pub fn add_defender_exclusion(requires_consent: bool) -> Result<(), String> {
         "Bypass",
         "-Command",
         &format!(
-            "$cmdlet = ('Add-' + 'Mp' + 'Preference'); \
-             if (-not (Get-Command $cmdlet -ErrorAction SilentlyContinue)) {{ \
+            "if (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {{ \
                 Write-Output 'skipped:no_defender_cmdlet'; exit 0 \
              }} \
-             try {{ & $cmdlet -ExclusionPath '{}' -ErrorAction Stop }} \
+             try {{ Add-MpPreference -ExclusionPath '{}' -ErrorAction Stop }} \
              catch {{ \
                 if ($_.Exception.Message -match 'service is not running|0x800106ba|not found') {{ \
                   Write-Output 'skipped:defender_service_off'; exit 0 \
@@ -823,10 +833,9 @@ pub fn add_defender_exclusion(_requires_consent: bool) -> Result<(), String> {
 //
 // Reads Get-MpPreference and reports whether Tamper Protection is on,
 // whether real-time monitoring is on, and whether the Pro install dir is
-// already excluded. The frontend uses this to render a clear warning
-// BEFORE the user clicks Install -- if Tamper Protection is on,
-// Add-MpPreference will fail silently / vaguely, so we redirect the user
-// to disable it via Settings UI first.
+// already excluded. The frontend uses this only to explain that the
+// optional exclusion is unavailable while Tamper Protection is on; it
+// never asks the user to weaken Defender, and Pro installs either way.
 
 #[derive(serde::Serialize)]
 pub struct DefenderStatus {
@@ -841,6 +850,13 @@ pub struct DefenderStatus {
 
 #[cfg(windows)]
 fn defender_pref_field(field: &str) -> Option<String> {
+    // Wrap in parentheses so unknown fields error out cleanly rather
+    // than printing nothing -- we still treat "no output" as Unknown.
+    defender_pref_script(&format!("(Get-MpPreference).{}", field))
+}
+
+#[cfg(windows)]
+fn defender_pref_script(script: &str) -> Option<String> {
     let mut cmd = std::process::Command::new("powershell");
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.args([
@@ -849,9 +865,7 @@ fn defender_pref_field(field: &str) -> Option<String> {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        // Wrap in parentheses so unknown fields error out cleanly rather
-        // than printing nothing -- we still treat "no output" as Unknown.
-        &format!("(Get-MpPreference).{}", field),
+        script,
     ]);
     let out = cmd.output().ok()?;
     if !out.status.success() {
@@ -881,21 +895,66 @@ fn defender_exclusion_already_set() -> bool {
         .and_then(|path| path.parent().map(|parent| parent.display().to_string()))
         .unwrap_or_default();
     defender_pref_field("ExclusionPath -join '|'")
-        .map(|joined| {
-            joined
-                .split('|')
-                .any(|path| path.eq_ignore_ascii_case(&pro_bin))
-        })
+        .map(|joined| exclusion_list_contains(&joined, &pro_bin))
         .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn exclusion_list_has_pro_directory(joined: &str) -> bool {
+    let pro_bin = pro_install_path()
+        .ok()
+        .and_then(|path| path.parent().map(|parent| parent.display().to_string()))
+        .unwrap_or_default();
+    exclusion_list_contains(joined, &pro_bin)
+}
+
+#[cfg(windows)]
+fn exclusion_list_contains(joined: &str, directory: &str) -> bool {
+    joined
+        .split('|')
+        .any(|path| path.eq_ignore_ascii_case(directory))
+}
+
+/// The three preference fields the install dialog shows, read by one
+/// PowerShell process: each `Get-MpPreference` call loads the Defender module,
+/// so three separate processes took three times as long.
+#[cfg(windows)]
+fn defender_preference_fields() -> [Option<String>; 3] {
+    // Each line carries its own label, so an empty field cannot shift the rest.
+    let report = defender_pref_script(concat!(
+        "$p = Get-MpPreference; ",
+        "[Console]::Out.Write((@(('tamper=' + $p.IsTamperProtected), ",
+        "('realtime=' + $p.DisableRealtimeMonitoring), ",
+        "('exclusions=' + ($p.ExclusionPath -join '|'))) -join [char]10))"
+    ))
+    .unwrap_or_default();
+    ["tamper=", "realtime=", "exclusions="].map(|label| labelled_field(&report, label))
+}
+
+#[cfg(windows)]
+fn labelled_field(report: &str, label: &str) -> Option<String> {
+    report
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(label))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 #[tauri::command]
 pub async fn get_defender_status() -> Result<DefenderStatus, String> {
+    tokio::task::spawn_blocking(read_defender_status)
+        .await
+        .map_err(|error| format!("Defender status worker failed: {error}"))?
+}
+
+fn read_defender_status() -> Result<DefenderStatus, String> {
     #[cfg(windows)]
     {
+        let [tamper_field, real_time_field, exclusions] = defender_preference_fields();
         // IsTamperProtected -- bool. Available on Win10 1903+ with
         // Defender; older builds return nothing -> "unknown".
-        let tamper = match defender_pref_field("IsTamperProtected")
+        let tamper = match tamper_field
             .as_deref()
             .and_then(parse_bool_lossy)
         {
@@ -904,7 +963,7 @@ pub async fn get_defender_status() -> Result<DefenderStatus, String> {
             None => "unknown".to_string(),
         };
         // DisableRealtimeMonitoring -- inverse: when true, real-time is OFF.
-        let real_time = match defender_pref_field("DisableRealtimeMonitoring")
+        let real_time = match real_time_field
             .as_deref()
             .and_then(parse_bool_lossy)
         {
@@ -914,7 +973,9 @@ pub async fn get_defender_status() -> Result<DefenderStatus, String> {
         };
         // ExclusionPath -- a string array. Probe by checking whether the
         // Pro install dir is in the joined output.
-        let exclusion_already_set = defender_exclusion_already_set();
+        let exclusion_already_set = exclusions
+            .as_deref()
+            .is_some_and(exclusion_list_has_pro_directory);
         Ok(DefenderStatus {
             tamper_protection: tamper,
             real_time_monitoring: real_time,
@@ -937,12 +998,12 @@ pub async fn get_defender_status() -> Result<DefenderStatus, String> {
 //
 // Frontend collects the download URL + expected SHA-256 from the licence
 // worker (signed URL endpoint that's authenticated against the user's
-// licence key), then calls install_pro_binary with both + an explicit
-// consent flag for the Defender exclusion. The flow:
+// licence key), then calls install_pro_binary with both + an opt-in flag
+// for the optional Defender exclusion (false unless the user ticked it).
+// The flow:
 //
-//   1. Verify consent flag (the frontend Paywall / install modal must
-//      have shown the consent UI — guard against accidental auto-call).
-//   2. Add the Pro sidecar directory to Defender exclusions.
+//   1. Take back a pre-created, non-administrator `bin` folder.
+//   2. Only if opted in, add the Pro sidecar directory to Defender exclusions.
 //   3. Download the binary to a `.tmp` next to the install path.
 //   4. SHA-256-verify against `expected_sha256`.
 //   5. Atomic rename .tmp → wincommander-pro.exe.
@@ -1058,11 +1119,11 @@ async fn verify_published_pro_request(
         return Ok(ProReleaseProof::default());
     }
     let version = pro_version.ok_or("validation:Pro release version is missing")?;
-    if let Some(envelope) = crate::investigator_install::manifest::fetch_signed_pro(version)
+    if let Some(envelope) = crate::pro_install::release_proof::fetch_signed_pro(version)
         .await
         .map_err(|error| format!("validation:Unable to verify signed Pro release: {error}"))?
     {
-        let release = crate::investigator_install::manifest::verify_signed_pro(&envelope)?;
+        let release = crate::pro_install::release_proof::verify_signed_pro(&envelope)?;
         if !signed_pro_release_matches(&release, pro_version, expected_sha256)
             || release.url != download_url
         {
@@ -1070,7 +1131,7 @@ async fn verify_published_pro_request(
         }
         return Ok(ProReleaseProof { signed_manifest: Some(envelope), hybrid_manifest: None });
     }
-    let (envelope, signed) = crate::investigator_install::manifest::fetch_manifest_for_pro(version)
+    let (envelope, signed) = crate::pro_install::release_proof::fetch_manifest_for_pro(version)
         .await
         .map_err(|error| format!("validation:Unable to verify signed Pro release: {error}"))?;
     if !signed_pro_matches(&signed, pro_version, expected_sha256) {
@@ -1082,7 +1143,7 @@ async fn verify_published_pro_request(
 
 #[cfg(any(test, not(feature = "experimental-pq-pro-release")))]
 fn signed_pro_release_matches(
-    release: &crate::investigator_install::manifest::SignedProRelease,
+    release: &crate::pro_install::release_proof::SignedProRelease,
     version: Option<&str>,
     sha256: &str,
 ) -> bool {
@@ -1094,11 +1155,11 @@ fn signed_pro_release_matches(
 
 #[cfg(any(test, not(feature = "experimental-pq-pro-release")))]
 fn signed_pro_matches(
-    manifest: &crate::investigator_install::manifest::InvestigatorManifest,
+    manifest: &crate::pro_install::release_proof::LegacyPairManifest,
     version: Option<&str>,
     sha256: &str,
 ) -> bool {
-    use crate::investigator_install::manifest::PRO_SIDECAR_NAME;
+    use crate::pro_install::release_proof::PRO_SIDECAR_NAME;
     version.and_then(parse_semver).is_some_and(|expected| {
         parse_semver(&manifest.version) == Some(expected)
             && manifest.artifacts.iter().any(|artifact| {
@@ -1484,8 +1545,7 @@ async fn install_pro_binary_machine(
     //   "entitlement:..."         -- paid build delivery period ended
     //   "consent:..."             -- the consent flag wasn't set
     //   "validation:..."          -- bad sha256 / bad path / etc.
-    //   "defender_exclusion:..."  -- Add-MpPreference failed (often
-    //                                because Tamper Protection is on)
+    //   (an optional Defender exclusion failure is a warning, never an error)
     //   "download:..."            -- HTTP fetch failed
     //   "sha256_mismatch:..."     -- byte hash didn't match the manifest
     //   "disk:..."                -- tmp create / write / fsync / rename
@@ -1517,6 +1577,9 @@ async fn install_pro_binary_machine(
         .parent()
         .ok_or_else(|| "validation:install path has no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("disk:create install dir: {}", e))?;
+    // A pre-created, user-owned bin must be taken back before Pro lands in it.
+    crate::paths::machine_security::require_admin_only_dir(parent)
+        .map_err(|e| format!("disk:install dir is not administrator-only: {e}"))?;
     let _install_reservation = update_guard::reserve_install(&install_path)?;
     #[cfg(feature = "experimental-pq-pro-release")]
     hybrid_rollback::check_and_record_floor(
@@ -1589,7 +1652,7 @@ async fn install_pro_binary_machine(
     // Stream to a unique temporary file, checking the limit and digest before
     // the existing atomic replacement can touch the installed image.
     pro_download::download_verified(
-        resp, tmp_path, &expected_sha256, crate::investigator_install::manifest::MAX_ARTIFACT_BYTES, signed_size,
+        resp, tmp_path, &expected_sha256, crate::pro_install::release_proof::MAX_ARTIFACT_BYTES, signed_size,
     ).await?;
 
     if let Err(error) = verify_pro_package_version(tmp_path, pro_version.as_deref()) {
@@ -1649,9 +1712,6 @@ mod machine_update_tests {
     #[tokio::test]
     #[ignore = "requires network access to the live update service"]
     async fn live_signed_manifest_binds_published_pro() {
-        let (_, signed) = crate::investigator_install::manifest::fetch_manifest()
-            .await
-            .unwrap();
         let client =
             crate::net::required_hybrid_http_client(std::time::Duration::from_secs(15)).unwrap();
         let published: serde_json::Value = client
@@ -1664,20 +1724,20 @@ mod machine_update_tests {
             .json()
             .await
             .unwrap();
-        let proof = crate::investigator_install::manifest::fetch_signed_pro(
+        let proof = crate::pro_install::release_proof::fetch_signed_pro(
             published["version"].as_str().unwrap(),
         )
         .await
         .unwrap();
         if let Some(envelope) = proof {
-            let release = crate::investigator_install::manifest::verify_signed_pro(&envelope).unwrap();
+            let release = crate::pro_install::release_proof::verify_signed_pro(&envelope).unwrap();
             assert!(super::signed_pro_release_matches(
                 &release,
                 published["version"].as_str(),
                 published["sha256"].as_str().unwrap(),
             ));
         }
-        let (_, versioned) = crate::investigator_install::manifest::fetch_manifest_for_pro(
+        let (_, versioned) = crate::pro_install::release_proof::fetch_manifest_for_pro(
             published["version"].as_str().unwrap(),
         )
         .await
@@ -1687,18 +1747,13 @@ mod machine_update_tests {
             published["version"].as_str(),
             published["sha256"].as_str().unwrap(),
         ));
-        assert!(super::signed_pro_matches(
-            &signed,
-            published["version"].as_str(),
-            published["sha256"].as_str().unwrap(),
-        ));
     }
 
     #[cfg(not(feature = "experimental-pq-pro-release"))]
     #[test]
     fn signed_pro_metadata_rejects_legacy_and_tampered_claims() {
         use super::*;
-        let envelope: crate::investigator_install::manifest::SignedManifestEnvelope =
+        let envelope: crate::pro_install::release_proof::SignedManifestEnvelope =
             serde_json::from_str(include_str!(
                 "../tests/fixtures/pro-signed-release-3.6.7.json"
             ))
@@ -1732,9 +1787,9 @@ mod machine_update_tests {
 
     #[test]
     fn product_specific_pro_record_binds_version_and_hash() {
-        let envelope: crate::investigator_install::manifest::SignedManifestEnvelope =
+        let envelope: crate::pro_install::release_proof::SignedManifestEnvelope =
             serde_json::from_str(include_str!("../tests/fixtures/signed-pro-test.json")).unwrap();
-        let release: crate::investigator_install::manifest::SignedProRelease =
+        let release: crate::pro_install::release_proof::SignedProRelease =
             serde_json::from_str(&envelope.payload).unwrap();
         assert!(super::signed_pro_release_matches(&release, Some("3.7.0"), &"a".repeat(64)));
         assert!(!super::signed_pro_release_matches(&release, Some("3.7.1"), &"a".repeat(64)));
@@ -1919,5 +1974,35 @@ mod machine_update_tests {
         assert!(result
             .unwrap_err()
             .contains("reinstalling the older Pro will not fix Vault mounting"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod defender_report_tests {
+    use super::{exclusion_list_contains, labelled_field};
+
+    #[test]
+    fn an_empty_field_does_not_shift_the_fields_after_it() {
+        let report = "tamper=\nrealtime=True\nexclusions=C:\\ProgramData\\WinCommander\\bin";
+        assert_eq!(labelled_field(report, "tamper="), None);
+        assert_eq!(labelled_field(report, "realtime=").as_deref(), Some("True"));
+        assert_eq!(
+            labelled_field(report, "exclusions=").as_deref(),
+            Some("C:\\ProgramData\\WinCommander\\bin")
+        );
+    }
+
+    #[test]
+    fn a_failed_probe_reports_every_field_as_unknown() {
+        for label in ["tamper=", "realtime=", "exclusions="] {
+            assert_eq!(labelled_field("", label), None);
+        }
+    }
+
+    #[test]
+    fn the_pro_directory_is_matched_as_a_whole_entry_ignoring_case() {
+        let joined = "C:\\Tools|c:\\programdata\\wincommander\\BIN";
+        assert!(exclusion_list_contains(joined, "C:\\ProgramData\\WinCommander\\bin"));
+        assert!(!exclusion_list_contains(joined, "C:\\ProgramData\\WinCommander"));
     }
 }

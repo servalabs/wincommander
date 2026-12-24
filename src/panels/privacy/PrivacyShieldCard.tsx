@@ -15,6 +15,7 @@ import useEntitlements from "../../hooks/useEntitlements";
 import useVisibility from "../../hooks/useVisibility";
 import { useShieldQuotaQuery, useShieldQuotaTicker, useInvalidateShieldQuota } from "../../hooks/useShieldQuota";
 import PrivacyShieldIntro from "./PrivacyShieldIntro";
+import ShieldSensitivityControl from "./ShieldSensitivityControl";
 import SectionCard from "../../components/shared/SectionCard";
 import { fleetShieldDelayPolicyActive, fleetShieldDetectorPolicyActive, privacyShieldDetectorGaze, privacyShieldBlurTriggers, privacyShieldLookAwayDelay, resolvePrivacyShieldMode, type PrivacyShieldMode } from "../../lib/privacyShieldMode";
 import {
@@ -25,6 +26,7 @@ import {
 import { newDiagnosticOperationId, recordDiagnostic } from "../../lib/diagnostics";
 import { confirmPrivacyShieldStop, privacyShieldStopError } from "../../lib/privacyShieldStop";
 import { ShieldStatusGate, hasVerifiedRunningDetector, shouldProbeShieldCamera } from "../../lib/privacyShieldStatus";
+import { CAMERA_UNCONFIRMED_MESSAGE, NO_USABLE_CAMERA_MESSAGE, cameraViewFromPresence, shieldCameraView } from "../../lib/privacyShieldCamera";
 import { defaultPrivacyShieldConfig, hydratePrivacyShieldConfig, privacyShieldConfigPatch } from "../../lib/privacyShieldConfig";
 
 // Module-level cache — survives panel unmount/remount
@@ -158,9 +160,8 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
     const [privacyShieldRunning, _setShieldRunning] = useState<boolean | null>(_shieldRunningCache);
     const setPrivacyShieldRunning = (val: boolean | null) => { _shieldRunningCache = val; _setShieldRunning(val); };
     const [activeShieldMode, setActiveShieldMode] = useState<PrivacyShieldMode | null>(null);
-    const [cameraAvailable, setCameraAvailable] = useState<boolean | null>(() => cameraPresenceStore.get() === "absent" ? false : null);
-    const [cameraMessage, setCameraMessage] = useState<string | null>(() =>
-        cameraPresenceStore.get() === "host_absent" ? "No camera detected on this computer. Windows could not verify other video sources." : null);
+    const [cameraAvailable, setCameraAvailable] = useState<boolean | null>(() => cameraViewFromPresence(cameraPresenceStore.get())?.available ?? null);
+    const [cameraMessage, setCameraMessage] = useState<string | null>(() => cameraViewFromPresence(cameraPresenceStore.get())?.message ?? null);
     // Live look-away state surfaced by the backend shield reader. Only
     // meaningful while the shield is running.
     const [lookingAway, setLookingAway] = useState(false);
@@ -333,13 +334,11 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                     else if (shield.data.cameraStatus === "hardware_unavailable") cameraPresenceStore.publish("absent", cameraGeneration);
                     else if (shield.data.cameraStatus === "available") cameraPresenceStore.publish("present", cameraGeneration);
                 }
-                if (includeCamera && cameraGeneration === cameraPresenceStore.epoch() && (shield.data.cameraStatus === "unknown" || typeof shield.data.cameraAvailable !== "boolean")) {
-                    setCameraAvailable(null);
-                    setCameraMessage(shield.data.cameraMessage ?? "Camera status could not be confirmed.");
-                } else if (includeCamera && cameraGeneration === cameraPresenceStore.epoch() && typeof shield.data.cameraAvailable === "boolean") {
-                    setCameraAvailable(shield.data.cameraAvailable);
-                    setCameraMessage(shield.data.cameraMessage ?? null);
-                    if (!shield.data.cameraAvailable) {
+                if (includeCamera && cameraGeneration === cameraPresenceStore.epoch()) {
+                    const view = shieldCameraView(shield.data);
+                    setCameraAvailable(view.available);
+                    setCameraMessage(view.message);
+                    if (view.available === false) {
                         recordDiagnostic({ feature: "privacy_shield", action: "camera_check", stage: "capability",
                             lifecycle: "verified", outcome: "degraded", errorCode: "PSH.CAMERA.UNAVAILABLE",
                             severity: "warn", retryability: "manual", suggestedNextAction: "connect_camera",
@@ -379,15 +378,45 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
     };
     const checkStatus = useCallback((forceCamera = false) => checkStatusRef.current(forceCamera), []);
 
+    // Manual camera recheck. The status read can be deferred behind one that is
+    // already running, and an unchanged result changes nothing on screen, so we
+    // track the recheck ourselves: spin until the forced probe has really run,
+    // keep the spinner up long enough to be seen, then say when it finished.
+    const [cameraRechecking, setCameraRechecking] = useState(false);
+    const [cameraCheckedAt, setCameraCheckedAt] = useState<number | null>(null);
+    const recheckInFlight = useRef(false);
+    const recheckMounted = useRef(true);
+    useEffect(() => { recheckMounted.current = true; return () => { recheckMounted.current = false; }; }, []);
+    const handleCameraRecheck = useCallback(async () => {
+        if (recheckInFlight.current) return;
+        recheckInFlight.current = true;
+        setCameraRechecking(true);
+        const startedAt = Date.now();
+        const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+        try {
+            await checkStatusRef.current(true);
+            // A read that was already running defers the forced probe to the next
+            // read; wait for it (bounded) so we never report "checked" early.
+            for (let i = 0; i < 80 && (forceCameraProbe.current || statusGate.current.busy); i++) await sleep(250);
+            const shown = Date.now() - startedAt;
+            if (shown < 700) await sleep(700 - shown);
+        } finally {
+            recheckInFlight.current = false;
+            if (recheckMounted.current) {
+                setCameraRechecking(false);
+                setCameraCheckedAt(Date.now());
+            }
+        }
+    }, []);
+
     useEffect(() => {
         const unsubscribeCamera = cameraPresenceStore.subscribe(value => {
             cameraAbsent.current = hasNoDetectedCamera(value);
-            if (cameraAbsent.current) {
+            const missing = cameraViewFromPresence(value);
+            if (missing) {
                 hardwareMissingApplied.current = true;
-                setCameraAvailable(value === "absent" ? false : null);
-                setCameraMessage(value === "absent"
-                    ? "No camera detected. Recheck after connecting one."
-                    : "No camera detected on this computer. Windows could not verify other video sources.");
+                setCameraAvailable(missing.available);
+                setCameraMessage(missing.message);
             } else if (hardwareMissingApplied.current) {
                 hardwareMissingApplied.current = false;
                 setCameraAvailable(null);
@@ -703,14 +732,30 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
             className="shield-primary-btn physical-shield-header-btn"
         />
     ) : (
-        <Button
-            text={shieldWaiting ? "Waiting for Shield" : privacyShieldRunning ? (isAdvanced ? "Stop Shield" : "Turn Off") : (isAdvanced ? "Activate Shield" : "Turn On")}
-            intent={privacyShieldRunning ? "danger" : "primary"}
-            onClick={handleToggle}
-            disabled={fleetShieldSessionLocked || localFleetControl.startLocked || operationPending || shieldWaiting || (!privacyShieldRunning && cameraAvailable === false)}
-            loading={localLoading}
-            className="shield-primary-btn physical-shield-header-btn"
-        />
+        <div className="flex items-center gap-2">
+            {privacyShieldRunning !== true && (
+                <Tooltip content="Recheck camera">
+                    <Button
+                        icon={<Icon icon="refresh" size={16} className={cameraRechecking ? "animate-spin" : undefined} />}
+                        minimal
+                        aria-label={cameraRechecking ? "Rechecking camera" : "Recheck camera"}
+                        title={cameraRechecking ? "Rechecking camera..." : "Recheck camera"}
+                        aria-busy={cameraRechecking}
+                        disabled={cameraRechecking}
+                        onClick={() => void handleCameraRecheck()}
+                        className="physical-shield-recheck-btn"
+                    />
+                </Tooltip>
+            )}
+            <Button
+                text={shieldWaiting ? "Waiting for Shield" : privacyShieldRunning ? (isAdvanced ? "Stop Shield" : "Turn Off") : (isAdvanced ? "Activate Shield" : "Turn On")}
+                intent={privacyShieldRunning ? "danger" : "primary"}
+                onClick={handleToggle}
+                disabled={fleetShieldSessionLocked || localFleetControl.startLocked || operationPending || shieldWaiting || (!privacyShieldRunning && cameraAvailable === false)}
+                loading={localLoading}
+                className="shield-primary-btn physical-shield-header-btn"
+            />
+        </div>
     );
 
     return (
@@ -723,9 +768,6 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
         >
             <div className="flex flex-col gap-5">
                 {stopError && <div role="alert" className="text-sm text-[var(--color-warning)]">{stopError}</div>}
-                {cameraAvailable === null && privacyShieldRunning === false && (
-                    <p className="text-sm text-[var(--color-warning)]">Camera availability could not be confirmed. You can try starting Shield to check the camera.</p>
-                )}
                 <div className="physical-shield-head">
                     <div className="physical-shield-copy flex flex-col gap-2 min-w-0">
                         {/* Title row — name + info icon only. "How it works" and
@@ -830,7 +872,7 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                             </p>
                             <p className="text-[10px] text-[var(--color-text-muted)] flex items-center gap-1.5">
                                 <Icon icon="lock" size={10} style={{ color: 'var(--color-success)' }} />
-                                100% on-device - no camera frames or data sent to the cloud.
+                                Detection runs on this device. Video and screenshots leave it only if you turn on &quot;Send incident captures to Fleet&quot;.
                             </p>
                         </div>
                         {localFleetControl.settingsLocked && (
@@ -842,17 +884,19 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                                         : "monitoring is off by Fleet policy."}
                             </p>
                         )}
-                        {(cameraMessage || cameraAvailable !== null) && privacyShieldRunning !== true && (
-                            <p className={`text-[10px] mt-1 max-w-[320px] ${cameraAvailable === true ? "text-[var(--color-success)]" : "text-[var(--color-warning)]"}`}>
-                                {cameraMessage || (cameraAvailable ? "Camera available." : "No camera detected.")}
-                            </p>
+                        {cameraRechecking && privacyShieldRunning !== true && (
+                            <p role="status" className="text-[10px] mt-1 max-w-[320px] text-[var(--color-text-muted)]">Rechecking camera...</p>
                         )}
-                        {privacyShieldRunning !== true && (
-                            <button type="button" className="text-xs underline mt-1" onClick={() => void checkStatus(true)}>Recheck camera</button>
+                        {!cameraRechecking && (cameraMessage || cameraAvailable !== null || cameraCheckedAt !== null) && privacyShieldRunning !== true && (
+                            <p aria-live="polite" className={`text-[10px] mt-1 max-w-[320px] ${cameraAvailable === true ? "text-[var(--color-success)]" : "text-[var(--color-warning)]"}`}>
+                                {cameraMessage || (cameraAvailable === true ? "Camera available." : cameraAvailable === false ? NO_USABLE_CAMERA_MESSAGE : CAMERA_UNCONFIRMED_MESSAGE)}
+                                {cameraCheckedAt !== null && ` Checked ${new Date(cameraCheckedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}.`}
+                            </p>
                         )}
                     </div>
                 </div>
 
+                {cameraAvailable !== false && (<>
                     <div className="rounded-md border border-[var(--shield-inner-border)] bg-[var(--shield-inner-bg)] px-3 py-2">
                         <button
                             type="button"
@@ -880,7 +924,6 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                             </div>
                         )}
                     </div>
-                {cameraAvailable !== false && (
                 <div className={`rounded-md border border-[var(--shield-inner-border)] bg-[var(--shield-inner-bg)] p-4 ${localFleetControl.settingsLocked ? "pointer-events-none opacity-70" : ""}`}>
                     {/* Blur conditions are intentionally kept together: these
                         are the three inputs that directly decide whether the
@@ -893,6 +936,8 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                             <div><ShieldOption label={isAdvanced ? "Phone / camera" : "Camera Seen"} tooltip="Experimental: detects a phone or camera pointed at the screen." checked={privacyConfig.blurOnCamera} onChange={(v) => setPrivacyConfig(p => ({ ...p, blurOnCamera: v }))} disabled={privacyShieldRunning === true || localFleetControl.settingsLocked} /></div>
                         </div>
                     </div>
+
+                    <ShieldSensitivityControl running={privacyShieldRunning === true} fleetManaged={fleetEnabled} />
 
                     <div className="mt-4 pt-4 border-t border-[var(--shield-inner-border)]">
                         {/* Launch behaviour is deliberately not a model
@@ -1006,7 +1051,7 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[var(--shield-inner-border)]">
-                                    <ShieldSlider label={isAdvanced ? "Confidence" : "Sensitivity"} value={`${(privacyConfig.confidence * 100).toFixed(0)}%`} min={0.1} max={0.9} step={0.05} val={privacyConfig.confidence} onChange={(v) => setPrivacyConfig(p => ({ ...p, confidence: v }))} disabled={privacyShieldRunning === true} />
+                                    <ShieldSlider label="Phone detection confidence" value={`${(privacyConfig.confidence * 100).toFixed(0)}%`} min={0.1} max={0.9} step={0.05} val={privacyConfig.confidence} onChange={(v) => setPrivacyConfig(p => ({ ...p, confidence: v }))} disabled={privacyShieldRunning === true} />
                                     <ShieldSlider label={isAdvanced ? "Overlay opacity" : "Blur Strength"} value={`${((privacyConfig.overlayOpacity / 255) * 100).toFixed(0)}%`} min={50} max={255} step={5} val={privacyConfig.overlayOpacity} onChange={(v) => setPrivacyConfig(p => ({ ...p, overlayOpacity: v }))} disabled={privacyShieldRunning === true} />
                                     <ShieldSlider label={isAdvanced ? "Wake delay" : "Wake Delay"} value={`${privacyConfig.wakeDelayMs}ms`} min={50} max={1500} step={50} val={privacyConfig.wakeDelayMs} onChange={(v) => setPrivacyConfig(p => ({ ...p, wakeDelayMs: v }))} disabled={privacyShieldRunning === true} />
                                     <ShieldSlider label={isAdvanced ? "Device multiplier" : "Camera Strength"} value={`${privacyConfig.deviceWakeMultiplier}x`} min={1} max={20} step={1} val={privacyConfig.deviceWakeMultiplier} onChange={(v) => setPrivacyConfig(p => ({ ...p, deviceWakeMultiplier: v }))} disabled={privacyShieldRunning === true || !privacyConfig.blurOnCamera} />
@@ -1018,7 +1063,7 @@ export default function PrivacyShieldCard({ extraSlot }: PrivacyShieldCardProps 
                         )}
                     </div>
                 </div>
-                )}
+                </>)}
             </div>
             <PrivacyShieldIntro isOpen={showShieldIntro} onClose={() => setShowShieldIntro(false)} />
             {extraSlot && (

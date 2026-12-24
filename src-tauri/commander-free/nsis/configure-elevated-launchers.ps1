@@ -24,10 +24,16 @@ $ErrorActionPreference = 'Stop'
 
 $administratorsSid = 'S-1-5-32-544'
 $usersSid = 'S-1-5-32-545'
-$manualTaskName = 'SM-EL'
-$autostartTaskName = 'SM-AS'
-$systemMaintenanceTaskPath = '\System Maintenance\'
-$systemMaintenanceTaskFolderPath = '\System Maintenance'
+$manualTaskName = 'WinCommander Administrator Launcher'
+$autostartTaskName = 'WinCommander Sign-in Startup'
+$taskFolderPath = '\WinCommander\'
+# Admin/SYSTEM-only folder: authenticated users may read task state but cannot
+# create tasks in it (the old \System Maintenance folder inherited AU write).
+$taskFolderSddl = 'D:P(A;CI;FA;;;BA)(A;OI;0x1f019f;;;BA)(A;CI;FA;;;SY)(A;OI;0x1f019f;;;SY)(A;OICI;FR;;;AU)(A;OICIIO;FA;;;CO)'
+# 3.6.x registered the same two routes under these disguised names.
+$legacyFolderTaskPath = '\System Maintenance\'
+$legacyManualFolderTaskName = 'SM-EL'
+$legacyAutostartFolderTaskName = 'SM-AS'
 $legacyManualTaskName = 'WinCommander Elevated Launcher'
 $obsoleteElevatedAutostartTaskName = 'WinCommander Elevated Autostart'
 $genericAutostartTaskNames = @('SL-AS', 'SL-EL', 'WinCommander Autostart', 'System Update Service', 'Sys Health Checker', 'WinCommander Input Service')
@@ -59,12 +65,14 @@ function Get-OptionalRegistryValue([string]$Path, [string]$Name) {
     return $property.Value
 }
 
-function Ensure-SystemMaintenanceTaskFolder {
+function Ensure-WinCommanderTaskFolder {
     $service = New-Object -ComObject Schedule.Service
     $service.Connect()
-    $root = $service.GetFolder('\')
-    try { [void]$service.GetFolder($systemMaintenanceTaskFolderPath) }
-    catch { [void]$root.CreateFolder('System Maintenance', $null) }
+    $folderPath = $taskFolderPath.TrimEnd('\')
+    try { $folder = $service.GetFolder($folderPath) } catch { $folder = $null }
+    # An existing folder may have been pre-created by a standard user; reset it.
+    if ($null -eq $folder) { [void]$service.GetFolder('\').CreateFolder($folderPath.TrimStart('\'), $taskFolderSddl) }
+    else { $folder.SetSecurityDescriptor($taskFolderSddl, 0) }
 }
 
 function Get-OwnedExecutablePaths {
@@ -201,8 +209,8 @@ function Get-AutostartEnabled([bool]$PreservePreference, [string[]]$OwnedPaths) 
     # identity releases used the generic task name too, so inspect every known
     # automatic-start name but only accept an exact owned action as evidence.
     if ($PreservePreference) {
-        foreach ($taskName in @($autostartTaskName) + $genericAutostartTaskNames) {
-            $path = if ($taskName -eq $autostartTaskName) { $systemMaintenanceTaskPath } else { '\' }
+        foreach ($taskName in @($autostartTaskName, $legacyAutostartFolderTaskName) + $genericAutostartTaskNames) {
+            $path = if ($taskName -eq $autostartTaskName) { $taskFolderPath } elseif ($taskName -eq $legacyAutostartFolderTaskName) { $legacyFolderTaskPath } else { '\' }
             $legacyTask = Get-ScheduledTask -TaskPath $path -TaskName $taskName -ErrorAction SilentlyContinue
             if ($null -ne $legacyTask -and $legacyTask.State -eq 'Disabled' -and
                 (Test-TaskActionOwnership $legacyTask '--autostart' $OwnedPaths)) {
@@ -290,6 +298,8 @@ function Remove-GenericOwnedAutostartTasks([string[]]$OwnedPaths) {
 
 function Remove-OtherAutostartTasks([string[]]$OwnedPaths) {
     $removed = 0
+    if (Remove-OwnedNamedTask $legacyManualFolderTaskName '--elevated-relaunch' $OwnedPaths $legacyFolderTaskPath) { $removed++ }
+    if (Remove-OwnedNamedTask $legacyAutostartFolderTaskName '--autostart' $OwnedPaths $legacyFolderTaskPath) { $removed++ }
     if (Remove-OwnedNamedTask 'SL-EL' '--elevated-relaunch' $OwnedPaths) { $removed++ }
     if (Remove-OwnedNamedTask $legacyManualTaskName '--elevated-relaunch' $OwnedPaths) { $removed++ }
     if (Remove-OwnedNamedTask $obsoleteElevatedAutostartTaskName '--elevated-relaunch --autostart' $OwnedPaths) { $removed++ }
@@ -298,25 +308,26 @@ function Remove-OtherAutostartTasks([string[]]$OwnedPaths) {
 
 function Remove-AllAutostartTasks([string[]]$OwnedPaths) {
     $removed = 0
-    if (Remove-OwnedNamedTask $manualTaskName '--elevated-relaunch' $OwnedPaths $systemMaintenanceTaskPath) { $removed++ }
-    if (Remove-OwnedNamedTask $autostartTaskName '--autostart' $OwnedPaths $systemMaintenanceTaskPath) { $removed++ }
+    if (Remove-OwnedNamedTask $manualTaskName '--elevated-relaunch' $OwnedPaths $taskFolderPath) { $removed++ }
+    if (Remove-OwnedNamedTask $autostartTaskName '--autostart' $OwnedPaths $taskFolderPath) { $removed++ }
     return $removed + (Remove-OtherAutostartTasks $OwnedPaths)
 }
 
 function Register-ElevatedLauncherTask {
-    Ensure-SystemMaintenanceTaskFolder
-    Assert-TaskNameCanBeReconciled $manualTaskName '--elevated-relaunch' $ownedPaths $systemMaintenanceTaskPath
-    $action = New-ScheduledTaskAction -Execute $targetPath -Argument '--elevated-relaunch $(Arg0)'
+    Ensure-WinCommanderTaskFolder
+    Assert-TaskNameCanBeReconciled $manualTaskName '--elevated-relaunch' $ownedPaths $taskFolderPath
+    # No $(Arg0): whoever starts the task must not be able to append arguments.
+    $action = New-ScheduledTaskAction -Execute $targetPath -Argument '--elevated-relaunch'
     $principal = New-ScheduledTaskPrincipal -GroupId $administratorsSid -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel
-    Register-ScheduledTask -TaskPath $systemMaintenanceTaskPath -TaskName $manualTaskName -Description 'System Maintenance administrator launcher' -Action $action -Principal $principal -Settings $settings -Force | Out-Null
-    Assert-TaskContract (Get-ScheduledTask -TaskPath $systemMaintenanceTaskPath -TaskName $manualTaskName -ErrorAction Stop) $administratorsSid 'Highest' '--elevated-relaunch $(Arg0)'
+    Register-ScheduledTask -TaskPath $taskFolderPath -TaskName $manualTaskName -Description 'WinCommander Administrator Launcher: opens the installed WinCommander with administrator rights for members of Administrators without a repeat UAC prompt. Has no trigger.' -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    Assert-TaskContract (Get-ScheduledTask -TaskPath $taskFolderPath -TaskName $manualTaskName -ErrorAction Stop) $administratorsSid 'Highest' '--elevated-relaunch'
 }
 
 function Register-LogonRouterTask {
-    Ensure-SystemMaintenanceTaskFolder
-    Assert-TaskNameCanBeReconciled $autostartTaskName '--autostart' $ownedPaths $systemMaintenanceTaskPath
+    Ensure-WinCommanderTaskFolder
+    Assert-TaskNameCanBeReconciled $autostartTaskName '--autostart' $ownedPaths $taskFolderPath
     $action = New-ScheduledTaskAction -Execute $targetPath -Argument '--autostart'
     $trigger = New-ScheduledTaskTrigger -AtLogOn
     # Scheduler selects the signed-in account's highest available token;
@@ -324,8 +335,8 @@ function Register-LogonRouterTask {
     $principal = New-ScheduledTaskPrincipal -GroupId $usersSid -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel
-    Register-ScheduledTask -TaskPath $systemMaintenanceTaskPath -TaskName $autostartTaskName -Description 'System Maintenance automatic sign-in startup' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-    Assert-TaskContract (Get-ScheduledTask -TaskPath $systemMaintenanceTaskPath -TaskName $autostartTaskName -ErrorAction Stop) $usersSid 'Highest' '--autostart' $true
+    Register-ScheduledTask -TaskPath $taskFolderPath -TaskName $autostartTaskName -Description 'WinCommander Sign-in Startup: starts WinCommander when a user signs in (turn off in WinCommander settings).' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Assert-TaskContract (Get-ScheduledTask -TaskPath $taskFolderPath -TaskName $autostartTaskName -ErrorAction Stop) $usersSid 'Highest' '--autostart' $true
 }
 
 $startupMutationStarted = $false
@@ -343,7 +354,7 @@ try {
         $startupMutationStarted = $true
         $runValuesRemoved = Remove-OwnedRunValues $runPaths $ownedPaths
         $tasksRemoved = Remove-AllAutostartTasks $ownedPaths
-        if ($RemoveManualLauncher) { [void](Remove-OwnedNamedTask $manualTaskName '--elevated-relaunch' $ownedPaths $systemMaintenanceTaskPath) }
+        if ($RemoveManualLauncher) { [void](Remove-OwnedNamedTask $manualTaskName '--elevated-relaunch' $ownedPaths $taskFolderPath) }
         if ($RemoveAutostartPreference) { Remove-AutostartPreference }
         Write-Output "WinCommander automatic startup cleanup completed: tasks=$tasksRemoved runValues=$runValuesRemoved"
         exit 0
@@ -351,8 +362,8 @@ try {
 
     # Reject conflicting canonical names before any preference migration,
     # Run-value removal, task-folder creation or task registration.
-    Assert-TaskNameCanBeReconciled $manualTaskName '--elevated-relaunch' $ownedPaths $systemMaintenanceTaskPath
-    Assert-TaskNameCanBeReconciled $autostartTaskName '--autostart' $ownedPaths $systemMaintenanceTaskPath
+    Assert-TaskNameCanBeReconciled $manualTaskName '--elevated-relaunch' $ownedPaths $taskFolderPath
+    Assert-TaskNameCanBeReconciled $autostartTaskName '--autostart' $ownedPaths $taskFolderPath
     $startupMutationStarted = $true
     $autostartEnabled = Get-AutostartEnabled ([bool]$PreserveAutostartPreference) $ownedPaths
     $runValuesRemoved = Remove-OwnedRunValues $runPaths $ownedPaths

@@ -44,6 +44,23 @@ pub enum DestructiveRequest {
 }
 
 impl DestructiveRequest {
+    /// The policy-hideable feature this request belongs to, if any (see `rollout_admin`).
+    fn hidden_feature(&self) -> Option<crate::rollout_admin::HiddenFeature> {
+        use crate::rollout_admin::HiddenFeature;
+        match self {
+            Self::Lockdown { .. } | Self::FullLockdown | Self::SelectiveCryptoErase { .. } => {
+                Some(HiddenFeature::Lockdown)
+            }
+            Self::SecureErase { .. } | Self::FreeSpaceErase { .. } => Some(HiddenFeature::Shred),
+            _ => None,
+        }
+    }
+
+    fn require_allowed_by_policy(&self) -> Result<(), String> {
+        self.hidden_feature()
+            .map_or(Ok(()), crate::rollout_admin::require_feature_allowed)
+    }
+
     pub(super) fn action(&self) -> DestructiveAction {
         match self {
             Self::Lockdown { .. } | Self::FullLockdown => DestructiveAction::SelfDestruct,
@@ -267,6 +284,8 @@ pub(super) async fn request_destructive_confirmation_impl(
     pin: Option<String>,
 ) -> Result<String, String> {
     let action = request.action();
+    // A feature hidden from staff by policy is refused here as well as hidden in the UI.
+    request.require_allowed_by_policy()?;
     let lockdown_plan = if matches!(
         request,
         DestructiveRequest::Lockdown { .. } | DestructiveRequest::FullLockdown

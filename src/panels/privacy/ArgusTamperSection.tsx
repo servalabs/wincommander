@@ -13,11 +13,12 @@
 //   record_argus_tamper_event (dispatch, spawn, ignore error).
 // Fleet wire: fleet_push.rs drains argus_signals::take_pending() each heartbeat.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import useDeviceStateRefresh from '@/hooks/useDeviceStateRefresh';
 import { Button, Icon, Spinner, Switch, Tag } from '@/components/ui/bp';
 import useEntitlements from '@/hooks/useEntitlements';
 import { argus, type ArgusCollectorStatus, type ArgusSignalEntry } from '@/hooks/useArgus';
+import useVisiblePolling from '@/hooks/useVisiblePolling';
 import SectionCard from '../../components/shared/SectionCard';
 import ArgusSignalTable from './ArgusSignalTable';
 
@@ -82,12 +83,8 @@ export default function ArgusTamperSection() {
 
   useDeviceStateRefresh(refreshStatus);
 
-  useEffect(() => {
-    void refreshStatus();
-    // Poll faster when running — tamper events are time-sensitive.
-    const id = setInterval(() => void refreshStatus(), isRunning ? 8_000 : 30_000);
-    return () => clearInterval(id);
-  }, [isRunning, refreshStatus]);
+  // Poll faster when running — tamper events are time-sensitive.
+  useVisiblePolling(refreshStatus, isRunning ? 8_000 : 30_000);
 
   // ── Collector actions ──────────────────────────────────────────────────
 

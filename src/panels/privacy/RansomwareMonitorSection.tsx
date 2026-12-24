@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
 import useDeviceStateRefresh from '@/hooks/useDeviceStateRefresh';
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { showError, showSuccess } from "../../utils/toast";
 import { RansomwareMonitorIntro } from "./MonitorIntros";
 import {
@@ -150,9 +151,9 @@ export default function RansomwareMonitorSection({
     }
     refreshRecent();
     refreshWatchedDirs();
-    const id = setInterval(refreshRecent, expanded ? 5_000 : 30_000);
-    return () => clearInterval(id);
   }, [enabled, expanded, refreshRecent, refreshWatchedDirs]);
+
+  useVisiblePolling(refreshRecent, expanded ? 5_000 : 30_000, { enabled, immediate: false });
 
   if (searchQuery.trim()) return null;
 

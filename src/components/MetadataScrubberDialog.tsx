@@ -26,50 +26,14 @@ import { useTheme } from '../context/ThemeContext';
 import { useAppState } from '../context/AppContext';
 import useDependencies from '../hooks/useDependencies';
 import { createAsyncListenerScope } from '../lib/asyncListeners';
+import type { GpsCoords, ScrubError, ScrubReport, ScrubResult } from '../lib/scrubTypes';
+import { formatBytes, formatEngineLine, parseEngineVersions } from '../lib/scrubPresentation';
+import { aggregateByRoot, notCleanedEntries, shouldShowFolderSections } from '../lib/scrubReportModel';
+import NotCleanedList from './scrub/NotCleanedList';
+import FolderSection from './scrub/FolderSection';
+import FileDetailsList from './scrub/FileDetailsList';
 
 const GPS_MAP_MESSAGE = 'wincommander:metadata-gps-map';
-
-interface StrippedField {
-  /** Stable category id — drives chip colour + summary roll-up. */
-  category: string;
-  /** Friendly chip label, e.g. "ICC Color Profile". */
-  label: string;
-  /** Sanitized names of the metadata properties cleared from this category.
-   *  These intentionally contain property names only, never the original
-   *  author, device, location, or other personal values. */
-  details?: string[];
-  /** Bytes of the segment / chunk removed. */
-  bytes: number;
-  /** True iff the stripped data typically identifies the operator
-   *  (GPS, camera serial, author name, dates). Drives red highlight. */
-  isIdentifying: boolean;
-}
-
-interface GpsCoords {
-  lat: number;
-  lon: number;
-  /** Human-friendly "37.7749° N, 122.4194° W" string. */
-  label: string;
-}
-
-interface ScrubResult {
-  inputPath: string;
-  outputPath: string;
-  fileType: string;
-  bytesIn: number;
-  bytesOut: number;
-  fieldsStripped: StrippedField[];
-  /** Present iff the pre-scan extracted valid GPS from the file. */
-  gpsCoords?: GpsCoords;
-  /** Up to 6 sample values for the per-file tooltip / preview. */
-  sampleValues?: string[];
-  /** Marker that this row came from a dry-run preview. */
-  dryRun?: boolean;
-  /** Identifying metadata STILL PRESENT after the scrub (survivors), plus
-   *  can't-fully-remove advisories (e.g. a PDF we couldn't rewrite). Non-empty
-   *  means this file is NOT safe to share. */
-  residualFields?: StrippedField[];
-}
 
 interface ScrubProgress {
   current: number;
@@ -179,25 +143,6 @@ function CategoryChip({
   );
 }
 
-interface ScrubError {
-  inputPath: string;
-  message: string;
-}
-
-interface ScrubReport {
-  scrubbed: ScrubResult[];
-  errors: ScrubError[];
-  totalInputBytes: number;
-  totalOutputBytes: number;
-  skippedCount?: number;
-  /** Paths of files that were NOT processed (unsupported format / content
-   *  mismatch). Named so the user knows exactly what was left un-cleaned. */
-  skippedFiles?: string[];
-  /** Files that still carry identifying metadata after the scrub. Non-zero
-   *  drives the red "still present — not safe to share" warning. */
-  residualCount?: number;
-}
-
 // Reasonable subset of formats ExifTool can write to. ExifTool itself
 // supports many more — the file picker filter is a hint, not a
 // gatekeeper (operators can pick "All files" and ExifTool decides).
@@ -221,33 +166,8 @@ const SUPPORTED_EXTENSIONS = [
   'mp3', 'm4a', 'flac', 'wav',
 ];
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 function basename(path: string): string {
   return path.split(/[/\\]/).pop() ?? path;
-}
-
-/** True iff `file` lives under (or is) the queued root `root`. Used to group the
- *  final per-file results back under each queued folder for the report. */
-function isUnderRoot(file: string, root: string): boolean {
-  return file === root || file.startsWith(`${root}\\`) || file.startsWith(`${root}/`);
-}
-
-function parseSampleValue(s: string): { key: string; value: string } {
-  const idx = s.indexOf(':');
-  if (idx > 0 && idx < 50) {
-    const rawKey = s.slice(0, idx).trim();
-    const cleanKey = rawKey
-      .replace(/^GPS\s+/i, '')
-      .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replace(/([A-Z]{2,})([A-Z][a-z])/g, '$1 $2');
-    return { key: cleanKey, value: s.slice(idx + 1).trim() };
-  }
-  return { key: '', value: s };
 }
 
 interface MetadataScrubberDialogProps {
@@ -279,6 +199,7 @@ export default function MetadataScrubberDialog({
   const engineKnown = dependencyStatus != null;
   const engineInstalled = scrubberDep?.installed === true;
   const engineVersion = scrubberDep?.version ?? '';
+  const engineLine = formatEngineLine(parseEngineVersions(engineVersion, scrubberDep?.versions ?? undefined));
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<ScrubReport | null>(null);
@@ -589,7 +510,7 @@ export default function MetadataScrubberDialog({
               </div>
               {engineVersion && (
                 <div style={{ marginTop: 14, fontSize: 10, color: 'var(--color-text-muted)' }}>
-                  Hidden Data Remover v{engineVersion} · JPEG, PNG, HEIC, PDF, Office, RAW, Photoshop, MP4 and more
+                  {engineLine}
                 </div>
               )}
             </div>
@@ -1067,16 +988,15 @@ function ScrubReportView({ report, roots, folderPaths }: ScrubReportViewProps) {
   const gpsResults = report.scrubbed.filter(
     (r): r is ScrubResult & { gpsCoords: GpsCoords } => !!r.gpsCoords,
   );
-  // Per-folder breakdown of the batch, so the "N files" total also shows which
-  // folder each came from — mirrors the per-item bars. Shown only when it adds
-  // information (more than one queued item, or at least one folder).
-  const perFolder = roots.map((root) => ({
-    root,
-    name: basename(root),
-    isFolder: folderPaths.has(root),
-    cleaned: report.scrubbed.filter((r) => isUnderRoot(r.inputPath, root)).length,
-  }));
-  const showPerFolder = perFolder.length > 1 || perFolder.some((f) => f.isFolder);
+  const notCleaned = notCleanedEntries(report);
+  // The per-file list names every file; only older engines can count more than they name.
+  const notCleanedCount = Array.isArray(report.files)
+    ? notCleaned.length
+    : Math.max(report.skippedCount ?? 0, notCleaned.length);
+  const listedPaths = new Set(notCleaned.map((e) => e.path.toLowerCase()));
+  const unlistedErrors = report.errors.filter((e) => !listedPaths.has(e.inputPath.toLowerCase()));
+  const folderBuckets = aggregateByRoot(report, notCleaned, roots, folderPaths);
+  const showFolderSections = shouldShowFolderSections(folderBuckets);
 
   return (
     <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1148,64 +1068,6 @@ function ScrubReportView({ report, roots, folderPaths }: ScrubReportViewProps) {
         />
         <StatCard label="Types" value={String(categoryRollup.length)} />
       </div>
-
-      {/* ── Per-folder breakdown ──────────────────────────────────── */}
-      {showPerFolder && (
-        <div>
-          <div
-            style={{
-              fontSize: 10,
-              fontWeight: 700,
-              textTransform: 'uppercase',
-              letterSpacing: 0.8,
-              color: 'var(--color-text-muted)',
-              marginBottom: 6,
-            }}
-          >
-            {isDryRun ? 'By folder — would clean' : 'By folder — cleaned'}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            {perFolder.map((f) => (
-              <div
-                key={f.root}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '4px 8px',
-                  background: 'var(--color-bg-secondary)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 4,
-                  fontSize: 11,
-                }}
-              >
-                <Icon
-                  icon={f.isFolder ? 'folder-close' : 'document'}
-                  size={11}
-                  color="var(--color-text-muted)"
-                  style={{ flexShrink: 0 }}
-                />
-                <span
-                  title={f.root}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    fontFamily: 'var(--font-mono)',
-                  }}
-                >
-                  {f.name}
-                </span>
-                <span style={{ flexShrink: 0, color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
-                  {f.cleaned} {f.cleaned === 1 ? 'file' : 'files'}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* ── STILL-PRESENT warning (survivors) ─────────────────────── */}
       {!isDryRun && residualResults.length > 0 && (
@@ -1334,93 +1196,38 @@ function ScrubReportView({ report, roots, folderPaths }: ScrubReportViewProps) {
         </div>
       )}
 
-      {/* ── Per-file cards ─────────────────────────────────────────── */}
-      {report.scrubbed.length > 0 && (
-        <FileCardList results={report.scrubbed} />
+      {/* ── Per-file cards, grouped per queued folder ── */}
+      {showFolderSections ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {folderBuckets.map((bucket) => (
+            <FolderSection
+              key={bucket.root || 'individual-files'}
+              bucket={bucket}
+              isDryRun={isDryRun}
+              defaultExpanded={!isDryRun && bucket.stillPresent > 0}
+            >
+              {bucket.results.length > 0 ? (
+                <FileDetailsList results={bucket.results} tintFor={categoryTint} showTitle={false} />
+              ) : (
+                <div style={{ fontSize: 11, color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                  No supported files in this folder.
+                </div>
+              )}
+            </FolderSection>
+          ))}
+        </div>
+      ) : report.scrubbed.length > 0 && (
+        <FileDetailsList results={report.scrubbed} tintFor={categoryTint} />
       )}
 
-      {/* ── Skipped (unsupported / content-mismatch) — NAMED so the user
-             knows exactly which files were left un-cleaned. ─────────── */}
-      {!!report.skippedCount && report.skippedCount > 0 && (
-        <SkippedFilesNote
-          count={report.skippedCount}
-          files={report.skippedFiles ?? []}
-        />
+      {/* ── Not cleaned — every file named, grouped by reason. ───────── */}
+      {notCleanedCount > 0 && (
+        <NotCleanedList count={notCleanedCount} entries={notCleaned} roots={roots} />
       )}
 
       {/* ── Errors (genuine failures, not unsupported-format) ────────── */}
-      {report.errors.length > 0 && (
-        <ErrorsSummary errors={report.errors} />
-      )}
-    </div>
-  );
-}
-
-function SkippedFilesNote({ count, files }: { count: number; files: string[] }) {
-  const [expanded, setExpanded] = useState(false);
-  // Files matter here — a skipped file is an un-cleaned file. If the backend
-  // gave us names, make them expandable; otherwise fall back to the count.
-  const hasNames = files.length > 0;
-  return (
-    <div
-      style={{
-        border: '1px solid color-mix(in srgb, var(--color-warning, #f59e0b) 40%, transparent)',
-        borderRadius: 6,
-        overflow: 'hidden',
-        fontSize: 11,
-      }}
-    >
-      <button
-        onClick={() => hasNames && setExpanded((v) => !v)}
-        style={{
-          width: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '6px 10px',
-          background: 'color-mix(in srgb, var(--color-warning, #f59e0b) 8%, var(--color-bg-secondary))',
-          border: 'none',
-          cursor: hasNames ? 'pointer' : 'default',
-          textAlign: 'left',
-          color: 'var(--color-text-secondary)',
-        }}
-      >
-        <Icon icon="ban-circle" size={11} style={{ flexShrink: 0, color: 'var(--color-warning, #f59e0b)' }} />
-        <span style={{ flex: 1 }}>
-          {count} file{count === 1 ? '' : 's'} <strong>not cleaned</strong> — unsupported format or content mismatch
-        </span>
-        {hasNames && (
-          <Icon icon={expanded ? 'chevron-up' : 'chevron-down'} size={12} style={{ color: 'var(--color-text-muted)' }} />
-        )}
-      </button>
-      {expanded && hasNames && (
-        <div
-          style={{
-            maxHeight: 160,
-            overflowY: 'auto',
-            padding: '6px 10px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 3,
-            background: 'var(--color-bg-secondary)',
-          }}
-        >
-          {files.map((f) => (
-            <div
-              key={f}
-              title={f}
-              style={{
-                fontFamily: 'var(--font-mono)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                color: 'var(--color-text-primary)',
-              }}
-            >
-              {basename(f)}
-            </div>
-          ))}
-        </div>
+      {unlistedErrors.length > 0 && (
+        <ErrorsSummary errors={unlistedErrors} />
       )}
     </div>
   );
@@ -1522,264 +1329,6 @@ function StatCard({ label, value, sub }: { label: string; value: string; sub?: s
         {sub && (
           <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>{sub}</span>
         )}
-      </div>
-    </div>
-  );
-}
-
-function FileCard({ result, index }: { result: ScrubResult; index: number }) {
-  const bytesDelta = Math.max(0, result.bytesIn - result.bytesOut);
-  const metaItems = (result.sampleValues ?? []).map(parseSampleValue).filter((m) => m.value);
-  const identifyingFields = result.fieldsStripped.filter((f) => f.isIdentifying);
-  const otherFields = result.fieldsStripped.filter((f) => !f.isIdentifying);
-  const orderedFields = [...identifyingFields, ...otherFields];
-  const removedProperties = orderedFields.flatMap((field) => {
-    const details = field.details?.filter(Boolean) ?? [];
-    return (details.length > 0 ? details : [field.label]).map((detail) => ({
-      ...field,
-      detail,
-    }));
-  });
-  const residualFields = result.residualFields ?? [];
-  const hasResidual = residualFields.length > 0;
-  const sourceName = basename(result.inputPath);
-  const outputIsOriginal = result.outputPath === result.inputPath;
-
-  return (
-    <div
-      style={{
-        background: 'var(--color-bg-secondary)',
-        border: hasResidual
-          ? '2px solid var(--color-danger)'
-          : result.gpsCoords
-            ? '1px solid color-mix(in srgb, var(--color-danger) 45%, transparent)'
-            : '1px solid var(--color-border)',
-        borderRadius: 6,
-        overflow: 'hidden',
-        fontSize: 11,
-        flexShrink: 0,
-      }}
-    >
-      {/* ─── Header ─────────────────────────────────────────────── */}
-      <div
-        style={{
-          display: 'flex', alignItems: 'center', gap: 7,
-          padding: '6px 10px',
-          background: 'var(--color-bg-tertiary)',
-          borderBottom: '1px solid var(--color-border)',
-        }}
-      >
-        <Icon
-          icon={hasResidual ? 'warning-sign' : 'tick-circle'}
-          size={11}
-          style={{ color: hasResidual ? 'var(--color-danger)' : 'var(--color-success)', flexShrink: 0 }}
-        />
-        <span
-          style={{
-            fontFamily: 'var(--font-mono)', fontWeight: 700, flex: 1, minWidth: 0,
-            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-          }}
-          title={result.inputPath}
-        >
-          {sourceName || `Item ${String(index + 1).padStart(2, '0')}`}
-        </span>
-        {result.gpsCoords && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10, color: 'var(--color-danger)', fontWeight: 700, flexShrink: 0 }}>
-            <Icon icon="map-marker" size={10} /> GPS
-          </span>
-        )}
-        {bytesDelta > 0 && (
-          <span style={{ color: 'var(--color-success)', fontFamily: 'var(--font-mono)', fontSize: 10, flexShrink: 0 }}>
-            −{formatBytes(bytesDelta)}
-          </span>
-        )}
-        <Tag minimal style={{ flexShrink: 0, fontSize: 10 }}>{result.fileType}</Tag>
-      </div>
-
-      {/* ─── Body ───────────────────────────────────────────────── */}
-      <div style={{ display: 'flex' }}>
-        <div style={{ flex: 1, minWidth: 0, padding: '9px 10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {/* Values below came from the original pre-scan, not the clean copy. */}
-          {metaItems.length > 0 && (
-            <div>
-              <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.9, color: 'var(--color-text-muted)', marginBottom: 5 }}>
-                Examples found in the original:
-              </div>
-              <div style={{ fontSize: 10, color: 'var(--color-text-muted)', marginBottom: 5, lineHeight: 1.4 }}>
-                {hasResidual
-                  ? 'These values were found before cleaning. Check the remaining-data warning below.'
-                  : 'These values were present before cleaning and are not in the cleaned copy.'}
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                {metaItems.map(({ key, value }, i) => (
-                  <span
-                    key={i}
-                    style={{
-                      display: 'inline-flex', alignItems: 'center', gap: 4,
-                      padding: '3px 8px', borderRadius: 4, fontSize: 11,
-                      background: 'var(--color-bg-tertiary)',
-                      border: '1px solid var(--color-border)',
-                      maxWidth: 280,
-                    }}
-                  >
-                    {key && <span style={{ color: 'var(--color-text-muted)', fontSize: 10, flexShrink: 0 }}>{key}:</span>}
-                    <span
-                      style={{ fontWeight: 700, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                      title={value}
-                    >
-                      {value}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* GPS coordinate inline */}
-          {result.gpsCoords && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Icon icon="map-marker" size={10} style={{ color: 'var(--color-danger)', flexShrink: 0 }} />
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--color-danger)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.4 }}>
-                {result.dryRun
-                  ? 'Location to remove:'
-                  : hasResidual
-                    ? 'Location found before cleaning — check remaining-data warning:'
-                    : 'Location removed:'}{' '}
-                {result.gpsCoords.label}
-              </span>
-            </div>
-          )}
-
-          {/* File-by-file receipt. The engine sends property names only, so the
-              receipt explains what changed without repeating personal values. */}
-          {removedProperties.length > 0 && (
-            <div>
-              <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.9, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                {result.dryRun ? 'Will remove from this file:' : 'Removed from this file:'}
-              </div>
-              <div style={{ fontSize: 10, color: 'var(--color-text-muted)', marginBottom: 5, lineHeight: 1.4 }}>
-                {hasResidual
-                  ? 'This receipt lists property names. Check the remaining-data warning below.'
-                  : 'This receipt lists property names; the clean copy contains none of their original values.'}
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
-                {removedProperties.map((field, i) => (
-                  <span
-                    key={`${field.category}-${field.detail}-${i}`}
-                    title={`${field.label} — ${field.detail}${field.isIdentifying ? ' · could identify you' : ''}`}
-                    style={{
-                      display: 'inline-flex', alignItems: 'center', gap: 4,
-                      fontSize: 10, padding: '1px 6px', borderRadius: 3,
-                      background: categoryTint(field.category).bg,
-                      color: categoryTint(field.category).fg,
-                      border: `1px solid ${categoryTint(field.category).border}`,
-                      maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {field.isIdentifying && <Icon icon="shield" size={9} style={{ flexShrink: 0 }} />}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{field.detail}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Still-present metadata — the file is NOT safe to share. */}
-          {hasResidual && (
-            <div>
-              <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.9, color: 'var(--color-danger)', marginBottom: 4 }}>
-                Still present:
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
-                {residualFields.map((f, i) => (
-                  <span
-                    key={`res-${i}`}
-                    title={f.label}
-                    style={{
-                      display: 'inline-flex', alignItems: 'center', gap: 4,
-                      fontSize: 10, padding: '1px 6px', borderRadius: 3,
-                      background: 'var(--color-danger-dim)',
-                      color: 'var(--color-danger)',
-                      border: '1px solid color-mix(in srgb, var(--color-danger) 45%, transparent)',
-                      maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    }}
-                  >
-                    <Icon icon="warning-sign" size={9} style={{ flexShrink: 0 }} />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.label}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {metaItems.length === 0 && removedProperties.length === 0 && !result.gpsCoords && !hasResidual && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--color-text-muted)', fontSize: 11, fontStyle: 'italic', padding: '2px 0' }}>
-              <Icon icon="tick-circle" size={11} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
-              No metadata found — already clean
-            </div>
-          )}
-
-          {!result.dryRun && result.outputPath && (
-            <div style={{ minWidth: 0, fontSize: 10, color: 'var(--color-text-muted)' }}>
-              <div style={{ marginBottom: 2 }}>
-                {outputIsOriginal ? 'Scrubbed original saved at:' : 'Clean copy saved at:'}
-              </div>
-              <div
-                title={result.outputPath}
-                style={{
-                  fontFamily: 'var(--font-mono)', color: 'var(--color-text-primary)',
-                  overflowWrap: 'anywhere', lineHeight: 1.4,
-                }}
-              >
-                {result.outputPath}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function FileCardList({ results }: { results: ScrubResult[] }) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {/* Batch file list */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '6px 10px',
-          background: 'var(--color-bg-secondary)',
-          border: '1px solid var(--color-border)',
-          borderRadius: 6,
-        }}
-      >
-        <Icon icon="document" size={11} color="var(--color-text-muted)" style={{ flexShrink: 0 }} />
-        <span style={{ flex: 1, minWidth: 0, fontSize: 11, color: 'var(--color-text-primary)', fontWeight: 700 }}>
-          File details
-        </span>
-        <span style={{ fontSize: 11, color: 'var(--color-text-muted)', flexShrink: 0, fontFamily: 'var(--font-mono)' }}>
-          {results.length} item{results.length === 1 ? '' : 's'}
-        </span>
-      </div>
-
-      <div
-        style={{
-          display: 'grid',
-          // Do not make this a second scrolling region. The dialog body owns
-          // scrolling for the whole report, so every file remains reachable
-          // with one continuous scrollbar regardless of card height.
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))',
-          gap: 8,
-          alignContent: 'start',
-          minWidth: 0,
-        }}
-      >
-        {results.map((result, index) => (
-          <FileCard key={result.inputPath} result={result} index={index} />
-        ))}
       </div>
     </div>
   );

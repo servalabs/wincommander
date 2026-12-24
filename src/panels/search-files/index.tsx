@@ -417,6 +417,10 @@ export default function SearchFilesPanel() {
         rescanning={content.rescanning}
         onReindex={content.reindex}
         onRescan={content.rescan}
+        maxIndexBytes={content.maxIndexBytes}
+        onChangeMaxIndexBytes={(bytes) => void content.setMaxIndexBytes(bytes)}
+        onKeepIndexLimit={() => void content.keepIndexLimit()}
+        onRaiseIndexLimit={(bytes) => void content.raiseIndexLimit(bytes)}
         onAddFolders={content.addFolders}
         onRemoveFolder={content.removeFolder}
       />
@@ -500,6 +504,9 @@ export default function SearchFilesPanel() {
             <div role="listbox" aria-label={`${activeResultTab === "names" ? "File-name" : "Indexed files"} search results`}>
               {activeResultTab === "names" && showNameSection && (
                 <div>
+                {search.isPreparing && (
+                  <p className="sfp-indexing-note" role="status">Preparing search…</p>
+                )}
                 {nameRowsCurrent && search.resultsIncomplete && !nameLoading && !currentFileError && (
                   <p className="sfp-indexing-note" role="status">
                     Filename search is incomplete. Choose a specific folder or narrow your search, then try again.

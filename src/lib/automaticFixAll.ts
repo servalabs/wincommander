@@ -1,4 +1,5 @@
 import type { ScanFinding } from "@/lib/scanFindings";
+import { isFindingOfferedTo, type ToggleAudience } from "./toggleAudience";
 
 /**
  * Returns the findings that may be applied without a dashboard click.
@@ -7,13 +8,16 @@ import type { ScanFinding } from "@/lib/scanFindings";
  * A drift finding represents a setting the person has already chosen, so one
  * such finding makes the whole batch manual.  That prevents the automatic
  * preference from silently changing a deliberate per-setting choice.
+ * A toggle this audience is not offered never runs, even if a stale list
+ * still carries it.
  */
 export function automaticFixAllCandidates(
   findings: readonly ScanFinding[],
   ignoredFindingIds: readonly string[],
+  audience: ToggleAudience,
 ): ScanFinding[] {
   const ignored = new Set(ignoredFindingIds);
-  const visible = findings.filter((finding) => !ignored.has(finding.id));
+  const visible = findings.filter((finding) => !ignored.has(finding.id) && isFindingOfferedTo(audience, finding.id));
 
   if (visible.some((finding) => finding.drift)) return [];
 

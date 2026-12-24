@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { Button, Icon, Spinner, Switch, Tag } from "@/components/ui/bp";
 import useEntitlements from "@/hooks/useEntitlements";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { argus, type ArgusCollectorStatus, type ArgusSignalEntry } from "@/hooks/useArgus";
 import { printAudit, type PrintAuditEntry, type PrintAuditStatus } from "@/hooks/usePrintAudit";
 import SectionCard from "../../components/shared/SectionCard";
@@ -162,11 +163,7 @@ export default function PrintMonitoringSection() {
     void refreshFleet();
   }, [paid, refreshLocal, refreshFleet]);
 
-  useEffect(() => {
-    if (!paid) return;
-    const id = window.setInterval(() => void refreshFleet(), fleetStatus?.running ? 10_000 : 30_000);
-    return () => window.clearInterval(id);
-  }, [paid, fleetStatus?.running, refreshFleet]);
+  useVisiblePolling(refreshFleet, fleetStatus?.running ? 10_000 : 30_000, { enabled: paid, immediate: false });
 
   const toggleLocal = useCallback(async (enabled: boolean) => {
     setLocalBusy(true);

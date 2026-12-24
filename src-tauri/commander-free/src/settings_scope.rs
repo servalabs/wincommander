@@ -263,6 +263,10 @@ pub(super) const SYSTEM_STATE_SCOPE_TABLE: &[SystemStateScopeRule] = &[
         scope: SettingsScope::Machine,
     },
     SystemStateScopeRule {
+        path: "privacy.tracking.officeInstalled",
+        scope: SettingsScope::Machine,
+    },
+    SystemStateScopeRule {
         path: "privacy.tracking.diagnosticEventTracingDisabled",
         scope: SettingsScope::Machine,
     },
@@ -640,6 +644,18 @@ pub(super) const SYSTEM_STATE_SCOPE_TABLE: &[SystemStateScopeRule] = &[
     },
     SystemStateScopeRule {
         path: "privacy.usbSecurity.autoSandboxEnabled",
+        scope: SettingsScope::Machine,
+    },
+    SystemStateScopeRule {
+        path: "privacy.usbSecurity.policyBlockEnabled",
+        scope: SettingsScope::Machine,
+    },
+    SystemStateScopeRule {
+        path: "privacy.usbSecurity.hidApprovalGateEnabled",
+        scope: SettingsScope::Machine,
+    },
+    SystemStateScopeRule {
+        path: "privacy.usbSecurity.hidApprovalTtlSecs",
         scope: SettingsScope::Machine,
     },
     SystemStateScopeRule {
@@ -1544,10 +1560,6 @@ pub(super) const SYSTEM_STATE_SCOPE_TABLE: &[SystemStateScopeRule] = &[
     },
     SystemStateScopeRule {
         path: "productivity.trackerEnabled",
-        scope: SettingsScope::User,
-    },
-    SystemStateScopeRule {
-        path: "productivity.productivityEngineStealthEnabled",
         scope: SettingsScope::User,
     },
     SystemStateScopeRule {

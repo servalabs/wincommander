@@ -7,11 +7,9 @@
 // and no framer overhead. The check-mark settle is framer so it participates
 // in the global <MotionConfig reducedMotion> gate automatically.
 //
-// DENIABILITY NOTE (DN-07):
 // This component is for ordinary task completion (cleanup done, apply succeeded,
-// scan finished). It must NOT be auto-fired by any feature — callers opt in by
-// rendering <SuccessFill active />. It is trivially omittable on any surface
-// where the sweep would read as conspicuous confirmation cue.
+// scan finished). It is never auto-fired — callers opt in by rendering
+// <SuccessFill active />.
 //
 // Usage:
 //   <div style={{ position: "relative", overflow: "hidden" }}>

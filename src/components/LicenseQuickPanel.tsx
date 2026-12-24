@@ -1,7 +1,6 @@
 import { Input } from "@/components/ui/input";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import useBackend, { AppLicenseStatus } from "../hooks/useBackend";
-import useInvestigatorInstall from "../hooks/useInvestigatorInstall";
 import { showSuccess } from "../utils/toast";
 import { fireLicenseCelebration } from "./shared/LicenseCelebrationListener";
 import useProInstall from "../hooks/useProInstall";
@@ -38,8 +37,6 @@ export default function LicenseQuickPanel() {
     if (diff <= 0) return 0;
     return Math.max(1, Math.floor(diff / 86400));
   }, [status]);
-  const hasInvestigator = status?.valid === true && (status.features ?? []).includes("advanced");
-  const investigator = useInvestigatorInstall(hasInvestigator);
 
   const refreshStatus = useCallback(async (preferOnline: boolean) => {
     setLoading(true);
@@ -181,18 +178,6 @@ export default function LicenseQuickPanel() {
     }
   };
 
-  const installOrLaunchInvestigator = async () => {
-    setLoading(true);
-    setMessage(null);
-    try {
-      await investigator.launchOrInstall();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // Keep licensing controls opt-in. A fresh Free install must open directly
   // to the dashboard, not an activation prompt; the panel expands when its
   // header is intentionally selected.
@@ -307,16 +292,6 @@ export default function LicenseQuickPanel() {
 
           {isActive && !isTrialActive && (
             <div className="license-btn-row">
-              {hasInvestigator && (
-                <button
-                  className="license-btn"
-                  title="Open Investigator"
-                  disabled={loading || investigator.isBusy}
-                  onClick={() => void installOrLaunchInvestigator()}
-                >
-                  Investigator
-                </button>
-              )}
               {/* "Install Pro" only when the licence is active but the
                   Pro sidecar EXE isn't on disk yet -- e.g. user activated
                   on a fresh machine and skipped the auto-prompt. Fires

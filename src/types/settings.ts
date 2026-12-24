@@ -175,9 +175,29 @@ export interface RdpNode {
   username: string;
 }
 
+export type ShieldSensitivityMode = 'strict' | 'balanced' | 'relaxed' | 'custom';
+
+/** User-local look-away sensitivity (never written by Fleet). Mirrors `LocalShieldSensitivity` in
+ *  shield_sensitivity.rs; every field but `mode` is only used by `custom` (and `presenceOnly` by `relaxed`). */
+export interface LocalShieldSensitivity {
+  mode?: ShieldSensitivityMode | null;
+  yawBlur?: number | null;
+  yawBlackout?: number | null;
+  lookAwayDelaySeconds?: number | null;
+  blurToBlackoutSeconds?: number | null;
+  awayGraceSeconds?: number | null;
+  edgeMargin?: number | null;
+  degenerateGraceFrames?: number | null;
+  presenceOnly?: boolean | null;
+  fullTurnGraceSeconds?: number | null;
+}
+
 export interface AppPreferences {
-  /** User-local look-away delay; independent of Fleet Shield policy. */
+  /** Legacy user-local look-away delay; read only as a migration input when
+   *  `localPrivacyShieldSensitivity` is absent. */
   localPrivacyShieldLookAwayDelaySeconds?: number | null;
+  /** User-local look-away sensitivity profile; absent means Balanced. */
+  localPrivacyShieldSensitivity?: LocalShieldSensitivity | null;
   theme: 'dark' | 'light';
   firstRunComplete: boolean;
   /** Whether the mandatory first-run spotlight tour has been completed.
@@ -435,6 +455,12 @@ export interface FileSearchSettings {
   /** Maximum filename rows returned per search (50–2,000). Text matches use
    * their independent bounded window so filename volume never hides them. */
   resultLimit?: number;
+  /** Hard on-disk budget for all content indexes in bytes (at least 512 MiB, no maximum; 0/absent = 2 GiB). */
+  maxIndexBytes?: number;
+  /** Budget the user chose to keep; silences the full-index prompt until the index fills again. */
+  indexCapAckBytes?: number;
+  /** Built-in exclusion set already merged into `exclusions` (backend-managed). */
+  exclusionDefaultsVersion?: number;
 }
 
 /** Fleet agent connection config (paid) — persisted to settings.json, read at
@@ -657,10 +683,11 @@ export interface PrivacySettings {
   /** M8: Session Assurance (insider-risk / attention monitoring). Paid.
    *  Absent = feature not configured (disabled by default). */
   sessionAssurance?: SessionAssuranceSettings;
-  /** DN-09: Advanced Activity Reduction — expert-only toggles that stop the
-   *  OS from recording execution / device / network activity in the first
+  /** Advanced Activity Reduction — expert-only toggles that stop the OS
+   *  from recording execution / device / network activity in the first
    *  place. Backed by tweaks/prevention.ps1 (Disable-* / Enable-* /
-   *  Get-ActivityReductionStatus). */
+   *  Get-ActivityReductionStatus). Security audit and PowerShell logging
+   *  are restore-only: Free does not turn them off. */
   prevention: ActivityReductionSettings;
   /** Per-browser extension preferences for browser hardening. Keys use
    *  `${browserName}::${slug}` (see browserExtensions.ts); legacy slug-only
@@ -668,11 +695,12 @@ export interface PrivacySettings {
   browserExtensions?: Record<string, boolean>;
 }
 
-/** DN-09: Advanced Activity Reduction. Each flag is `true` when the OS is
+/** Advanced Activity Reduction. Each flag is `true` when the OS is
  *  configured to NOT record that activity (i.e. the Disable-* tweak is
  *  applied). Mirrors the keys returned by Get-ActivityReductionStatus. */
 export interface ActivityReductionSettings {
-  /** Verbose audit sub-categories (process/logon/file-share/PnP) reduced. PAID. */
+  /** Audit policy reports no auditing. Status only: Free can restore the
+   *  Windows defaults (Enable-AuditLogging) but does not reduce them. */
   auditReductionDisabled: boolean | null;
   /** BAM/DAM background activity monitor service disabled. */
   bamDisabled: boolean | null;
@@ -694,7 +722,8 @@ export interface ActivityReductionSettings {
   reliabilityMonitorDisabled: boolean | null;
   /** Windows Error Reporting (WER) disabled. */
   werDisabled: boolean | null;
-  /** PowerShell script-block + module logging disabled. PAID. */
+  /** PowerShell script-block logging disabled by policy. Status only: Free
+   *  can remove that policy (Enable-ScriptBlockLogging) but does not set it. */
   scriptBlockLoggingDisabled: boolean | null;
   /** CompatTelRunner / Compatibility Appraiser disabled. */
   telemetryRunnerDisabled: boolean | null;
@@ -979,6 +1008,9 @@ export interface UsbSecurityMonitorSettings {
   meteringEnabled?: boolean | null;
   /** Observe/enforce new-device auto-isolation according to its saved mode. */
   autoSandboxEnabled?: boolean | null;
+  /** Experimental Pro Windows removable-disks policy block. The sidecar's state
+   *  is authoritative; this remembers the choice for when it cannot be read. */
+  policyBlockEnabled?: boolean | null;
   /** Pro reactive keyboard approval boundary. Pending devices remain blocked
    *  unless an operator chooses Allow once or Always trust. */
   hidApprovalGateEnabled?: boolean | null;
@@ -1019,6 +1051,8 @@ export interface TrackingSettings {
   tailoredExperiencesDisabled: boolean | null;
   /** Office Click-to-Run logging/telemetry disabled */
   officeLoggingDisabled: boolean | null;
+  /** Microsoft Office is installed (probe only; false hides Office-only toggles) */
+  officeInstalled?: boolean | null;
   /** Diagnostic Event Tracing (AutoLogger/DiagTrack) disabled */
   diagnosticEventTracingDisabled: boolean | null;
   /** Auto-disconnect RDP sessions on mouse/keyboard inactivity */
@@ -1714,7 +1748,6 @@ export interface AppInventorySummary {
 
 export interface ProductivitySettings {
   trackerEnabled: boolean | null;
-  productivityEngineStealthEnabled: boolean | null;
   excludeAfk: boolean | null;
   defaultRange: string | null;
 }

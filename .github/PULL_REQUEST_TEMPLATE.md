@@ -32,16 +32,17 @@
       `bun run gen:types` and committed `src/types/generated/`
 - [ ] If this introduces a new toggle / backend command, it declares
       `tier`, `needsAdmin`, `irreversible`, `reducesSecurity`,
-      `defenderFlagged`
+      `proOnly`
 - [ ] I smoke-tested the change in a Win11 admin VM/host (UI behaviour
       verified, not just code shape)
 
-## Defender / AV impact
+## Free / Pro boundary
 
-<!-- Required if Defender-flagged or otherwise AV-noisy. Free crate must stay
-clean. If the answer is "this MUST live in the private Pro repository", confirm it does. -->
+<!-- Required if this adds an operation that destroys data, reduces system
+security or monitors users. Free does not ship those; confirm it lives in the
+private Pro repository. -->
 
-- [ ] No Defender / AV impact
+- [ ] No destructive, security-reducing or monitoring operation added
 - [ ] Lives in the private Pro repository (not `commander-free`)
 - [ ] N/A
 

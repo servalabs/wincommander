@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/tooltip";
 import { getCleanupScheduleUnavailableReason, type CleanupCategory } from "../../panels/cleanup/cleanupCategories";
 import { isDefaultExcludedCleanup } from "../../panels/cleanup/cleanupManualPolicy";
-import { hasLimitedCleanupCoverage, isClipboardHistoryOff, observedPartialRows, observedProcessRows, summarizeCleanupResult, type CleanupVerification } from "../../panels/cleanup/cleanupDisplayModel";
+import { hasLimitedCleanupCoverage, isClipboardHistoryOff, observedPartialRows, observedProcessRows, processReviewLimitedNote, recycleBinPartialNote, summarizeCleanupResult, type CleanupVerification } from "../../panels/cleanup/cleanupDisplayModel";
 import CleanupScheduleControl from "./CleanupScheduleControl";
 import { getSafeCleanupPreview } from "./CleanupRecordPreview";
 import { cleanupCardPreview } from "./cleanupPreviewPresentation";
@@ -51,7 +51,7 @@ interface CleanupTraceCardProps {
 
 const TRACE_CARD_HEIGHT = "168px";
 
-type BandState = "has" | "clean" | "empty" | "unavailable" | "scanning" | "error" | "incomplete" | "limited" | "disabled" | "not-scanned" | "action-only" | "schedule-only";
+type BandState = "has" | "clean" | "empty" | "unavailable" | "scanning" | "error" | "incomplete" | "limited" | "disabled" | "not-scanned" | "action-only" | "schedule-only" | "not-applicable";
 interface BandDef {
   bg: string;
   borderColor: string;
@@ -109,6 +109,13 @@ const BAND: Record<BandState, BandDef> = {
     bg: "var(--color-warning-dim)", borderColor: "color-mix(in srgb, var(--color-warning) 28%, transparent)",
     labelColor: "var(--color-warning)", icon: "info-sign", label: "Limited scan",
   },
+  "not-applicable": {
+    bg: "var(--color-bg-secondary)",
+    borderColor: "var(--color-border)",
+    labelColor: "var(--color-text-muted)",
+    icon: "info-sign",
+    label: "Not applicable",
+  },
   "not-scanned": {
     bg: "var(--color-bg-secondary)",
     borderColor: "var(--color-border)",
@@ -163,13 +170,17 @@ export default function CleanupTraceCard({
     ((!!onSetSchedule || !!onRequestScheduleAccess) && !!category.schedulable) ||
     ((!!scheduleMinutes || !!scheduleExists) && !!onClearSchedule) || !!scheduleDisabled;
   const scanFlags = rawData && typeof rawData === "object" && !Array.isArray(rawData) ? rawData as Record<string, unknown> : undefined;
-  const incomplete = scanFlags?.partial === true || scanFlags?.complete === false || scanFlags?.status === "partial" || scanFlags?.coverage === "partial" || scanFlags?.accessDenied === true;
+  const processLimitedNote = processReviewLimitedNote(category.id, rawData);
+  const recycleBinNote = recycleBinPartialNote(category.id, rawData);
+  const incomplete = processLimitedNote === null && (scanFlags?.partial === true || scanFlags?.complete === false || scanFlags?.status === "partial" || scanFlags?.coverage === "partial" || scanFlags?.accessDenied === true);
   const observedProcesses = observedProcessRows(category.id, rawData);
   const observedRecords = observedPartialRows(category.id, rawData);
   const clipboardOff = isClipboardHistoryOff(category.id, rawData);
   const limited = hasLimitedCleanupCoverage(category.id, rawData) || !!groupedItems?.some(group => hasLimitedCleanupCoverage(category.id, group.rawData));
   const resultSummary = summarizeCleanupResult({ id: category.id, count, raw: rawData, error });
   const scopedEmpty = limited && resultSummary.state === "empty";
+  // Nothing to review on this PC (for example no cellular modem) is a normal state, not a warning or failure.
+  const notApplicable = scanFlags?.status === "not_applicable" && count === 0 && !error && !limited && resultSummary.state === "empty";
   const isEmpty = count === 0 && !limited;
   const isActionOnly = category.actionOnly;
   const hasData = count > 0;
@@ -190,6 +201,8 @@ export default function CleanupTraceCard({
         ? "disabled"
       : scanFlags?.status === "unavailable"
         ? "unavailable"
+      : notApplicable
+        ? "not-applicable"
       : incomplete
         ? "incomplete"
       : error
@@ -208,7 +221,7 @@ export default function CleanupTraceCard({
     ? `${observedProcesses} ${observedProcesses === 1 ? "process" : "processes"} observed; scan incomplete`
     : bandState === "incomplete" && observedRecords !== null
     ? `${observedRecords} ${observedRecords === 1 ? "record" : "records"} observed; scan incomplete`
-    : bandState === "empty" ? resultSummary.message
+    : bandState === "empty" || bandState === "not-applicable" ? resultSummary.message
     : bandState === "has"
     ? `${count} ${countUnit} found`
     : band.label;
@@ -302,7 +315,7 @@ export default function CleanupTraceCard({
   const iconBg = `${category.color}1e`;
 
   // ── CLEAN STATE — scanned, zero traces, nothing to action. ──
-  if (bandState === "clean" || bandState === "empty" || bandState === "disabled" || (bandState === "limited" && count === 0)) {
+  if (bandState === "clean" || bandState === "empty" || bandState === "not-applicable" || bandState === "disabled" || (bandState === "limited" && count === 0)) {
     return (
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
@@ -329,9 +342,9 @@ export default function CleanupTraceCard({
         {compact ? (
           <div className="flex h-full items-center gap-1.5 px-2">
             <Icon
-              icon={limited || clipboardOff ? "info-sign" : "tick-circle"}
+              icon={limited || clipboardOff || notApplicable ? "info-sign" : "tick-circle"}
               size={14}
-              style={{ color: clipboardOff ? "var(--color-text-muted)" : limited ? "var(--color-warning)" : "var(--color-success)" }}
+              style={{ color: clipboardOff || notApplicable ? "var(--color-text-muted)" : limited ? "var(--color-warning)" : "var(--color-success)" }}
             />
             <span
               className="min-w-0 flex-1 text-left font-bold uppercase leading-tight"
@@ -383,10 +396,10 @@ export default function CleanupTraceCard({
               style={{ padding: "6px 12px" }}
             >
               <Icon
-                icon={limited || clipboardOff ? "info-sign" : "tick-circle"}
+                icon={limited || clipboardOff || notApplicable ? "info-sign" : "tick-circle"}
                 size={26}
                 style={{
-                  color: clipboardOff ? "var(--color-text-muted)" : limited ? "var(--color-warning)" : "color-mix(in srgb, var(--color-success) 60%, var(--color-text-muted))",
+                  color: clipboardOff || notApplicable ? "var(--color-text-muted)" : limited ? "var(--color-warning)" : "color-mix(in srgb, var(--color-success) 60%, var(--color-text-muted))",
                 }}
               />
               <div
@@ -578,6 +591,11 @@ export default function CleanupTraceCard({
             </div>
           )}
           {!loading && limited && count === 0 && <span>No items found in the checked locations.</span>}
+          {!loading && processLimitedNote !== null && (
+            <div className="font-mono line-clamp-2" title={processLimitedNote} data-cleanup-process-note style={{ fontSize: 8.5, color: "var(--color-text-muted)" }}>
+              {processLimitedNote}
+            </div>
+          )}
           {(error || (incomplete && (observedProcesses !== null || observedRecords !== null))) && !loading && (
             <div
               className="font-mono line-clamp-2"
@@ -591,7 +609,7 @@ export default function CleanupTraceCard({
                 color: incomplete ? "var(--color-warning)" : "var(--color-danger)",
               }}
             >
-              {bandState === "unavailable" ? "Inventory unavailable. Open details for the reason." : incomplete ? observedProcesses !== null && typeof scanFlags?.coverageNote === "string" ? `${observedProcesses} ${observedProcesses === 1 ? "process" : "processes"} observed. ${scanFlags.coverageNote}` : observedProcesses !== null ? `${observedProcesses} ${observedProcesses === 1 ? "process" : "processes"} observed. Scan incomplete; open details.` : observedRecords !== null ? `${observedRecords} ${observedRecords === 1 ? "record" : "records"} observed. Scan incomplete; open details.` : "Scan incomplete. Open details to review coverage." : "Scan failed. Try again or check access."}
+              {bandState === "unavailable" ? "Inventory unavailable. Open details for the reason." : incomplete ? observedProcesses !== null && typeof scanFlags?.coverageNote === "string" ? `${observedProcesses} ${observedProcesses === 1 ? "process" : "processes"} observed. ${scanFlags.coverageNote}` : observedProcesses !== null ? `${observedProcesses} ${observedProcesses === 1 ? "process" : "processes"} observed. Scan incomplete; open details.` : observedRecords !== null ? `${observedRecords} ${observedRecords === 1 ? "record" : "records"} observed. Scan incomplete; open details.` : recycleBinNote ?? "Scan incomplete. Open details to review coverage." : "Scan failed. Try again or check access."}
             </div>
           )}
           {/* Owner: manual-only view-only cards (Process Review) were stuck at

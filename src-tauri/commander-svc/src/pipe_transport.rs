@@ -102,6 +102,28 @@ pub(crate) fn client_quota() -> &'static Arc<ClientQuota> {
     })
 }
 
+/// Accounting for connections that have not completed Hello, with the same caps
+/// as after it, so a burst that fits there still fits here. Keyed by the
+/// kernel-derived account SID of the client process (not by PID: one user can
+/// start any number of processes).
+pub(crate) fn pre_hello_quota() -> &'static Arc<ClientQuota> {
+    static QUOTA: OnceLock<Arc<ClientQuota>> = OnceLock::new();
+    QUOTA.get_or_init(|| {
+        ClientQuota::new(MAX_CONNECTIONS_PER_SID, MAX_CONNECTIONS_PER_PRIVILEGED_SID)
+    })
+}
+
+/// `None` when this account already has its allowance of unauthenticated
+/// connections open; the caller drops the new one without taking a global slot.
+pub(crate) fn admit_pre_hello(
+    quota: &Arc<ClientQuota>,
+    account_sid: &[u8],
+    privileged: bool,
+) -> Option<ClientQuotaPermit> {
+    let key: String = account_sid.iter().map(|byte| format!("{byte:02x}")).collect();
+    quota.try_acquire(&key, privileged)
+}
+
 /// Time left before `started + max` at `now`; `None` once it has elapsed.
 pub(crate) fn remaining_lifetime(
     started: Instant,
@@ -264,6 +286,37 @@ mod tests {
         assert!(quota.try_acquire("", true).is_none());
         drop(held);
         assert!(quota.counts.lock().unwrap().get("S-1-5-18").is_none());
+    }
+
+    #[test]
+    fn one_account_cannot_take_every_slot_before_hello() {
+        let quota = ClientQuota::new(MAX_CONNECTIONS_PER_SID, MAX_CONNECTIONS_PER_PRIVILEGED_SID);
+        let slots = connection_slots();
+        let user = [1u8, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1];
+        let other = [1u8, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 2];
+        // Mirrors the accept loop: account allowance first, then a global slot.
+        let mut held = Vec::new();
+        for _ in 0..MAX_CONNECTIONS * 2 {
+            if let Some(account) = admit_pre_hello(&quota, &user, false) {
+                held.push((account, slots.clone().try_acquire_owned().unwrap()));
+            }
+        }
+        assert_eq!(held.len(), MAX_CONNECTIONS_PER_SID);
+        assert_eq!(
+            slots.available_permits(),
+            MAX_CONNECTIONS - MAX_CONNECTIONS_PER_SID
+        );
+        assert!(admit_pre_hello(&quota, &other, false).is_some());
+        assert!(admit_pre_hello(&quota, &[], false).is_none());
+
+        let elevated: Vec<_> = (0..MAX_CONNECTIONS_PER_PRIVILEGED_SID)
+            .map(|_| admit_pre_hello(&quota, &other, true).unwrap())
+            .collect();
+        assert!(admit_pre_hello(&quota, &other, true).is_none());
+        drop(elevated);
+
+        held.pop();
+        assert!(admit_pre_hello(&quota, &user, false).is_some());
     }
 
     #[test]

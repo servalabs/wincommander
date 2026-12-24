@@ -12,7 +12,7 @@ use super::{
 
 const MAX_RAW_ROWS: usize = 20_000;
 const MAX_PAGES: usize = 40;
-const FINAL_POLICY_BUDGET: Duration = Duration::from_millis(250);
+pub(super) const FINAL_POLICY_BUDGET: Duration = Duration::from_millis(250);
 const PROVIDER_TIMEOUT: &str = "Filename search engine is still loading or not responding. Wait for Everything to finish indexing, then retry the search.";
 const PRIVACY_TIMEOUT: &str =
     "Search result privacy verification did not finish in time. Run the search again.";
@@ -90,7 +90,7 @@ fn build_page_args(base: &[String], offset: usize, page_size: usize) -> Vec<Stri
     args
 }
 
-async fn privacy_task<T: Send + 'static>(
+pub(super) async fn privacy_task<T: Send + 'static>(
     deadline: Instant,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -108,20 +108,20 @@ async fn privacy_task<T: Send + 'static>(
     }
 }
 
-struct VisiblePages {
+pub(super) struct VisiblePages {
     limit: usize,
-    page_size: usize,
-    offset: usize,
+    pub(super) page_size: usize,
+    pub(super) offset: usize,
     page_count: usize,
     results: Vec<EsResult>,
     seen: HashSet<String>,
-    exhausted: bool,
+    pub(super) exhausted: bool,
     has_more: bool,
     incomplete: bool,
 }
 
 impl VisiblePages {
-    fn new(limit: usize) -> Self {
+    pub(super) fn new(limit: usize) -> Self {
         Self {
             limit,
             page_size: limit.saturating_add(1).clamp(50, 500),
@@ -135,11 +135,11 @@ impl VisiblePages {
         }
     }
 
-    fn needs_page(&self) -> bool {
+    pub(super) fn needs_page(&self) -> bool {
         !self.exhausted && !self.has_more && !self.incomplete
     }
 
-    fn provider_timed_out(&mut self) -> Result<(), String> {
+    pub(super) fn provider_timed_out(&mut self) -> Result<(), String> {
         if self.page_count == 0 {
             return Err(PROVIDER_TIMEOUT.into());
         }
@@ -147,7 +147,7 @@ impl VisiblePages {
         Ok(())
     }
 
-    fn add_page(
+    pub(super) fn add_page(
         &mut self,
         rows: Vec<EsResult>,
         mut allows: impl FnMut(&EsResult) -> bool,
@@ -180,7 +180,11 @@ impl VisiblePages {
         }
     }
 
-    fn finish(self, query: String, policy_unchanged: bool) -> Result<EsResponse, String> {
+    pub(super) fn finish(
+        self,
+        query: String,
+        policy_unchanged: bool,
+    ) -> Result<EsResponse, String> {
         if !policy_unchanged {
             return Err("Search volume state changed. Run the search again.".into());
         }

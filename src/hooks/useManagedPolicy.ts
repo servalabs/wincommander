@@ -2,9 +2,10 @@
 //
 // F9 phase-2 — managed-policy toggle locking.
 //
-// Fetches the GPO/MDM policy from the backend once on mount and refreshes
-// every 60 s (matching ManagedPolicyBanner's cadence so a live gpupdate is
-// reflected promptly).
+// Fetches the GPO/MDM policy from the backend and refreshes it every 60 s
+// (matching ManagedPolicyBanner's cadence so a live gpupdate is reflected
+// promptly). Every section on a page shares one cached read and one timer;
+// a page of eight sections used to make eight calls a minute.
 //
 // The hook is intentionally side-effect-only at the section level: callers
 // obtain { managed, values } once and pass the result to isToggleLocked(),
@@ -14,7 +15,7 @@
 // invoke fails), values is an empty object and isToggleLocked() always
 // returns false — the toggle grid is completely unchanged.
 
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -22,7 +23,9 @@ import { invoke } from "@tauri-apps/api/core";
 export interface ManagedPolicy {
   managed: boolean;
   source: string;
-  values: Record<string, boolean | string>;
+  values: Record<string, boolean | string | number>;
+  /** Recognised names set with the wrong type or out of range: not enforced, never in `values`. */
+  invalid?: string[];
 }
 
 // ── LOCK_MAP ─────────────────────────────────────────────────────────────────
@@ -48,7 +51,7 @@ export const LOCK_MAP: Record<string, string> = {
  * Passing an empty `values` object (the no-policy default) always returns false.
  */
 export function isToggleLocked(
-  values: Record<string, boolean | string>,
+  values: Record<string, boolean | string | number>,
   toggleId: string,
 ): boolean {
   for (const [policyKey, mappedToggleId] of Object.entries(LOCK_MAP)) {
@@ -70,30 +73,14 @@ const EMPTY_POLICY: ManagedPolicy = {
 };
 
 export function useManagedPolicy(): ManagedPolicy {
-  const [policy, setPolicy] = useState<ManagedPolicy>(EMPTY_POLICY);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function fetchPolicy() {
-      try {
-        const result = await invoke<ManagedPolicy>("get_managed_policy");
-        if (!cancelled) setPolicy(result);
-      } catch {
-        // Best-effort: if the command fails (e.g. older build without the
-        // command registered), silently stay on the empty-policy default so
-        // no toggle is accidentally locked on error.
-        if (!cancelled) setPolicy(EMPTY_POLICY);
-      }
-    }
-
-    fetchPolicy();
-    const id = setInterval(fetchPolicy, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
-
-  return policy;
+  const { data } = useQuery({
+    queryKey: ["managed-policy"],
+    // Best-effort: if the command fails (e.g. older build without the
+    // command registered), stay on the empty-policy default so no toggle is
+    // accidentally locked on error.
+    queryFn: () => invoke<ManagedPolicy>("get_managed_policy").catch(() => EMPTY_POLICY),
+    staleTime: POLL_INTERVAL_MS,
+    refetchInterval: POLL_INTERVAL_MS,
+  });
+  return data ?? EMPTY_POLICY;
 }

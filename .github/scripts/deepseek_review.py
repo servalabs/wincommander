@@ -19,14 +19,14 @@ import urllib.request
 MAX_DIFF_CHARS = 120_000  # keep within context; truncation is reported, never silent
 
 SYSTEM = """You are an ADVERSARIAL code reviewer for WinCommander, a security-sensitive
-Tauri v2 (Rust + React/TS) desktop app with a Free (AGPL, AV-clean) and Pro (paid
+Tauri v2 (Rust + React/TS) desktop app with a Free (AGPL) and Pro (paid
 sidecar) split. Assume the author (an AI coding agent) is wrong until proven otherwise.
 
 Review the diff in priority order:
 1. SECURITY - broken access control / IDOR; a new #[tauri::command] missing its
    get_command_tier arm (silently free) or a paid command missing require_paid; widened
    fs:scope or shell:allow-execute; a URL/host/integrity-hash accepted from the frontend;
-   a secret in code; a new Free-crate string that would trip the AV-clean strings gate;
+   a secret in code; a Pro-only operation (tools/pro-only-operations.txt) added to a Free crate;
    injection / path traversal / command injection in PowerShell or Rust.
 2. CORRECTNESS - logic bugs, TOCTOU, unhandled failure paths, off-by-one, a missing
    appSettings-null / decoy-mode guard, a lock/decoy state leak, a trigger path that

@@ -24,6 +24,7 @@
 import { Switch, Icon, Button, Tag, CheckboxControl } from "@/components/ui/bp";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import useVisiblePolling from "@/hooks/useVisiblePolling";
 import { PasteMonitorIntro } from "./MonitorIntros";
 import {
   resolveCategories,
@@ -139,6 +140,23 @@ export default function PasteMonitorSection({
   const cats = resolveCategories(categories);
   const enabledCount = Object.values(cats).filter(Boolean).length;
   const isSnoozed = snoozeSecsLeft > 0;
+  // With the switch off the watcher can still run for the organisation's rules,
+  // and the card must say so. Both facts are asked of the backend each time:
+  // `fleetRules` was read when the panel opened and can predate the first sync.
+  const [isWatchingForOrganisation, setIsWatchingForOrganisation] = useState(false);
+  const refreshOrganisationWatch = useCallback(async () => {
+    try {
+      const [running, managed] = await Promise.all([
+        invoke<boolean>("paste_monitor_status"),
+        invoke<{ rules: Rule[] }>("get_managed_clipboard_guard_rules"),
+      ]);
+      setIsWatchingForOrganisation(running && managed.rules.some((rule) => rule.enabled));
+    } catch {
+      setIsWatchingForOrganisation(false);
+    }
+  }, []);
+  useVisiblePolling(refreshOrganisationWatch, 15_000, { enabled: !enabled, immediate: true });
+  const isOrganisationWatching = !enabled && isWatchingForOrganisation;
 
   const refreshSnooze = useCallback(async () => {
     try {
@@ -164,12 +182,12 @@ export default function PasteMonitorSection({
     if (!expanded) return;
     refreshSnooze();
     refreshRecent();
-    const id = setInterval(() => {
-      refreshSnooze();
-      refreshRecent();
-    }, 5000);
-    return () => clearInterval(id);
   }, [expanded, refreshSnooze, refreshRecent]);
+
+  useVisiblePolling(() => {
+    refreshSnooze();
+    refreshRecent();
+  }, 5000, { enabled: expanded, immediate: false });
 
   // Always keep the "caught N" count fresh-ish even when collapsed, so
   // the badge isn't stale when the panel re-mounts.
@@ -179,9 +197,9 @@ export default function PasteMonitorSection({
       return;
     }
     refreshRecent();
-    const id = setInterval(refreshRecent, 30_000);
-    return () => clearInterval(id);
   }, [enabled, refreshRecent]);
+
+  useVisiblePolling(refreshRecent, 30_000, { enabled, immediate: false });
 
   const onToggleCategory = (key: keyof PasteMonitorRustCategories, val: boolean) => {
     onPatchClipboard({ pasteMonitorCategories: { [key]: val } });
@@ -240,10 +258,10 @@ export default function PasteMonitorSection({
   const headerRight = (
     <Tag
       minimal
-      intent={enabled && isSnoozed ? 'warning' : enabled ? 'success' : 'none'}
+      intent={enabled && isSnoozed ? 'warning' : enabled || isOrganisationWatching ? 'success' : 'none'}
       className="font-mono"
     >
-      {enabled && isSnoozed ? `SNOOZED · ${formatMinSec(snoozeSecsLeft)}` : enabled ? 'WATCHING' : 'OFF'}
+      {enabled && isSnoozed ? `SNOOZED · ${formatMinSec(snoozeSecsLeft)}` : enabled ? 'WATCHING' : isOrganisationWatching ? 'ORGANISATION' : 'OFF'}
     </Tag>
   );
 
@@ -281,6 +299,12 @@ export default function PasteMonitorSection({
                 ? "Watches clipboard for credential patterns. Toasts on match. Clipboard contents never leave this machine."
                 : "Warns you when you copy what looks like a password or secret."}
             </p>
+            {isOrganisationWatching && (
+              <p className="text-[11px] text-[var(--shield-text-muted)] mt-1 max-w-[320px]">
+                Your organisation&apos;s clipboard rules are on, so the clipboard is watched even with this
+                switch off. Matches can be reported to your organisation. The clipboard is not changed.
+              </p>
+            )}
             {enabled && enabledCount < CATEGORIES.length && (
               <p className="text-[11px] text-[var(--shield-text-muted)] mt-1">
                 Watching {enabledCount} of {CATEGORIES.length} categories

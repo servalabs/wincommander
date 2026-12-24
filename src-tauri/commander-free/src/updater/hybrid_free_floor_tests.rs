@@ -236,7 +236,7 @@ fn separate_processes_serialize_recording_and_retry_after_failed_launch() {
             .args(["--exact", &filter, "--nocapture"])
             .env("WINCMD_FREE_FLOOR_TEST_ROOT", &root)
             .env("WINCMD_FREE_FLOOR_TEST_MODE", mode)
-            .env("ProgramData", &root)
+            .env("WINCMD_TEST_PROGRAM_DATA", &root)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

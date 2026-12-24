@@ -25,8 +25,12 @@ fn config(root: &Path) -> IndexConfig {
     }
 }
 
+// The fixture is a schema-v7 index (stored body) written by Tantivy 0.26.2 on a
+// real install. Schema v8 stopped storing the body, so such an install must be
+// rebuilt exactly once: a reader refuses it, the writable open wipes it
+// (reclaiming every old segment), and the next crawl repopulates it.
 #[test]
-fn reads_and_updates_a_tantivy_026_index_from_an_existing_install() {
+fn an_existing_v7_install_is_rebuilt_once_after_the_schema_bump() {
     let root = TempDir::new().unwrap();
     let cfg = config(root.path());
     fs::create_dir(&cfg.index_dir).unwrap();
@@ -35,6 +39,13 @@ fn reads_and_updates_a_tantivy_026_index_from_an_existing_install() {
         let entry = entry.unwrap();
         fs::copy(entry.path(), cfg.index_dir.join(entry.file_name())).unwrap();
     }
+    let old_segments: Vec<_> = fs::read_dir(&cfg.index_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".store"))
+        .collect();
+    assert!(!old_segments.is_empty());
     let query = ContentQuery {
         terms: "legacysearchtoken".into(),
         roots: vec![],
@@ -42,10 +53,15 @@ fn reads_and_updates_a_tantivy_026_index_from_an_existing_install() {
         offset: 0,
         keyword_only: true,
     };
-    let reader = SearchEngine::open_existing_shared(cfg.clone()).unwrap();
-    assert_eq!(reader.search(&query).unwrap().len(), 1);
+    let reader = SearchEngine::open_existing_shared(cfg.clone());
+    assert!(reader.is_err(), "a reader must not open an index with the old schema");
     drop(reader);
     let index = ContentIndex::open_or_create(&cfg.index_dir).unwrap();
+    assert_eq!(index.doc_count(), 0, "the old index is wiped, not migrated in place");
+    for name in &old_segments {
+        assert!(!cfg.index_dir.join(name).exists(), "old segment {name:?} was not reclaimed");
+    }
+    assert_ne!(fs::read_to_string(cfg.index_dir.join("schema.version")).unwrap().trim(), "7");
     let mut writer = index.writer().unwrap();
     let meta = FileMeta {
         doc_id: 124,
@@ -60,7 +76,7 @@ fn reads_and_updates_a_tantivy_026_index_from_an_existing_install() {
     drop(writer);
     drop(index);
     let reader = SearchEngine::open_existing_shared(cfg).unwrap();
-    assert_eq!(reader.search(&query).unwrap().len(), 2);
+    assert_eq!(reader.search(&query).unwrap().len(), 1, "only the re-indexed document remains");
 }
 
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

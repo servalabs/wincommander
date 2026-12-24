@@ -488,7 +488,6 @@ export const DECOY_APP_SETTINGS: AppSettings = {
     },
     productivity: {
       trackerEnabled: null,
-      productivityEngineStealthEnabled: null,
       excludeAfk: null,
       defaultRange: null,
     },
@@ -810,7 +809,6 @@ export const DECOY_APP_SETTINGS: AppSettings = {
     },
     productivity: {
       trackerEnabled: null,
-      productivityEngineStealthEnabled: null,
       excludeAfk: null,
       defaultRange: null,
     },

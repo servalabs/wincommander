@@ -38,7 +38,14 @@ fn activate(policy: ClipboardPolicyResponse) -> Result<ClipboardPolicyResponse, 
 /// first-run state. A malformed/tampered blob activates the safe empty custom
 /// source so stale process state cannot keep an untrusted rule live.
 #[tauri::command]
-pub fn load_local_clipboard_guard_rules() -> Result<ClipboardPolicyResponse, String> {
+pub async fn load_local_clipboard_guard_rules() -> Result<ClipboardPolicyResponse, String> {
+    // Opening the store derives its key; that is too slow for the window thread.
+    tokio::task::spawn_blocking(load_rules)
+        .await
+        .map_err(|_| "local clipboard rules could not be loaded".to_string())?
+}
+
+pub(crate) fn load_rules() -> Result<ClipboardPolicyResponse, String> {
     let policy = match crate::datastore::load_user_blob(POLICY_FILE, MAX_POLICY_BYTES) {
         Ok(Some(bytes)) => match decode_policy(&bytes) {
             Ok(policy) => policy,
@@ -63,7 +70,13 @@ pub fn load_local_clipboard_guard_rules() -> Result<ClipboardPolicyResponse, Str
 /// atomic disk replacement fails, the previously active personal policy is
 /// restored so runtime and disk never disagree.
 #[tauri::command]
-pub fn save_local_clipboard_guard_rules(policy: ClipboardPolicyResponse) -> Result<(), String> {
+pub async fn save_local_clipboard_guard_rules(policy: ClipboardPolicyResponse) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || save_rules(policy))
+        .await
+        .map_err(|_| "local clipboard rules could not be stored".to_string())?
+}
+
+fn save_rules(policy: ClipboardPolicyResponse) -> Result<(), String> {
     let previous = activate(policy.clone())?;
     let bytes = match encode_policy(&policy) {
         Ok(bytes) => bytes,

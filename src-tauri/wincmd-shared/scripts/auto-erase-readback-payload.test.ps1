@@ -10,7 +10,7 @@ try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $taskName = Get-AutoEraseTaskName 'dnsCache' $sid
     $script:fixtureTask = [pscustomobject]@{
-        TaskPath = $script:SystemMaintenanceTaskPath; TaskName = $taskName; State = 'Ready'
+        TaskPath = $script:AutoEraseTaskPath; TaskName = $taskName; State = 'Ready'
         Principal = [pscustomobject]@{ UserId = $sid; LogonType = 'S4U'; RunLevel = 'Highest' }
         Settings = [pscustomobject]@{ DisallowStartIfOnBatteries = $false; StopIfGoingOnBatteries = $false; RunOnlyIfIdle = $false; RunOnlyIfNetworkAvailable = $false; StartWhenAvailable = $true }
         Actions = @([pscustomobject]@{ Execute = 'powershell.exe'; Arguments = "-NoProfile -File `"$path`"" })

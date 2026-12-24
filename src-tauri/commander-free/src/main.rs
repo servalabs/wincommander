@@ -5,6 +5,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(windows)]
+    wincommander_lib::restrict_dll_search_when_elevated();
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
     if args.first().map(String::as_str) == Some("--settings-source-proof-lab") {
@@ -129,10 +131,25 @@ fn main() {
     if let Some(exit_code) = wincommander_lib::run_machine_pro_update_if_requested(&args) {
         std::process::exit(exit_code);
     }
+    // Installer post-install step: record an existing Pro image for the vault
+    // service. Handled before GUI startup so it never opens a window.
+    if let Some(exit_code) = wincommander_lib::run_verify_pro_install_if_requested(&args) {
+        std::process::exit(exit_code);
+    }
     // A true NSIS uninstall releases the device seat before removing the
     // executable. `/UPDATE` never passes this argument, so updates retain the
     // existing token and seat without asking the user to activate again.
     if let Some(exit_code) = wincommander_lib::run_license_seat_release_if_requested(&args) {
+        std::process::exit(exit_code);
+    }
+    // Read-only policy report for administrators and the lab: JSON on stdout, no window, works as
+    // SYSTEM or over SSH and when the app is not running.
+    if args.first().map(String::as_str) == Some("--policy-report") {
+        attach_parent_console();
+        std::process::exit(wincommander_lib::run_policy_report(&args[1..]));
+    }
+    // Unattended AD rollout pass (scheduled task / GPO startup script). No window, no CLI.
+    if let Some(exit_code) = wincommander_lib::run_provision_if_requested(&args) {
         std::process::exit(exit_code);
     }
     #[cfg(all(feature = "autonomous-test", debug_assertions))]

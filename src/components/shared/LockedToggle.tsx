@@ -1,6 +1,7 @@
 // LockedToggle — tile-layout variant shown when a paid feature is un-entitled.
 // Same card structure as ToggleTile; no switch — shows a lock PRO badge instead.
 // Clicking anywhere opens the LicenseGate purchase dialog.
+import { memo } from "react";
 import { Icon } from "@/components/ui/bp";
 import type { IconName } from "@/components/ui/bp";
 import Badge from "./Badge";
@@ -22,7 +23,7 @@ const DOMAIN_COLOR: Record<string, string> = {
   identity: "var(--color-accent)",
 };
 
-export default function LockedToggle({
+function LockedToggle({
   label,
   description,
   icon,
@@ -88,3 +89,5 @@ export default function LockedToggle({
     </div>
   );
 }
+
+export default memo(LockedToggle);

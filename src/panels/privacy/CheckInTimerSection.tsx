@@ -3,6 +3,7 @@
 // Local app-owned inactivity timer. Startup resets its baseline.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import useVisiblePolling from '@/hooks/useVisiblePolling';
 import { invoke } from '@tauri-apps/api/core';
 import { Button, Icon } from '@/components/ui/bp';
 import SectionCard from '../../components/shared/SectionCard';
@@ -92,9 +93,10 @@ export default function CheckInTimerSection({ bare = false }: { bare?: boolean }
   useEffect(() => {
     const activeSequence = sequence;
     void refresh();
-    const interval = setInterval(() => { if (!savingRef.current) void refresh(); }, 30_000);
-    return () => { clearInterval(interval); activeSequence.current++; };
+    return () => { activeSequence.current++; };
   }, [refresh]);
+
+  useVisiblePolling(() => { if (!savingRef.current) void refresh(); }, 30_000, { immediate: false });
 
   const saveConfig = useCallback(
     async (patch: Partial<DeadMansSwitchConfig>) => {

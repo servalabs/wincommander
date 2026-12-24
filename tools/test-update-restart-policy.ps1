@@ -20,6 +20,7 @@ function Reset-Fixture {
     $script:failScheduleMarker = $false
 }
 function Test-IsAdmin { $script:admin }
+function Assert-WCNotDomainPolicy { param([string]$Path, [string]$Name) }
 function Assert-IsAdmin { if (-not $script:admin) { throw 'Administrator privileges required.' } }
 function Invoke-WithUpdateRestartMutex { param([scriptblock]$Action) & $Action }
 function Get-UpdateRestartRegistryValue {
@@ -146,4 +147,36 @@ Set-UpdateRestartPolicy apply | Out-Null
 $script:ignoreRemove = $true
 Expect-Failure { Set-UpdateRestartPolicy revert }
 if (-not $script:registry.ContainsKey("$script:markerKey|CreatedPolicy")) { throw 'Lost ownership after failed removal.' }
+# Only Configure Automatic Updates option 4 (DWord) lets the restart policy apply, and no mode may rewrite another value.
+function Assert-OnlyAuOptionsRemain($expected, [string]$label) {
+    $keys = @($script:registry.Keys)
+    if ($keys.Count -ne 1 -or $keys[0] -ne "$script:policyKey|AUOptions") { throw "Unexpected registry writes: $label" }
+    $item = $script:registry["$script:policyKey|AUOptions"]
+    if ($item.value -ne $expected.value -or $item.kind -ne $expected.kind) { throw "Changed update scheduling: $label" }
+}
+$notFour = @(0, 1, 2, 3, 5, 6, 7 | ForEach-Object { @{ value = $_; kind = 'DWord'; label = "DWord $_" } })
+$notFour += @{ value = '4'; kind = 'String'; label = 'String 4' }
+$notFour += @{ value = 4; kind = 'QWord'; label = 'QWord 4' }
+foreach ($case in $notFour) {
+    foreach ($mode in @('apply', 'applyWithSchedule', 'revert')) {
+        Reset-Fixture
+        $script:registry["$script:policyKey|AUOptions"] = @{ exists = $true; kind = $case.kind; value = $case.value }
+        Expect-Failure { Set-UpdateRestartPolicy $mode }
+        Assert-OnlyAuOptionsRemain $case "$mode with $($case.label)"
+        $state = Get-UpdateRestartPolicyStatus
+        if ($state.scheduledMode -or $state.canPrepareSchedule) { throw "Reported an applicable schedule for $($case.label)." }
+    }
+    # The setting is changed away from 4 after WinCommander applied the policy: revert must not touch it.
+    Reset-Fixture
+    Set-UpdateRestartPolicy apply | Out-Null
+    $script:registry["$script:policyKey|AUOptions"] = @{ exists = $true; kind = $case.kind; value = $case.value }
+    if ((Get-UpdateRestartPolicyStatus).scheduledMode) { throw "Stale schedule state for $($case.label)." }
+    Set-UpdateRestartPolicy revert | Out-Null
+    $item = $script:registry["$script:policyKey|AUOptions"]
+    if ($item.value -ne $case.value -or $item.kind -ne $case.kind) { throw "Revert changed update scheduling: $($case.label)" }
+}
+Reset-Fixture
+$script:registry.Remove("$script:policyKey|AUOptions")
+Expect-Failure { Set-UpdateRestartPolicy apply }
+if ($script:registry.Count -ne 0) { throw 'Apply without a schedule wrote registry values.' }
 Write-Output 'Update restart policy fixture tests passed.'

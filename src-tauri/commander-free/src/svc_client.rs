@@ -67,7 +67,8 @@ fn request_timeout_for(feature_id: &str) -> std::time::Duration {
         | "svc.vault.release_orphaned_drive_letters" => {
             VAULT_MUTATION_TIMEOUT
         }
-        "svc.vault.mount" => VAULT_MOUNT_TIMEOUT,
+        // A rename checks the password in the session broker, as long as a mount's unlock.
+        "svc.vault.mount" | "svc.vault.rename" => VAULT_MOUNT_TIMEOUT,
         "svc.vault.enroll_personal_syncthing" => SYNCTHING_ENROLLMENT_TIMEOUT,
         "svc.vault.manage_personal_syncthing" => SYNCTHING_MANAGEMENT_TIMEOUT,
         "svc.vault.setup_cloud_backup" => std::time::Duration::from_secs(190),
@@ -85,6 +86,7 @@ fn may_still_be_completing(feature_id: &str) -> bool {
             | "svc.vault.apply_owner_fragment"
             | "svc.vault.unmount"
             | "svc.vault.dismount_personal"
+            | "svc.vault.rename"
             | "svc.vault.enroll_personal_syncthing"
             | "svc.vault.manage_personal_syncthing"
             | "svc.vault.setup_cloud_backup"
@@ -172,14 +174,14 @@ pub async fn call_via(pipe_name: &str, feature_id: &str, args: Value) -> Result<
 async fn call_via_with_timeout(
     pipe_name: &str,
     feature_id: &str,
-    args: Value,
+    mut args: Value,
     request_timeout: std::time::Duration,
     diagnostic_operation_id: Option<String>,
 ) -> Result<Value, String> {
     use tokio::time::timeout;
 
     let (mut client, session_token, _verified_peer) =
-        open_authenticated_service_session(pipe_name, feature_id).await?;
+        open_session_or_scrub_args(pipe_name, feature_id, &mut args).await?;
 
     let request_id = next_request_id();
     let mut request = wincmd_shared::Envelope::Request(wincmd_shared::Request {
@@ -404,8 +406,7 @@ fn unverified_management_reply(feature_id: &str, fallback: String) -> String {
 
 #[cfg(windows)]
 fn retries_service_startup_handshake(feature_id: &str) -> bool {
-    // Keep this deliberately narrower than the protocol's `ReadOnly` class:
-    // mount/unmount are authorized as ReadOnly but still change Windows state.
+    // Keep this deliberately narrower than the protocol's `ReadOnly` class.
     // These verbs only fetch startup/page state and have no mutation
     // request to repeat.
     matches!(
@@ -416,6 +417,29 @@ fn retries_service_startup_handshake(feature_id: &str) -> bool {
             | "svc.vault.capabilities"
             | wincmd_shared::personal_settings::READ_PERSONAL_SETTINGS_VERB
     )
+}
+
+#[cfg(windows)]
+async fn open_session_or_scrub_args(
+    pipe_name: &str,
+    feature_id: &str,
+    args: &mut Value,
+) -> Result<
+    (
+        tokio::net::windows::named_pipe::NamedPipeClient,
+        String,
+        Option<wincmd_service_auth::VerifiedServicePeer>,
+    ),
+    String,
+> {
+    match open_authenticated_service_session(pipe_name, feature_id).await {
+        Ok(session) => Ok(session),
+        Err(error) => {
+            // The only copy of a mount password or keyfile paths; never drop it unscrubbed.
+            zeroize_json(args);
+            Err(error)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -601,6 +625,31 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn clears_mount_payload_when_the_service_session_cannot_open() {
+        let pipe_name = format!(r"\\.\pipe\wincmd-missing-fixture-{}", uuid::Uuid::new_v4());
+        let mut args = serde_json::json!({
+            "entry_id": "shared",
+            "password": "canary-secret",
+            "hidden_protection_password": "hidden-canary",
+            "keyfiles": [r"D:\canary.key"],
+        });
+
+        let result = open_session_or_scrub_args(&pipe_name, "svc.vault.mount", &mut args).await;
+
+        assert!(result.unwrap_err().starts_with("service connect failed"));
+        assert_eq!(
+            args,
+            serde_json::json!({
+                "entry_id": "",
+                "password": "",
+                "hidden_protection_password": "",
+                "keyfiles": [""],
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn owner_policy_save_accepts_a_reply_after_the_short_probe_deadline_without_restart() {
         use tokio::net::windows::named_pipe::ServerOptions;
         let pipe_name = format!(r"\\.\pipe\wincmd-save-fixture-{}", uuid::Uuid::new_v4());
@@ -666,6 +715,8 @@ mod tests {
         );
         assert!(may_still_be_completing("svc.vault.apply_owner_fragment"));
         assert_eq!(request_timeout_for("svc.vault.mount"), VAULT_MOUNT_TIMEOUT);
+        assert_eq!(request_timeout_for("svc.vault.rename"), VAULT_MOUNT_TIMEOUT);
+        assert!(may_still_be_completing("svc.vault.rename"));
         assert_eq!(
             request_timeout_for("svc.vault.apply_policy"),
             VAULT_MUTATION_TIMEOUT

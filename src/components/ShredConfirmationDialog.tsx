@@ -112,7 +112,7 @@ export default function ShredConfirmationDialog({ isOpen, paths, onClose }: Shre
         if (targets.length === 0) return;
         onClose();
         const steps = targets.map(t => ({
-            label: `${t.isDir ? 'Delete folder' : 'Securely delete'}: ${t.name}`,
+            label: `${t.isDir ? 'Delete folder' : 'Overwrite and delete'}: ${t.name}`,
             fn: async () => {
                 const result = await invoke7Erase(t.path, t.isDir ? 'Directory' : 'File');
                 if (!result.success) throw new Error(result.error ?? "Deletion failed");
@@ -143,7 +143,7 @@ export default function ShredConfirmationDialog({ isOpen, paths, onClose }: Shre
                 </div>
                 <div className="shred-header-text">
                     <div className="shred-header-title">SECURE DELETE</div>
-                    <div className="shred-header-sub">Multi-pass overwrite — irreversible</div>
+                    <div className="shred-header-sub">Overwrite and delete: cannot be undone</div>
                 </div>
                 <Button icon="cross" minimal small onClick={onClose} className="shred-close-btn" />
             </div>
@@ -153,8 +153,8 @@ export default function ShredConfirmationDialog({ isOpen, paths, onClose }: Shre
                 <div className="shred-warning-box">
                     <Icon icon="warning-sign" size={13} />
                     <span>
-                        Permanently destroys {targets.length || paths.length} item{(targets.length || paths.length) !== 1 ? 's' : ''}.
-                        {hasFolders && " Folders are destroyed recursively."}
+                        Overwrites and deletes {targets.length || paths.length} item{(targets.length || paths.length) !== 1 ? 's' : ''}. This cannot be undone. Not guaranteed on SSDs; backups, shadow copies and cloud copies are not touched.
+                        {hasFolders && " Folders are processed recursively."}
                     </span>
                 </div>
 

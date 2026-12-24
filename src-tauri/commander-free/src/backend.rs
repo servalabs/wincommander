@@ -1,4 +1,3 @@
-use crate::command_strings::{join_parts, matches_parts};
 use crate::license;
 use crate::settings;
 use std::collections::HashMap;
@@ -42,8 +41,16 @@ pub(crate) fn check_flow_command_receipt(result: serde_json::Value) -> Result<()
 #[path = "backend_process.rs"]
 mod process;
 
+#[path = "backend_icon_cache.rs"]
+mod icon_cache;
+
+#[path = "backend/app_removal.rs"]
+mod app_removal;
 #[path = "backend_fix_scope.rs"]
 mod fix_scope;
+
+#[path = "backend_command_params.rs"]
+mod command_params;
 
 #[path = "shield_detection_episodes.rs"]
 mod shield_detection_episodes;
@@ -75,7 +82,7 @@ pub struct CommandEntry {
     pub needs_admin: bool,
     pub irreversible: bool,
     pub reduces_security: bool,
-    pub defender_flagged: bool,
+    pub pro_only: bool,
 }
 
 impl CommandEntry {
@@ -153,11 +160,11 @@ pub fn register_p2_commands() {
         needs_admin: true,
         irreversible: true,
         reduces_security: false,
-        defender_flagged: true,
+        pro_only: true,
     }]);
 }
 
-/// P3: register prevention toggles (DN-09) and auto-erase cleanup (CL-03).
+/// P3: register prevention toggles and auto-erase cleanup (CL-03).
 /// Prevention ops run locally (Free binary); clearers are already in the
 /// fallback match table but listed here so lint:tiers sees them.
 pub fn register_p3_commands() {
@@ -169,24 +176,18 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
-        // ── Audit policy reduction (paid — auditpol manipulation) ───────────
-        CommandEntry {
-            command: "Disable-AuditLogging",
-            tier: CommandTier::Paid,
-            needs_admin: true,
-            irreversible: false,
-            reduces_security: true,
-            defender_flagged: true,
-        },
+        // ── Audit policy restore (free) ──────────────────────────────────────
+        // Restore-only: Free does not turn audit logging off. This puts back
+        // the Windows defaults for a user who applied the old reduction.
         CommandEntry {
             command: "Enable-AuditLogging",
-            tier: CommandTier::Paid,
+            tier: CommandTier::Free,
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Background Activity Monitor (free — registry service flag) ───────
         CommandEntry {
@@ -195,7 +196,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-ActivityMonitor",
@@ -203,7 +204,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── AppCompatCache / ShimCache (free — registry key) ─────────────────
         CommandEntry {
@@ -212,7 +213,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-AppCompatCache",
@@ -220,7 +221,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── UserAssist (free — HKCU registry key) ────────────────────────────
         CommandEntry {
@@ -229,7 +230,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-UserAssistTracking",
@@ -237,7 +238,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── USB event logging (free — service + setupapi) ─────────────────────
         CommandEntry {
@@ -246,7 +247,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-UsbEventLog",
@@ -254,7 +255,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── WLAN SSID history (free — policy key) ────────────────────────────
         CommandEntry {
@@ -263,7 +264,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-SsidHistory",
@@ -271,7 +272,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Storage/Partition ETW channels (free — wevtutil) ─────────────────
         CommandEntry {
@@ -280,7 +281,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-StorageEventLog",
@@ -288,7 +289,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Recent file tracking (free — HKCU) ───────────────────────────────
         CommandEntry {
@@ -297,7 +298,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-RecentActivityTracking",
@@ -305,7 +306,7 @@ pub fn register_p3_commands() {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Diagnostic event channels (free — wevtutil) ──────────────────────
         CommandEntry {
@@ -314,7 +315,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-DiagnosticChannel",
@@ -322,7 +323,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Reliability Monitor (free — task + registry) ──────────────────────
         CommandEntry {
@@ -331,7 +332,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-ReliabilityMonitor",
@@ -339,7 +340,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── Windows Error Reporting (free — policy + task) ────────────────────
         CommandEntry {
@@ -348,7 +349,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-ErrorReporting",
@@ -356,24 +357,18 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
-        // ── PS script block + module logging (paid — Defender-flagged) ────────
-        CommandEntry {
-            command: "Disable-ScriptBlockLogging",
-            tier: CommandTier::Paid,
-            needs_admin: true,
-            irreversible: false,
-            reduces_security: true,
-            defender_flagged: true,
-        },
+        // ── PS script block + module logging restore (free) ──────────────────
+        // Restore-only: Free does not turn PowerShell logging off. This
+        // removes the policy values the old reduction wrote.
         CommandEntry {
             command: "Enable-ScriptBlockLogging",
-            tier: CommandTier::Paid,
+            tier: CommandTier::Free,
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── CompatTelRunner (free — task + IFEO) ─────────────────────────────
         CommandEntry {
@@ -382,7 +377,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         CommandEntry {
             command: "Enable-TelemetryRunner",
@@ -390,16 +385,16 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
-        // ── DN-01: app history cleanup (free — PS history file) ───────────────
+        // ── App history cleanup (free — PS history file) ───────────────
         CommandEntry {
             command: "Remove-AppHistoryTraces",
             tier: CommandTier::Free,
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
         // ── CL-03: auto-erase task purge (free — task scheduler) ──────────────
         CommandEntry {
@@ -408,7 +403,7 @@ pub fn register_p3_commands() {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         },
     ]);
 }
@@ -422,10 +417,11 @@ pub fn register_file_search_commands() {
         needs_admin: false,
         irreversible: false,
         reduces_security: false,
-        defender_flagged: false,
+        pro_only: false,
     };
     register_commands(vec![
         mk("search_content"),
+        mk("search_files"),
         mk("content_index_status"),
         mk("content_privacy_status"),
         mk("content_index_configure"),
@@ -662,37 +658,16 @@ pub async fn connect_rdp(hostname: String) -> Result<(), String> {
     Ok(())
 }
 
+/// System32 PowerShell located with `GetSystemDirectoryW`; `%WINDIR%` is
+/// caller-controlled and must not choose what an elevated process runs.
 fn resolve_powershell_path() -> String {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-
-    if let Ok(windir) = std::env::var("WINDIR") {
-        let base = PathBuf::from(windir);
-        candidates.push(
-            base.join("System32")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-        candidates.push(
-            base.join("Sysnative")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-        candidates.push(
-            base.join("SysWOW64")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-    }
-
-    for candidate in candidates {
+    #[cfg(windows)]
+    if let Ok(system) = crate::paths::system_directory() {
+        let candidate = system.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
         if candidate.exists() {
             return candidate.to_string_lossy().to_string();
         }
     }
-
     "powershell".to_string()
 }
 
@@ -703,7 +678,50 @@ mod powershell_host_tests;
 const POWERSHELL_UTF8_OUTPUT: &str =
     "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n";
 
+/// Exit code and stderr marker of a block host whose script could not be
+/// compiled. Nothing in the script has run when a host reports this pair.
+const POWERSHELL_BLOCK_NOT_STARTED_EXIT: i32 = 222;
+const POWERSHELL_BLOCK_NOT_STARTED_MARKER: &str = "WINCMD_SCRIPT_NOT_STARTED";
+
+// `-Command -` makes the host treat stdin as typed input: it parses and runs a
+// module bundle statement by statement, which costs 0.5 to 2.5 seconds a call.
+// This bootstrap reads stdin once, as UTF-8, and runs it as one script block.
+// The first, guarded invocation only compiles the block (its leading statement
+// returns at once), so a script that fails to parse or is refused by the
+// antimalware scan is reported before any of it has run.
+const POWERSHELL_BLOCK_BOOTSTRAP: &str = concat!(
+    "$wcSource = [IO.StreamReader]::new([Console]::OpenStandardInput(), ",
+    "[Text.UTF8Encoding]::new($false)).ReadToEnd(); ",
+    "$wcProbe = $true; ",
+    "try { $wcBlock = [scriptblock]::Create('if ($wcProbe) { return }; ' + $wcSource); . $wcBlock } ",
+    "catch { [Console]::Error.Write('WINCMD_SCRIPT_NOT_STARTED'); exit 222 }; ",
+    "$wcProbe = $false; . $wcBlock"
+);
+
+/// Commands whose bundle a block host refused; they keep the earlier host for
+/// the rest of the session instead of paying for a refused start each time.
+static POWERSHELL_BLOCK_REFUSED: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+fn powershell_block_not_started(output: &std::process::Output) -> bool {
+    output.status.code() == Some(POWERSHELL_BLOCK_NOT_STARTED_EXIT)
+        && output.stdout.is_empty()
+        && output
+            .stderr
+            .starts_with(POWERSHELL_BLOCK_NOT_STARTED_MARKER.as_bytes())
+}
+
+/// Host that reads the script from stdin statement by statement.
 fn build_powershell_command() -> (Command, String) {
+    powershell_host("-")
+}
+
+/// Host that runs the whole of stdin as one script block.
+fn build_powershell_block_command() -> (Command, String) {
+    powershell_host(POWERSHELL_BLOCK_BOOTSTRAP)
+}
+
+fn powershell_host(script_source: &str) -> (Command, String) {
     let exe = resolve_powershell_path();
     let mut cmd = Command::new(&exe);
     // Note: Do NOT pass -WindowStyle Hidden here. When combined with the
@@ -717,7 +735,7 @@ fn build_powershell_command() -> (Command, String) {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        "-",
+        script_source,
     ])
     // A PowerShell 7 parent can otherwise make Windows PowerShell load incompatible modules.
     .env_remove("PSModulePath")
@@ -932,7 +950,7 @@ const CONTINGENCY_OPS: &[u8] = embedded_module!(
     "../scripts/modules/contingency/ops.ps1",
     "../scripts/modules/contingency/ops.enc"
 );
-// P3: activity-reduction toggles (DN-09)
+// P3: activity-reduction toggles
 const TWEAKS_PREVENTION: &[u8] = embedded_module!(
     "../scripts/modules/tweaks/prevention.ps1",
     "../scripts/modules/tweaks/prevention.enc"
@@ -968,576 +986,573 @@ const AI_CONTROL: &[u8] = embedded_module!(
 
 #[derive(Clone, Copy)]
 struct SensitiveCommand {
-    parts: &'static [&'static str],
+    name: &'static str,
     frontend_module: Option<&'static str>,
     backend_module: Option<&'static str>,
     tier: CommandTier,
 }
 
-// KT: These are stable IPC command IDs, but Free must not embed the full
-// destructive/Pro names contiguously because Tauri release builds include
-// Rust strings and frontend assets in wincommander-free.exe.
+// Stable IPC command IDs that Free gates specially. Paid entries are only
+// forwarded to the separately installed Pro component, which implements them.
 const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
     SensitiveCommand {
-        parts: &["Disable~-", "Windows~", "Defender~"],
+        name: "Disable-WindowsDefender",
         frontend_module: None,
         backend_module: Some("tweaks/system"),
         tier: CommandTier::Paid,
     },
-    // Security-degrading tweaks relocated to commander-pro (AV-clean): the
-    // degrade direction is Defender/EDR-flagged + reduces system security, so
-    // it routes to Pro via dispatch_paid_command. The re-harden direction
-    // (Enable-*/Disable-*Bypass) stays Free + local. Names fragmented so they
-    // never appear contiguously in wincommander-free.exe (strings-grep gate).
+    // Free does not ship tweaks that reduce system security: that direction
+    // routes to Pro via dispatch_paid_command. The re-harden direction
+    // (Enable-*/Disable-*Bypass) stays Free + local.
     SensitiveCommand {
-        parts: &["Disable~-", "UAC~"],
-        frontend_module: None,
-        backend_module: Some("tweaks/system"),
-        tier: CommandTier::Paid,
-    },
-    SensitiveCommand {
-        parts: &["Disable~-", "Windows~", "Update~"],
+        name: "Disable-UAC",
         frontend_module: None,
         backend_module: Some("tweaks/system"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Disable~-", "VBS~"],
+        name: "Disable-WindowsUpdate",
+        frontend_module: None,
+        backend_module: Some("tweaks/system"),
+        tier: CommandTier::Paid,
+    },
+    SensitiveCommand {
+        name: "Disable-VBS",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Disable~-", "Smart~", "Screen~"],
+        name: "Disable-SmartScreen",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Disable~-", "System~", "Restore~"],
+        name: "Disable-SystemRestore",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Set~-", "OOBE~", "Bypass~"],
+        name: "Set-OOBEBypass",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Enable~-", "Win11~", "Requirements~", "Bypass~"],
+        name: "Enable-Win11RequirementsBypass",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Enable~-", "IFEO~", "Telemetry~", "Block~"],
+        name: "Enable-IFEOTelemetryBlock",
         frontend_module: None,
         backend_module: Some("tweaks/security"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Clipboard~"],
+        name: "Clear-Clipboard",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Free,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "USB~", "Device~", "History~"],
+        name: "Clear-USBDeviceHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Execution~", "Cache~"],
+        name: "Clear-ExecutionCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Event~", "Logs~"],
+        name: "Clear-EventLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "SRUM~"],
+        name: "Clear-SRUM",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Recent~", "Files~"],
+        name: "Clear-RecentFiles",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "RDP~", "History~"],
+        name: "Clear-RDPHistory",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "RDP~", "Passwords~"],
+        name: "Clear-RDPPasswords",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Jump~", "Lists~"],
+        name: "Clear-JumpLists",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Browser~", "Footprints~"],
+        name: "Clear-BrowserFootprints",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Prefetch~"],
+        name: "Clear-Prefetch",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Shadow~", "Copies~"],
+        name: "Clear-ShadowCopies",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "NTFS~", "Journals~"],
+        name: "Clear-NTFSJournals",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     // Feature 2 — $LogFile scrub (paid; routes to Pro, no Free module).
     SensitiveCommand {
-        parts: &["Clear~-", "NTFS~", "Log~", "File~"],
+        name: "Clear-NTFSLogFile",
         frontend_module: Some("cleanup"),
         backend_module: None,
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Connectivity~", "History~"],
+        name: "Clear-ConnectivityHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Remove~-", "Wlan~", "Profile~"],
+        name: "Remove-WlanProfile",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Bluetooth~", "Devices~"],
+        name: "Clear-BluetoothDevices",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Network~", "Drives~"],
+        name: "Clear-NetworkDrives",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Shell~", "Bags~"],
+        name: "Clear-ShellBags",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Amcache~"],
+        name: "Clear-Amcache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Recycle~", "Bin~", "Metadata~"],
+        name: "Clear-RecycleBinMetadata",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "NTUser~", "Traces~"],
+        name: "Clear-NTUserTraces",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Notepad~", "State~"],
+        name: "Clear-NotepadState",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "PCA~", "Database~"],
+        name: "Clear-PCADatabase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Web~", "Cache~"],
+        name: "Clear-WebCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "WSL~", "Data~"],
+        name: "Clear-WSLData",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Docker~", "Desktop~", "Data~"],
+        name: "Clear-DockerDesktopData",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Virtual~", "Machine~", "Artifacts~"],
+        name: "Clear-VirtualMachineArtifacts",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Developer~", "Caches~"],
+        name: "Clear-DeveloperCaches",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Credential~", "Manager~"],
+        name: "Clear-CredentialManager",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Network~", "Wizard~", "History~"],
+        name: "Clear-NetworkWizardHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "WER~", "History~"],
+        name: "Clear-WERHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Inactive~", "User~", "Protection~", "Metadata~"],
+        name: "Clear-InactiveUserProtectionMetadata",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Sticky~", "Notes~"],
+        name: "Clear-StickyNotes",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "OneDrive~", "Metadata~"],
+        name: "Clear-OneDriveMetadata",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Spotlight~", "Cache~"],
+        name: "Clear-SpotlightCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Font~", "Cache~"],
+        name: "Clear-FontCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Legacy~", "Icon~", "Cache~"],
+        name: "Clear-LegacyIconCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Game~", "Captures~"],
+        name: "Clear-GameCaptures",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Photos~", "Cache~"],
+        name: "Clear-PhotosCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Xbox~", "Cache~"],
+        name: "Clear-XboxCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Communication~", "Caches~"],
+        name: "Clear-CommunicationCaches",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Editor~", "History~"],
+        name: "Clear-EditorHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Git~", "Activity~"],
+        name: "Clear-GitActivity",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "SSH~", "State~"],
+        name: "Clear-SSHState",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Remote~", "Access~", "Logs~"],
+        name: "Clear-RemoteAccessLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Password~", "Manager~", "Caches~"],
+        name: "Clear-PasswordManagerCaches",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Game~", "Launcher~", "Logs~"],
+        name: "Clear-GameLauncherLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Adobe~", "Recent~"],
+        name: "Clear-AdobeRecent",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Office~", "Temp~", "Files~"],
+        name: "Clear-OfficeTempFiles",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Firewall~", "Log~"],
+        name: "Clear-FirewallLog",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Neighbor~", "Cache~"],
+        name: "Clear-NeighborCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "NetBIOS~", "Cache~"],
+        name: "Clear-NetBIOSCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Geolocation~", "Cache~"],
+        name: "Clear-GeolocationCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "VPN~", "Phonebooks~"],
+        name: "Clear-VPNPhonebooks",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Proxy~", "Cache~"],
+        name: "Clear-ProxyCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Cloud~", "Placeholders~"],
+        name: "Clear-CloudPlaceholders",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "BITS~", "Queue~"],
+        name: "Clear-BITSQueue",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Cellular~", "History~"],
+        name: "Clear-CellularHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Thumbnail~", "Cache~"],
+        name: "Clear-ThumbnailCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Notification~", "Database~"],
+        name: "Clear-NotificationDatabase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Branch~", "Cache~"],
+        name: "Clear-BranchCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Event~", "Transcript~"],
+        name: "Clear-EventTranscript",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Activities~", "Timeline~"],
+        name: "Clear-ActivitiesTimeline",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Rdp~", "Bitmap~", "Cache~"],
+        name: "Clear-RdpBitmapCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Servicing~", "Logs~"],
+        name: "Clear-ServicingLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Device~", "Install~", "Logs~"],
+        name: "Clear-DeviceInstallLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Usage~", "Trace~", "Logs~"],
+        name: "Clear-UsageTraceLogs",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Defender~", "History~"],
+        name: "Clear-DefenderHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "App~", "Launch~", "History~"],
+        name: "Clear-AppLaunchHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Office~", "Mru~"],
+        name: "Clear-OfficeMru",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Embedded~", "Web~", "Cache~"],
+        name: "Clear-EmbeddedWebCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "P2P~", "Update~", "Cache~"],
+        name: "Clear-P2PUpdateCache",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Reliability~", "History~"],
+        name: "Clear-ReliabilityHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Explorer~", "Search~", "History~"],
+        name: "Clear-ExplorerSearchHistory",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Search~", "Personalization~", "Data~"],
+        name: "Clear-SearchPersonalizationData",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Previous~", "Windows~", "Install~", "Erase~"],
+        name: "Invoke-PreviousWindowsInstallErase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Crash~", "Dump~", "Erase~"],
+        name: "Invoke-CrashDumpErase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "SQLite~", "WAL~", "Killer~"],
+        name: "Invoke-SQLiteWALKiller",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Recall~", "Database~"],
+        name: "Clear-RecallDatabase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Search~", "Index~"],
+        name: "Clear-SearchIndex",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Print~", "Spooler~"],
+        name: "Clear-PrintSpooler",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Unallocated~", "Space~", "Erase~"],
+        name: "Invoke-UnallocatedSpaceErase",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "SSD~", "Trim~"],
+        name: "Invoke-SSDTrim",
         frontend_module: Some("cleanup"),
         // Paid Privacy-Clean deep-sanitizer — the Pro sidecar ships the
         // Invoke-SSDTrim handler. Matches its Unallocated-Space-Erase /
@@ -1547,36 +1562,34 @@ const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Virtual~", "Memory~", "Purge~"],
+        name: "Invoke-VirtualMemoryPurge",
         frontend_module: Some("cleanup"),
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "Master~", "Privacy~", "Clean~"],
+        name: "Invoke-MasterPrivacyClean",
         frontend_module: None,
         backend_module: Some("privacy/cleanup"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Invoke~-", "7~", "Erase~"],
+        name: "Invoke-7Erase",
         frontend_module: None,
         backend_module: Some("core/utils"),
         tier: CommandTier::Free,
     },
     // Feature 1: MFT-resident + file-slack wipe. Paid + irreversible.
-    // "Clear-" prefix is AV-flagged (see strings-grep-forbidden.txt) so the
-    // full name must never appear contiguously in the Free binary.
+    // Implemented only in Pro.
     SensitiveCommand {
-        parts: &["Clear~-", "MFTResident~", "Slack~"],
+        name: "Clear-MFTResidentSlack",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
     },
     // Feature 3: live pagefile zero (paid destruct step; runs in Pro sidecar).
-    // Full name must never appear contiguously in the Free binary.
     SensitiveCommand {
-        parts: &["Invoke~-", "Pagefile~", "Zero~"],
+        name: "Invoke-PagefileZero",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
@@ -1587,30 +1600,29 @@ const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
         // create+mount+dismount are Pro-only (2026-07-10). Was mis-registered
         // Free here, which silently overrode the (also-paid) fallback match
         // arm for this command since sensitive_command() is checked first.
-        parts: &["Dismount~-", "All~", "Encryption~", "Volumes~"],
+        name: "Dismount-AllEncryptionVolumes",
         frontend_module: Some("vault"),
         backend_module: Some("vault/volumes"),
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Encryption~", "Keys~"],
+        name: "Clear-EncryptionKeys",
         frontend_module: Some("vault"),
         backend_module: Some("vault/volumes"),
-        // Pro-only per FEATURES.md (Vault surface) + strings-grep-forbidden.txt
-        // ("moved to Pro, absent from Free"); matches Dismount-AllEncryptionVolumes
+        // Pro-only per FEATURES.md (Vault surface); matches Dismount-AllEncryptionVolumes
         // above. Was mis-tiered Free.
         tier: CommandTier::Paid,
     },
     // Feature 5 — real crypto-erase (irreversible, paid, needsAdmin).
-    // Full names MUST NOT appear contiguously in the Free binary (strings-grep gate).
+    // Implemented only in Pro.
     SensitiveCommand {
-        parts: &["Destroy~-", "VeraCrypt~", "Header~"],
+        name: "Destroy-VeraCryptHeader",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
     },
     SensitiveCommand {
-        parts: &["Clear~-", "Bit~", "Locker~", "Key~", "Protectors~"],
+        name: "Clear-BitLockerKeyProtectors",
         frontend_module: None,
         backend_module: None,
         tier: CommandTier::Paid,
@@ -1624,7 +1636,7 @@ const SENSITIVE_COMMANDS: &[SensitiveCommand] = &[
 fn sensitive_command(command: &str) -> Option<&'static SensitiveCommand> {
     SENSITIVE_COMMANDS
         .iter()
-        .find(|entry| matches_parts(command, entry.parts))
+        .find(|entry| entry.name == command)
 }
 
 fn tier_label(tier: CommandTier) -> &'static str {
@@ -1697,9 +1709,9 @@ fn get_required_frontend_module(command: &str) -> Option<&'static str> {
         | "Get-LoggedInUsers"
         | "Invoke-CleanupClearAllUsers"
         | "Get-CleanupSummaryAllUsers"
-        // ── P3: activity-reduction prevention toggles (DN-09) ────
+        // ── P3: activity-reduction prevention toggles ────
         | "Get-ActivityReductionStatus"
-        | "Disable-AuditLogging" | "Enable-AuditLogging"
+        | "Enable-AuditLogging"
         | "Disable-ActivityMonitor" | "Enable-ActivityMonitor"
         | "Disable-AppCompatCache" | "Enable-AppCompatCache"
         | "Disable-UserAssistTracking" | "Enable-UserAssistTracking"
@@ -1710,7 +1722,7 @@ fn get_required_frontend_module(command: &str) -> Option<&'static str> {
         | "Disable-DiagnosticChannel" | "Enable-DiagnosticChannel"
         | "Disable-ReliabilityMonitor" | "Enable-ReliabilityMonitor"
         | "Disable-ErrorReporting" | "Enable-ErrorReporting"
-        | "Disable-ScriptBlockLogging" | "Enable-ScriptBlockLogging"
+        | "Enable-ScriptBlockLogging"
         | "Disable-TelemetryRunner" | "Enable-TelemetryRunner"
         | "Remove-AppHistoryTraces"
         // ── P3: auto-erase task cleanup (CL-03) ───────────────────
@@ -1799,6 +1811,8 @@ pub(crate) fn get_command_tier(command: &str) -> &'static str {
         // ── Vault/volumes create+mount+dismount (paid; stdin-based engine, Pro-Rust handler) ──
         "Mount-EncryptionVolume"
         | "Create-EncryptionVolume"
+        | "Set-EncryptionVolumePassword"
+        | "Test-EncryptionVolumePassword"
         | "Dismount-EncryptionVolume"
         | "Get-EncryptedBackupTargetStatus"
         | "Provision-EncryptedBackupTarget"
@@ -1949,7 +1963,7 @@ pub(crate) fn get_command_tier(command: &str) -> &'static str {
         // fallback-arm map from backend.rs and validates both, so this arm is
         // already covered — it's kept as a manual safety net in case the
         // SENSITIVE_COMMANDS lookup path ever changes, not a lint blind spot.
-        // Also registered in SENSITIVE_COMMANDS (tilde-split) above, which
+        // Also registered in SENSITIVE_COMMANDS above, which
         // catches it first via sensitive_command().
         | "Clear-MFTResidentSlack"
 
@@ -1962,8 +1976,8 @@ pub(crate) fn get_command_tier(command: &str) -> &'static str {
         // Belt-and-braces manual safety net: these arms ensure Paid tier
         // even if SENSITIVE_COMMANDS lookup changes; covered by
         // check-tier-drift.ts, not a lint gap.
-        // Full names NOT spelled out here to avoid contiguous strings in Free;
-        // the tilde-split SENSITIVE_COMMANDS entries catch them first.
+        // The crypto-erase IDs are classified by their SENSITIVE_COMMANDS
+        // entries, which are checked first.
         | "delete_vault_tpm_key"
 
             => "paid",
@@ -1988,7 +2002,7 @@ mod command_tier_tests {
             needs_admin: false,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         };
         let mut registry = vec![entry.clone()];
         insert_command_entries(&mut registry, vec![entry.clone(), entry.clone()]).unwrap();
@@ -2003,7 +2017,7 @@ mod command_tier_tests {
             needs_admin: true,
             irreversible: false,
             reduces_security: false,
-            defender_flagged: false,
+            pro_only: false,
         };
         let free = CommandEntry {
             tier: CommandTier::Free,
@@ -2038,13 +2052,9 @@ mod command_tier_tests {
     }
 
     #[test]
-    fn dismount_all_encryption_volumes_is_paid_without_a_contiguous_literal() {
-        // Regression test: this command is a strings-grep forbidden token
-        // (tools/strings-grep-forbidden.txt), so it must never sit as a
-        // contiguous literal in the match-arm fallback table, and its
-        // SENSITIVE_COMMANDS registry entry must classify it "paid" (it was
-        // previously mis-registered "free", silently overriding the — also
-        // paid — match-arm literal that used to exist here).
+    fn dismount_all_encryption_volumes_is_paid() {
+        // Regression test: its SENSITIVE_COMMANDS entry must classify it
+        // "paid" (it was previously mis-registered "free").
         assert_eq!(get_command_tier("Dismount-AllEncryptionVolumes"), "paid");
     }
 
@@ -2052,6 +2062,8 @@ mod command_tier_tests {
     fn sibling_encryption_volume_commands_stay_paid() {
         assert_eq!(get_command_tier("Mount-EncryptionVolume"), "paid");
         assert_eq!(get_command_tier("Create-EncryptionVolume"), "paid");
+        assert_eq!(get_command_tier("Set-EncryptionVolumePassword"), "paid");
+        assert_eq!(get_command_tier("Test-EncryptionVolumePassword"), "paid");
         assert_eq!(get_command_tier("Dismount-EncryptionVolume"), "paid");
         assert_eq!(get_command_tier("Get-EncryptedBackupTargetStatus"), "paid");
         assert_eq!(get_command_tier("Provision-EncryptedBackupTarget"), "paid");
@@ -2132,7 +2144,7 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
         return Some(module);
     }
 
-    if matches_parts(command, &["Dismount-~", "AllEncryption~", "Volumes~"]) {
+    if command == "Dismount-AllEncryptionVolumes" {
         return Some("vault/volumes");
     }
 
@@ -2322,10 +2334,8 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
         "Get-ConnectivityHistory" => Some("privacy/cleanup"),
         "Get-JumpLists" => Some("privacy/cleanup"),
         "Get-BrowserFootprints" => Some("privacy/cleanup"),
-        // Clear-BrowserFootprints is paid (Pro sidecar handler) — it must
-        // NOT appear as a contiguous literal in the Free binary (AV-clean
-        // strings gate). Tier + backend module + frontend gate are all
-        // supplied by its obfuscated SENSITIVE_COMMANDS entry instead.
+        // Clear-BrowserFootprints is paid (Pro sidecar handler); its tier,
+        // backend module and frontend gate come from SENSITIVE_COMMANDS.
         "Get-PrefetchFiles" => Some("privacy/cleanup"),
         "Get-ShadowCopies" => Some("privacy/cleanup"),
         "Get-NTFSJournals" => Some("privacy/cleanup"),
@@ -2855,9 +2865,8 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
             Some("tweaks/disk-cleanup-granular")
         }
 
-        // ── P3: Activity-reduction prevention toggles (DN-09) ─────
+        // ── P3: Activity-reduction prevention toggles ─────
         "Get-ActivityReductionStatus"
-        | "Disable-AuditLogging"
         | "Enable-AuditLogging"
         | "Disable-ActivityMonitor"
         | "Enable-ActivityMonitor"
@@ -2879,7 +2888,6 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
         | "Enable-ReliabilityMonitor"
         | "Disable-ErrorReporting"
         | "Enable-ErrorReporting"
-        | "Disable-ScriptBlockLogging"
         | "Enable-ScriptBlockLogging"
         | "Disable-TelemetryRunner"
         | "Enable-TelemetryRunner"
@@ -2895,6 +2903,8 @@ fn get_module_for_command(command: &str) -> Option<&'static str> {
         "Dismount-EncryptionVolume" => Some("vault/volumes"),
         "Open-EncryptionVolume" => Some("vault/volumes"),
         "Create-EncryptionVolume" => Some("vault/volumes"),
+        "Set-EncryptionVolumePassword" => Some("vault/volumes"),
+        "Test-EncryptionVolumePassword" => Some("vault/volumes"),
         "Create-DualVolume" => Some("vault/volumes"),
         "Create-StegoMp4" => Some("vault/volumes"),
         "Extract-StegoMp4" => Some("vault/volumes"),
@@ -3132,11 +3142,11 @@ pub fn list_all_commands() -> Vec<String> {
     .map(String::from)
     .collect();
 
-    commands.push(join_parts(&["Dismount-~", "AllEncryption~", "Volumes~"]));
+    commands.push(String::from("Dismount-AllEncryptionVolumes"));
     commands.extend(
         SENSITIVE_COMMANDS
             .iter()
-            .map(|entry| join_parts(entry.parts)),
+            .map(|entry| entry.name.to_string()),
     );
     commands
 }
@@ -3240,6 +3250,117 @@ fn privacy_shield_stop_succeeded(result: Option<&serde_json::Value>) -> bool {
     })
 }
 
+/// Persist a successful command's settings patch and, when this device is
+/// linked to Fleet, push the new posture snapshot to Pro now instead of waiting
+/// for the ~60 s apply loop. A local privacy or monitor change then reaches the
+/// Fleet console on Pro's next immediate check-in.
+fn persist_settings_sync_patch(inner_patch: serde_json::Value) {
+    // Write to BOTH ideal (user's intent) and current (OS actually changed)
+    let patch = serde_json::json!({
+        "ideal": inner_patch,
+        "current": inner_patch
+    });
+    if let Ok(saved) = settings::patch_settings(patch) {
+        if fleet_posture_push_wanted(&saved) {
+            schedule_fleet_posture_push();
+        }
+    }
+}
+
+/// Mirrors the apply loop's gate: an unlinked or unlicensed device must not
+/// start the Pro sidecar just because a local toggle changed.
+fn fleet_posture_push_wanted(saved: &settings::AppSettings) -> bool {
+    saved.app.fleet.enabled
+        && !saved.app.fleet.server_url.is_empty()
+        && license::require_service_feature("fleet").is_ok()
+}
+
+/// Coalesces bursts of toggles into at most one in-flight push plus one
+/// follow-up, so the last change is always delivered without an IPC per click.
+struct PostureSyncGate {
+    running: std::sync::atomic::AtomicBool,
+    again: std::sync::atomic::AtomicBool,
+}
+
+impl PostureSyncGate {
+    const fn new() -> Self {
+        Self {
+            running: std::sync::atomic::AtomicBool::new(false),
+            again: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Record a change; true when the caller must start the pusher.
+    fn request(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.again.store(true, SeqCst);
+        !self.running.swap(true, SeqCst)
+    }
+
+    /// Called by the pusher before each push; true when a push is owed.
+    fn take(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.again.swap(false, SeqCst) {
+            return true;
+        }
+        self.running.store(false, SeqCst);
+        // A change that raced the release above must not be stranded. Only
+        // the owner of `running` clears `again`, so a re-acquired owner always
+        // finds the pending request; if a new requester won ownership it has
+        // already started its own pusher.
+        if !self.again.load(SeqCst) || self.running.swap(true, SeqCst) {
+            return false;
+        }
+        self.again.swap(false, SeqCst)
+    }
+}
+
+static FLEET_POSTURE_SYNC: PostureSyncGate = PostureSyncGate::new();
+
+/// Fire-and-forget: failures are ignored because the periodic apply loop
+/// re-pushes the same snapshot and owns sidecar error reporting.
+fn schedule_fleet_posture_push() {
+    if !FLEET_POSTURE_SYNC.request() {
+        return;
+    }
+    tauri::async_runtime::spawn(async {
+        while FLEET_POSTURE_SYNC.take() {
+            let _ = crate::fleet_agent::fleet_update_posture_snapshot_typed().await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod fleet_posture_sync_tests {
+    use super::*;
+
+    #[test]
+    fn unlinked_device_never_pushes_posture() {
+        let mut saved = settings::create_default_settings();
+        saved.app.fleet.enabled = false;
+        saved.app.fleet.server_url = "https://fleet.example.invalid".into();
+        assert!(!fleet_posture_push_wanted(&saved));
+        saved.app.fleet.enabled = true;
+        saved.app.fleet.server_url.clear();
+        assert!(!fleet_posture_push_wanted(&saved));
+    }
+
+    #[test]
+    fn a_burst_of_changes_runs_one_pusher_and_delivers_the_last_change() {
+        let gate = PostureSyncGate::new();
+        assert!(gate.request(), "first change starts the pusher");
+        assert!(!gate.request(), "a change during a push does not start a second pusher");
+        assert!(!gate.request());
+        assert!(gate.take(), "the pusher owes a push");
+        assert!(!gate.take(), "coalesced changes need no further push");
+        assert!(gate.request(), "the pusher released ownership");
+        assert!(gate.take());
+        assert!(!gate.request(), "a change mid-push is queued for the running pusher");
+        assert!(gate.take(), "the queued change is pushed");
+        assert!(!gate.take());
+    }
+}
+
 fn get_settings_sync_patch(
     command: &str,
     params: &HashMap<String, String>,
@@ -3310,7 +3431,7 @@ fn get_settings_sync_patch(
             return None;
         }
     }
-    if matches_parts(command, &["Disable~-", "Windows~", "Defender~"]) {
+    if command == "Disable-WindowsDefender" {
         return Some(json!({"tweaks":{"security":{"defenderDisabled": true}}}));
     }
 
@@ -4550,7 +4671,9 @@ mod fleet_forensic_projection_tests {
         let prefix = script
             .strip_suffix("Invoke-BackendCommand")
             .expect("fixed collector entry point");
-        let fixture = r#"& { if (-not (Get-Command Get-WCWlanSnapshot -ErrorAction SilentlyContinue)) { throw 'WLAN helper is missing' }; function Get-WCWlanSnapshot { @{ InterfaceCount = 1; Interfaces = @('f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'); Profiles = @(@{ Name = 'synthetic'; InterfaceId = 'f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'; Flags = 0 }) } }; $script:keyRequests = 0; function Get-WCWlanKey { $script:keyRequests++; throw 'Fleet must not read WLAN credentials' }; $result = Get-FleetForensicProjection -Category wlan_profiles -FullDetail $true; if ($result.error -or $result.total -ne 1 -or $result.records[0].name -ne 'synthetic' -or $script:keyRequests -ne 0) { throw 'WLAN projection failed' }; 'fixture_passed' }"#;
+        // The fake adapter must be read even on a host without the WLAN service
+        // (CI runners), where the real not-installed check would short-circuit.
+        let fixture = r#"& { if (-not (Get-Command Get-WCWlanSnapshot -ErrorAction SilentlyContinue)) { throw 'WLAN helper is missing' }; function Test-WCWlanNotInstalled { $false }; function Get-WCWlanSnapshot { @{ InterfaceCount = 1; Interfaces = @('f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'); Profiles = @(@{ Name = 'synthetic'; InterfaceId = 'f2e4eb56-1b1a-4610-bf88-2ab291ef65c1'; Flags = 0 }) } }; $script:keyRequests = 0; function Get-WCWlanKey { $script:keyRequests++; throw 'Fleet must not read WLAN credentials' }; $result = Get-FleetForensicProjection -Category wlan_profiles -FullDetail $true; if ($result.error -or $result.total -ne 1 -or $result.records[0].name -ne 'synthetic' -or $script:keyRequests -ne 0) { throw 'WLAN projection failed' }; 'fixture_passed' }"#;
         let (mut command, _) = build_powershell_command();
         let mut child = command.spawn().expect("start PowerShell fixture");
         child
@@ -5114,6 +5237,9 @@ pub async fn run_backend_script(
     command: String,
     mut params: HashMap<String, String>,
 ) -> Result<serde_json::Value, String> {
+    // 3.7.0 rollout: policy-hidden trace wipes are refused here, not only hidden on screen.
+    // Fleet-origin calls use `run_backend_script_unlocked_with_origin`, which this does not cover.
+    crate::rollout_admin::require_backend_call_allowed(&command, &params)?;
     authorize_backend_script(&app, &command, &mut params).await?;
     if matches!(
         command.as_str(),
@@ -5126,8 +5252,9 @@ pub async fn run_backend_script(
             let _guard = crate::paths::acquire_shield_action_lock()?;
             let settings = crate::settings::read_settings()?;
             let start_profile = if command == "Start-PrivacyShield" {
-                crate::fleet_agent::require_single_interactive_shield_session()?;
-                Some(runtime.block_on(crate::fleet_agent::verify_local_shield_start_profile(&settings))?)
+                let profile = runtime.block_on(crate::fleet_agent::verify_local_shield_start_profile(&settings))?;
+                crate::fleet_agent::require_single_shield_session_for_start(profile)?;
+                Some(profile)
             } else { None };
             if let Some(profile) = start_profile {
                 let active = match profile {
@@ -5137,6 +5264,13 @@ pub async fn run_backend_script(
                 let delay = crate::fleet_agent::effective_shield_look_away_delay(&settings, active.map(|policy| policy.0))?;
                 set_shield_parameter(&mut params, "LookAwayDelaySeconds", delay.to_string());
                 enforce_shield_look_away_detection(&mut params, active.map(|policy| policy.1));
+                // Fleet-bound machines keep the detector's strict defaults; local ones use the saved profile.
+                crate::shield_sensitivity::apply_start_params(
+                    &mut params,
+                    settings.app.local_privacy_shield_sensitivity.as_ref(),
+                    settings.app.local_privacy_shield_look_away_delay_seconds,
+                    matches!(profile, LocalShieldStartProfile::FleetBound(_)),
+                );
                 if let Some(policy) = active {
                     set_shield_parameter(&mut params, "CaptureOnDevice", policy.2.to_string());
                     set_shield_parameter(&mut params, "CaptureOnMultiFace", policy.3.to_string());
@@ -6069,6 +6203,12 @@ async fn run_backend_script_inner(
         None
     };
     let machine_wide = effective_scope.is_some_and(|scope| scope.requires_elevation());
+    command_params::bind_native_params(
+        &command,
+        &mut params,
+        machine_wide,
+        crate::settings::read_settings,
+    )?;
     // Keep legacy command/CLI callers on the same service-owned availability
     // snapshot as the UI. A per-process PowerShell probe misses other sessions
     // and saved Fleet reservations. Failure must never mean every letter is free.
@@ -6261,11 +6401,7 @@ async fn run_backend_script_inner(
         }
         if let Ok(ref res) = result {
             if let Some(inner_patch) = get_settings_sync_patch(&command, &params, Some(res)) {
-                let patch = serde_json::json!({
-                    "ideal": inner_patch,
-                    "current": inner_patch
-                });
-                let _ = settings::patch_settings(patch);
+                persist_settings_sync_patch(inner_patch);
             }
             // Privacy Shield is dispatched through the paid sidecar and returns
             // from this branch before the local PowerShell-command handling
@@ -6317,6 +6453,12 @@ async fn run_backend_script_inner(
             );
             return Err(format!("Module '{}' is disabled", required_mod));
         }
+    }
+
+    // Polled by the dashboard: read in-process, after the same gates as the
+    // script it replaces, instead of starting a PowerShell host each time.
+    if let Some(status) = crate::dashboard_status::read(&command) {
+        return Ok(status);
     }
 
     // Determine which module(s) to load
@@ -6434,7 +6576,7 @@ async fn run_backend_script_inner(
         additional_modules.push_str("\n\n");
     } else if command == "Get-BrowserFootprints"
         || command == "Get-CleanupSummaryAllUsers"
-        || matches_parts(&command, &["Clear~-", "Browser~", "Footprints~"])
+        || command == "Clear-BrowserFootprints"
     {
         // Browser functions need security module for Get-InstalledBrowsers + BrowserMap
         additional_modules.push_str(&load_module("tweaks/security")?);
@@ -6490,7 +6632,15 @@ async fn run_backend_script_inner(
     );
 
     // Execute PowerShell via stdin (memory-only, never writes to disk)
-    let (mut cmd, ps_exe) = build_powershell_command();
+    let block_host = !POWERSHELL_BLOCK_REFUSED
+        .lock()
+        .map(|refused| refused.contains(&command))
+        .unwrap_or(true);
+    let (mut cmd, ps_exe) = if block_host {
+        build_powershell_block_command()
+    } else {
+        build_powershell_command()
+    };
 
     cmd.env("WINCMD_COMMAND", &command);
     #[cfg(feature = "amcache-snapshot-experimental")]
@@ -6560,19 +6710,39 @@ async fn run_backend_script_inner(
     if let Ok(exe_path) = std::env::current_exe() {
         cmd.env("WINCMD_EXE_PATH", exe_path);
     }
+    const BACKEND_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+    let deadline = timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT);
+    // Long-running scripts budget their own steps to finish inside this.
+    cmd.env("WINCMD_SCRIPT_DEADLINE_SECS", deadline.as_secs().to_string());
 
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
 
-    const BACKEND_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
-    let output = process::wait_for_script(
-        child,
-        full_script,
-        &command,
-        timeout_override.unwrap_or(BACKEND_SCRIPT_TIMEOUT),
-    )
-    .await?;
+    let mut output =
+        process::wait_for_script(child, full_script.clone(), &command, deadline).await?;
+    if block_host && powershell_block_not_started(&output) {
+        // The block was refused before any statement ran, so running the same
+        // script through the earlier host cannot apply anything twice.
+        crate::log_message(
+            "warn",
+            &format!("[Backend] Command '{command}' could not start as one script block; using the statement host."),
+        );
+        if let Ok(mut refused) = POWERSHELL_BLOCK_REFUSED.lock() {
+            refused.insert(command.clone());
+        }
+        let (mut statement_host, _) = build_powershell_command();
+        for (name, value) in cmd.get_envs() {
+            match value {
+                Some(value) => statement_host.env(name, value),
+                None => statement_host.env_remove(name),
+            };
+        }
+        let child = statement_host
+            .spawn()
+            .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
+        output = process::wait_for_script(child, full_script, &command, deadline).await?;
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -6697,12 +6867,7 @@ async fn run_backend_script_inner(
         .filter(|value| output.status.success() && !receipt::is_explicit_failure(value));
     if let Some(res) = successful_result {
         if let Some(inner_patch) = get_settings_sync_patch(&command, &params, Some(res)) {
-            // Write to BOTH ideal (user's intent) and current (OS actually changed)
-            let patch = serde_json::json!({
-                "ideal": inner_patch,
-                "current": inner_patch
-            });
-            let _ = settings::patch_settings(patch);
+            persist_settings_sync_patch(inner_patch);
         }
 
         // Auto-persist inventory snapshot after Get-AppInventory
@@ -6811,19 +6976,21 @@ fn context_shred_icon_value(app_exe: &std::path::Path) -> Result<String, String>
 /// than attaching file selection directly to the long-lived desktop process.
 /// The helper has an explicit asInvoker manifest and lives in Tauri's stable
 /// resources directory.
-/// During `tauri dev`, the helper is built beside the debug desktop executable
-/// instead. Keeping this resolution local avoids pointing a developer's
-/// Explorer verb at an old installed build (or at the elevated release EXE).
+/// During `tauri dev`, the helper is built in the Cargo debug directory, but the
+/// protected dev runner launches a staged copy of the desktop executable from
+/// ProgramData, so the build directory is checked when there is no sibling.
+/// Neither route points a developer's Explorer verb at an installed build.
 fn context_shred_helper_path_for_mode(
     app_exe: &std::path::Path,
     is_debug_build: bool,
+    debug_build_directory: &std::path::Path,
 ) -> Result<PathBuf, String> {
     let install_directory = app_exe
         .parent()
         .ok_or("Cannot determine the WinCommander install directory")?;
 
     // A development build must never reuse an installed/package resource. It
-    // has its own helper beside `wincommander-free.exe`, built by setup:dev.
+    // has its own helper, built by setup:dev.
     // Check this first: Tauri can leave resource folders from another build in
     // a target directory, and choosing one would make Explorer test stale code.
     if is_debug_build {
@@ -6831,9 +6998,14 @@ fn context_shred_helper_path_for_mode(
         if dev_helper.is_file() {
             return Ok(dev_helper);
         }
+        let built_helper = debug_build_directory.join(CONTEXT_SHRED_HELPER);
+        if built_helper.is_file() {
+            return Ok(built_helper);
+        }
         return Err(format!(
-            "WinCommander context-delete helper is missing: {}. Run `bun run build:context-shred:debug` before enabling the Explorer Delete integration.",
-            dev_helper.display()
+            "WinCommander context-delete helper is missing: {} and {}. Run `bun run build:context-shred:debug` before enabling the Explorer Delete integration.",
+            dev_helper.display(),
+            built_helper.display()
         ));
     }
 
@@ -6851,7 +7023,10 @@ fn context_shred_helper_path_for_mode(
 }
 
 fn context_shred_helper_path(app_exe: &std::path::Path) -> Result<PathBuf, String> {
-    context_shred_helper_path_for_mode(app_exe, cfg!(debug_assertions))
+    let debug_build_directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .with_file_name("target")
+        .join("debug");
+    context_shred_helper_path_for_mode(app_exe, cfg!(debug_assertions), &debug_build_directory)
 }
 
 #[cfg(test)]
@@ -6878,7 +7053,7 @@ mod context_shred_verb_tests {
         std::fs::write(&helper, b"helper").unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, false).unwrap(),
+            context_shred_helper_path_for_mode(&app, false, temporary.path()).unwrap(),
             helper
         );
     }
@@ -6904,7 +7079,25 @@ mod context_shred_verb_tests {
         std::fs::write(&helper, b"helper").unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, true).unwrap(),
+            context_shred_helper_path_for_mode(&app, true, &temporary.path().join("none")).unwrap(),
+            helper
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn context_shred_helper_is_found_in_the_build_directory_for_a_staged_app() {
+        let temporary = tempfile::tempdir().unwrap();
+        let staged = temporary.path().join("dev-fleet");
+        let build = temporary.path().join("debug");
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::create_dir(&build).unwrap();
+        let helper = build.join(CONTEXT_SHRED_HELPER);
+        std::fs::write(&helper, b"helper").unwrap();
+
+        assert_eq!(
+            context_shred_helper_path_for_mode(&staged.join("wincommander-free.exe"), true, &build)
+                .unwrap(),
             helper
         );
     }
@@ -6918,6 +7111,7 @@ mod context_shred_verb_tests {
         let resources = temporary.path().join("resources");
         std::fs::create_dir(&resources).unwrap();
         std::fs::write(&debug_helper, b"debug helper").unwrap();
+        let build = temporary.path().join("debug");
         std::fs::write(
             resources.join(CONTEXT_SHRED_HELPER),
             b"stale packaged helper",
@@ -6925,7 +7119,7 @@ mod context_shred_verb_tests {
         .unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, true).unwrap(),
+            context_shred_helper_path_for_mode(&app, true, &build).unwrap(),
             debug_helper
         );
     }
@@ -7428,7 +7622,7 @@ pub fn start_privacy_shield_if_enabled_on_launch(app: AppHandle) {
         // detector alive while its Tauri host is replaced. Reattach first:
         // without this the camera keeps detecting but no local alert reader
         // exists, which is indistinguishable to the user from a broken Shield.
-        if attach_privacy_shield_reader_to_active_detector(&app) {
+        if attach_privacy_shield_reader_to_active_detector(&app).await {
             return;
         }
 
@@ -7537,8 +7731,12 @@ mod shield_reattach_session_tests {
 
 /// Attach exactly one local event reader to the real detector process. The
 /// paid launcher PID is not reliable, so this always discovers Python itself.
-fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
-    let Some(pid) = find_running_privacy_shield_pid() else {
+async fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
+    let pid = tokio::task::spawn_blocking(find_running_privacy_shield_pid)
+        .await
+        .ok()
+        .flatten();
+    let Some(pid) = pid else {
         return false;
     };
     if SHIELD_READER_ACTIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -7562,7 +7760,7 @@ fn attach_privacy_shield_reader_to_active_detector(app: &AppHandle) -> bool {
 fn schedule_privacy_shield_reader_attach(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         for attempt in 0..30 {
-            if attach_privacy_shield_reader_to_active_detector(&app) {
+            if attach_privacy_shield_reader_to_active_detector(&app).await {
                 crate::flow_bridge::flow_trace(format!(
                     "shield-reader: attached to detector after {} ms",
                     attempt * 500
@@ -8513,14 +8711,32 @@ const FORCE_STOP_PRIVACY_SHIELD_SCRIPT: &str = r#"
                 $_.SessionId -eq $currentSessionId -and $_.CommandLine -match '(?:^|\s)--wc-privacy-shield(?=\s|$)'
             })
             foreach ($target in $targets) {
-                $verified = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $target.ProcessId) -ErrorAction Stop
-                if (-not $verified -or $verified.SessionId -ne $currentSessionId -or
-                    $verified.Name -notin @('python.exe', 'pythonw.exe') -or
-                    $verified.CommandLine -notmatch '(?:^|\s)--wc-privacy-shield(?=\s|$)') {
-                    throw 'Detector identity changed before stop'
+                # Open the handle first: while it is held Windows cannot reuse
+                # this PID, so the identity read below describes what Kill() ends.
+                $held = $null
+                $handle = $null
+                try {
+                    $held = Get-Process -Id $target.ProcessId -ErrorAction Stop
+                    $handle = $held.Handle
+                } catch {}
+                try {
+                    $verified = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $target.ProcessId) -ErrorAction Stop
+                    if (-not $handle) {
+                        # Gone is fine; still listed but not openable is unknown.
+                        if ($verified) { throw 'Detector identity unavailable' }
+                        continue
+                    }
+                    if ($held.HasExited) { continue }
+                    if (-not $verified -or $verified.SessionId -ne $currentSessionId -or
+                        $verified.Name -notin @('python.exe', 'pythonw.exe') -or
+                        $verified.CommandLine -notmatch '(?:^|\s)--wc-privacy-shield(?=\s|$)') {
+                        throw 'Detector identity changed before stop'
+                    }
+                    try { $held.Kill() } catch { if (-not $held.HasExited) { throw } }
+                    if (-not $held.WaitForExit(5000)) { throw 'Detector stop unconfirmed' }
+                } finally {
+                    if ($held -is [System.IDisposable]) { $held.Dispose() }
                 }
-                Stop-Process -Id $verified.ProcessId -Force -ErrorAction Stop
-                Wait-Process -Id $verified.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
             }
             $remaining = @(Get-CimInstance -ClassName Win32_Process `
                 -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction Stop | Where-Object {
@@ -8547,6 +8763,16 @@ mod shield_force_stop_safety_tests {
     use std::os::windows::process::CommandExt;
 
     fn run_fixture(include_local: bool, deny_stop: bool, cim_error: bool) -> std::process::Output {
+        run_fixture_with(include_local, deny_stop, cim_error, "")
+    }
+
+    /// `overrides` runs after the default mocks, to model a stale or reused PID.
+    fn run_fixture_with(
+        include_local: bool,
+        deny_stop: bool,
+        cim_error: bool,
+        overrides: &str,
+    ) -> std::process::Output {
         let fixture = format!(
             r#"
             $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -8563,18 +8789,29 @@ mod shield_force_stop_safety_tests {
               if ($Filter -match '^ProcessId=(\d+)$') {{ return @($global:items | Where-Object {{ $_.ProcessId -eq [int]$Matches[1] }}) }}
               return $global:items
             }}
-            function Stop-Process {{ [CmdletBinding()] param($Id,[switch]$Force)
-              if ({}) {{ throw 'access denied' }}
-              $global:stopped += $Id
-              $global:items = @($global:items | Where-Object {{ $_.ProcessId -ne $Id }})
+            $global:denied = {}
+            function Stop-Process {{ [CmdletBinding()] param($Id,[switch]$Force) throw 'stop must use the held handle' }}
+            function New-HeldProcess($Id) {{
+              $process = [pscustomobject]@{{ Id=$Id; Handle=1; HasExited=$false }}
+              $process | Add-Member ScriptMethod Kill {{
+                if ($global:denied) {{ throw 'access denied' }}
+                $victim = $this.Id
+                $global:stopped += $victim
+                $global:items = @($global:items | Where-Object {{ $_.ProcessId -ne $victim }})
+                $this.HasExited = $true
+              }}
+              $process | Add-Member ScriptMethod WaitForExit {{ param($Milliseconds) return $this.HasExited }}
+              return $process
             }}
-            function Wait-Process {{ [CmdletBinding()] param($Id,$Timeout) }}
+            function Get-Process {{ [CmdletBinding()] param($Id) return New-HeldProcess $Id }}
+            {}
             {}
             Write-Output ('selected:' + ($global:stopped -join ','))
         "#,
             if include_local { "$true" } else { "$false" },
             if cim_error { "$true" } else { "$false" },
             if deny_stop { "$true" } else { "$false" },
+            overrides,
             super::FORCE_STOP_PRIVACY_SHIELD_SCRIPT,
         );
         std::process::Command::new("powershell.exe")
@@ -8597,6 +8834,57 @@ mod shield_force_stop_safety_tests {
         let absent = run_fixture(false, false, false);
         assert!(absent.status.success());
         assert!(String::from_utf8_lossy(&absent.stdout).contains("selected:"));
+    }
+
+    fn stdout_of(result: &std::process::Output) -> String {
+        String::from_utf8_lossy(&result.stdout).into_owned()
+    }
+
+    #[test]
+    fn force_stop_never_ends_a_process_that_reused_the_listed_pid() {
+        // The listing saw a detector; by the time the handle is open the PID
+        // names something else.
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id)
+              $global:items = @([pscustomobject]@{ Name='python.exe'; SessionId=$sid; CommandLine='unrelated.py'; ProcessId=$Id })
+              return New-HeldProcess $Id
+            }
+        "#);
+        assert!(!result.status.success());
+        assert!(stdout_of(&result).contains("stop_unconfirmed"));
+        assert!(!stdout_of(&result).contains("selected:9002"));
+    }
+
+    #[test]
+    fn force_stop_accepts_a_detector_that_exited_before_its_handle_opened() {
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id)
+              $global:items = @($global:items | Where-Object { $_.ProcessId -ne $Id })
+              throw 'no such process'
+            }
+        "#);
+        assert!(result.status.success(), "{}", stdout_of(&result));
+        assert!(stdout_of(&result).contains("confirmed_stopped"));
+    }
+
+    #[test]
+    fn force_stop_refuses_a_listed_detector_without_a_handle() {
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id) return [pscustomobject]@{ Handle=$null } }
+        "#);
+        assert!(!result.status.success());
+        assert!(stdout_of(&result).contains("stop_unconfirmed"));
+    }
+
+    #[test]
+    fn force_stop_ignores_a_stale_marker_pointing_at_another_process() {
+        let result = run_fixture_with(false, false, false, r#"
+            function Test-Path { [CmdletBinding()] param($LiteralPath) return $true }
+            function Get-Content { [CmdletBinding()] param($LiteralPath,[switch]$Raw) return '9001' }
+            function Remove-Item { [CmdletBinding()] param($LiteralPath,[switch]$Force) throw 'stale marker is not ours to remove here' }
+        "#);
+        assert!(result.status.success(), "{}", stdout_of(&result));
+        assert_eq!(stdout_of(&result).lines().last().map(str::trim), Some("selected:"));
     }
 
     #[test]
@@ -9008,7 +9296,7 @@ pub async fn run_bleachbit_clean(
 // skipped. System Cleaner and the app-removal step are special-cased
 // because they're not regular `run_backend_script` commands.
 
-use crate::action_steps::{DestructGroup, DestructStepDef, DESTRUCT_STEPS};
+use crate::lockdown_steps::{DestructGroup, DestructStepDef, DESTRUCT_STEPS};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DestructStep {
@@ -9211,8 +9499,8 @@ async fn run_destruct_step(
             Ok(())
         } else {
             let mut failures = Vec::new();
-            let mft_command = join_parts(&["Clear-MFT~", "Resident~", "Slack~"]);
-            let erase_command = join_parts(&["Invoke-~", "7Erase~"]);
+            let mft_command = String::from("Clear-MFTResidentSlack");
+            let erase_command = String::from("Invoke-7Erase");
             for path in &paths {
                 if wipe_mft_slack {
                     let mft_result = crate::sidecar::dispatch_paid_command(
@@ -9598,7 +9886,7 @@ async fn full_lockdown_with_plan(
     //                       never overlap two paid invocations on the
     //                       same pipe; that's correct, this just lets
     //                       free + paid run alongside each other.
-    //   Phase 2 (serial): Privacy Clean deep erasers (cipher /w, SSD
+    //   Phase 2 (serial): Privacy Clean deep erasers (free-space overwrite, SSD
     //                     TRIM, virtual-memory purge). They contend for
     //                     the same disk-free-space surface and saturate
     //                     I/O; running them in parallel would just
@@ -9686,8 +9974,8 @@ async fn full_lockdown_with_plan(
     // Phase 2 — only runs if user opted in to `include_app`. Hands off
     // to the existing lockdown() which spawns a detached
     // PowerShell that waits for the app to exit, then multi-pass-clears
-    // %APPDATA%, runs the NSIS uninstaller, and clears registry
-    // footprints. lockdown doesn't return (the app exits).
+    // WinCommander's data folders, and clears registry footprints.
+    // lockdown doesn't return (the app exits).
     let include_app = match DESTRUCT_STEPS.iter().find(|s| s.id == "include_app") {
         Some(def) => is_step_enabled(def),
         None => true,
@@ -9836,7 +10124,7 @@ async fn run_configured_destruct_steps(
     emit_destruct_summary(app, &outcomes, license_warning.as_deref());
 }
 
-/// Lockdown: deactivate license (optional), erase app data/registry, run uninstaller, exit.
+/// Lockdown: deactivate license (optional), erase app data/registry, exit.
 ///
 /// Top-level callers (CalculatorGate destroy PIN, distress phrase, dead-man's switch) hit this
 /// command directly, so it runs the FULL configured destruct cascade before the app-removal
@@ -9887,7 +10175,7 @@ async fn lockdown_impl_with_config(
     plan: crate::authz::LockdownPlanSnapshot,
 ) -> Result<(), String> {
     // Explicit opt-in gate — mirrors the check in full_lockdown. Covers all
-    // direct callers: inactivity_timer (dead-man's switch) and the destroy
+    // direct callers: dead_mans_switch (dead-man's switch) and the destroy
     // PIN. Refuse before any destructive work if the user hasn't opted in.
     if plan.self_destruct.enabled != Some(true) {
         crate::log_message(
@@ -9911,6 +10199,15 @@ async fn lockdown_impl_with_config(
     // KT: run the destruct cascade ONLY for top-level triggers. full_lockdown
     // already ran it before delegating here for app removal — re-running would
     // double-execute every cleaner (slow + duplicate progress events).
+    // The saved hosts are the only RDP credentials the removal script may delete.
+    let rdp_hosts = match settings::read_settings() {
+        Ok(s) => app_removal::credential_hosts(&s.app.rdp_nodes),
+        Err(e) => {
+            crate::log_message("warn", &format!("[Lockdown] saved RDP hosts unreadable, their logins stay: {e}"));
+            Vec::new()
+        }
+    };
+
     if run_destruct_steps {
         crate::log_message(
             "warn",
@@ -9928,184 +10225,11 @@ async fn lockdown_impl_with_config(
         let _ = crate::license::deactivate_license_internal().await;
     }
 
-    let exe_path = std::env::current_exe().map_err(|e| format!("Could not get exe path: {}", e))?;
-    let exe_dir = exe_path
-        .parent()
-        .ok_or("Could not get exe directory")?
-        .to_string_lossy()
-        .to_string();
-    let current_pid = std::process::id();
-
-    // Escape single-quotes for PowerShell string literals
-    let exe_dir_ps = exe_dir.replace('\'', "''");
-
-    let shutdown_cmd = if shutdown_system {
-        "shutdown /s /t 5"
-    } else {
-        ""
-    };
-
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$pid = {pid}
-
-# WAITING FOR APP EXIT BEFORE DESTRUCTION
-$timeout = 10
-while ((Get-Process -Id $pid -ErrorAction SilentlyContinue) -and ($timeout -gt 0)) {{
-    Start-Sleep -Seconds 1
-    $timeout--
-}}
-Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
-
-# STANDALONE SECURE ERASE (Injected because app modules are about to be deleted)
-function Invoke-WcDirectErase {{
-    param([string]$Path)
-    if (!(Test-Path $Path)) {{ return }}
-    try {{
-        $file = Get-Item -LiteralPath $Path -Force
-        if ($file.PSIsContainer) {{
-            Get-ChildItem -LiteralPath $Path -Recurse -Force | Where-Object {{ -not $_.PSIsContainer }} | ForEach-Object {{ Invoke-WcDirectErase -Path $_.FullName }}
-            $guid = [Guid]::NewGuid().ToString()
-            Rename-Item -LiteralPath $Path -NewName $guid -Force
-            Remove-Item -LiteralPath (Join-Path (Split-Path $Path) $guid) -Recurse -Force
-        }} else {{
-            $size = $file.Length
-            $stream = [System.IO.File]::Open($Path, 'Open', 'Write', 'None')
-            $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-            for ($i = 0; $i -lt 7; $i++) {{
-                $buffer = New-Object byte[] 65536
-                $written = 0
-                while ($written -lt $size) {{
-                    $toWrite = [Math]::Min($buffer.Length, $size - $written)
-                    $rng.GetBytes($buffer)
-                    $stream.Write($buffer, 0, $toWrite)
-                    $written += $toWrite
-                }}
-                $stream.Position = 0
-            }}
-            $stream.Close()
-            $guid = [Guid]::NewGuid().ToString()
-            Rename-Item -LiteralPath $Path -NewName $guid -Force
-            Remove-Item -LiteralPath (Join-Path (Split-Path $Path) $guid) -Force
-        }}
-    }} catch {{ Remove-Item -LiteralPath $Path -Recurse -Force }}
-}}
-
-# Run NSIS silent uninstaller if present
-# NSIS re-spawns itself from %TEMP% then exits; -Wait only waits for the stub.
-# Poll until the re-spawned child (Au_.tmp) also finishes, then continue.
-$uninstallers = @(
-    "$env:LOCALAPPDATA\Programs\WinCommander\Uninstall WinCommander.exe",
-    "$env:ProgramFiles\WinCommander\Uninstall WinCommander.exe",
-    "$env:ProgramFiles(x86)\WinCommander\Uninstall WinCommander.exe",
-    "{exe_dir}\Uninstall WinCommander.exe"
-)
-foreach ($u in $uninstallers) {{
-    if (Test-Path $u) {{
-        Start-Process -FilePath $u -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue
-        # Wait for NSIS child (Au_.tmp) to finish — up to 60 s
-        $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline) {{
-            $running = Get-Process -ErrorAction SilentlyContinue | Where-Object {{
-                try {{ $_.MainModule.FileName -like '*\Au_.tmp' }} catch {{ $false }}
-            }}
-            if (-not $running) {{ break }}
-            Start-Sleep -Milliseconds 500
-        }}
-        break
-    }}
-}}
-
-# Erase app data directories securely. %ProgramData% now holds the per-machine
-# license cache, PIN hashes, encrypted settings + the extracted Pro sidecar, so
-# it MUST be wiped first or the crown jewels survive a "destroy".
-Invoke-WcDirectErase -Path "$env:ProgramData\WinCommander"
-Invoke-WcDirectErase -Path "$env:APPDATA\WinCommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\WinCommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\com.servalabs.wincommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\Programs\WinCommander"
-
-# Erase registry footprint (HKCU)
-# Context menu entries — use reg.exe because PowerShell's Remove-Item treats the
-# literal '*' in the key path as a wildcard and silently fails to find the key.
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\Background\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderSafePaste" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\Background\shell\WinCommanderSafePaste" /f 2>$null
-Remove-Item -Path 'HKCU:\Software\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\com.servalabs.wincommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-# Protocol handlers
-Get-ChildItem 'HKCU:\Software\Classes' -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '*WinCommander*' }} | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-# Erase registry footprint (HKLM — requires admin, fails silently otherwise)
-Remove-Item -Path 'HKLM:\Software\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-
-# Remove scheduled tasks created by the app
-Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like '*WinCommander*' -or $_.TaskName -like '*WC-*' -or $_.TaskName -eq 'System Update Service' -or $_.TaskName -like 'System_AutoErase_*' -or $_.TaskName -like 'System_SSDSanitize_*' -or $_.TaskName -like 'System_BtGet_*' }} | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
-
-# Remove firewall rules created by the app
-Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayName -like '*WC-*' -or $_.DisplayName -like '*WinCommander*' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-
-# Clear ONLY the credentials the app created: RDP auto-login entries saved by
-# set_rdp_credentials as `TERMSRV/<host>`. Scoped to TERMSRV/* so a panic wipe
-# never deletes the user's unrelated stored credentials (mapped drives, work
-# accounts, other apps) — those are not ours to destroy.
-$creds = cmdkey /list 2>&1
-$creds | Select-String 'Target:' | ForEach-Object {{
-    if ($_ -like '*TERMSRV/*') {{
-        $t = ($_ -replace '.*Target:\s*','').Trim()
-        if ($t) {{ cmdkey /delete:$t 2>&1 | Out-Null }}
-    }}
-}}
-
-# Schedule forced removal of install directory and potential shutdown
-$exeDir = '{exe_dir}'
-$batchPath = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'destruct_' + [System.IO.Path]::GetRandomFileName() + '.bat')
-$batchContent = "@echo off`r`n" +
-                "timeout /t 8 /nobreak >nul`r`n" +
-                "mkdir `"%TEMP%\empty_wc`" 2>nul`r`n" +
-                "if exist `"$exeDir`" robocopy `"%TEMP%\empty_wc`" `"$exeDir`" /MIR /NFL /NDL /NJH /NJS >nul 2>&1`r`n" +
-                "if exist `"$exeDir`" rd /S /Q `"$exeDir`" >nul 2>&1`r`n" +
-                "rd /S /Q `"%TEMP%\empty_wc`" >nul 2>&1`r`n" +
-                "{shutdown_cmd}`r`n" +
-                "del `"%~f0`""
-
-[System.IO.File]::WriteAllText($batchPath, $batchContent)
-Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"$batchPath`"" -WindowStyle Hidden
-"#,
-        pid = current_pid,
-        exe_dir = exe_dir_ps,
-        shutdown_cmd = shutdown_cmd
-    );
-
-    let (mut cmd, ps_exe) = build_powershell_command();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(script.as_bytes())
-            .map_err(|e| format!("Failed to write lockdown script: {}", e))?;
-        // stdin dropped here → EOF sent to PowerShell
-    }
-
-    // Detach stdout/stderr so the child doesn't block on full pipe buffers
-    child.stdout.take();
-    child.stderr.take();
-
-    // Fire-and-forget the cleanup — exit immediately so the batch can delete files
-    drop(child);
+    app_removal::launch(rdp_hosts, shutdown_system)
+        .await
+        .inspect_err(|e| {
+            crate::log_message("error", &format!("[Lockdown] app removal not started: {e}"));
+        })?;
     app.exit(0);
     Ok(())
 }
@@ -10120,6 +10244,8 @@ mod everything_startup;
 mod everything_privacy;
 #[path = "backend/everything_results.rs"]
 mod everything_results;
+#[path = "backend/file_index_search.rs"]
+pub(crate) mod file_index_search;
 
 pub(crate) fn start_filename_search() {
     #[cfg(windows)]
@@ -10181,6 +10307,10 @@ fn get_file_icon_data_sync(path: &str) -> Result<Option<String>, String> {
     if !policy.allows(std::path::Path::new(path), observe_search_volume) {
         return Ok(None);
     }
+    let cache_key = icon_cache::cache_key_for_file(std::path::Path::new(path));
+    if let Some(icon) = cache_key.as_deref().and_then(icon_cache::lookup) {
+        return Ok(Some(icon));
+    }
     let script = r#"
 $p = [Console]::In.ReadToEnd()
 $p = $p.Trim()
@@ -10234,7 +10364,11 @@ $icon.Dispose()
     {
         Ok(None)
     } else {
-        Ok(Some(format!("data:image/png;base64,{encoded}")))
+        let icon = format!("data:image/png;base64,{encoded}");
+        if let Some(key) = cache_key {
+            icon_cache::store(key, icon.clone());
+        }
+        Ok(Some(icon))
     }
 }
 
@@ -10586,6 +10720,11 @@ pub async fn search_everything(
     .map_err(|_| "Search privacy check failed.".to_string())??;
 
     let Some(es_exe_path) = locate_es_exe() else {
+        // A refused (or absent) es.exe in an elevated app is not "not installed".
+        #[cfg(windows)]
+        if crate::process_privileges::current_process_elevation() != Ok(false) {
+            return Err(everything_engine::ELEVATED_ES_REFUSED.to_string());
+        }
         return Err(
             "Search engine not installed. Install it from the Packages panel and try again."
                 .to_string(),
@@ -10754,7 +10893,7 @@ fn locate_es_exe_uncached() -> Option<std::path::PathBuf> {
 
     candidate_paths
         .iter()
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && es_candidate_allowed(p))
         .cloned()
         .or_else(|| {
             // Last resort: check %PATH% via `where`
@@ -10776,7 +10915,22 @@ fn locate_es_exe_uncached() -> Option<std::path::PathBuf> {
                 })
         })
         .or_else(resolve_command_via_powershell_es)
-        .filter(|path| path.is_file())
+        .filter(|path| path.is_file() && es_candidate_allowed(path))
+}
+
+/// Elevated: skip user-writable copies (C:\Tools, LocalAppData, PATH, …)
+/// so an administrator-only install is found; each spawn re-checks.
+fn es_candidate_allowed(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        crate::process_privileges::current_process_elevation() == Ok(false)
+            || everything_startup::verify_for_elevated_spawn(path).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 #[cfg(test)]

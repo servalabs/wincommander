@@ -119,6 +119,7 @@ pub(super) fn reconcile(
         if inspect_path(&config.index_dir)?.identity != shard.volume.identity {
             return Err("Private index is unavailable.".into());
         }
+        super::budget::record_private_size(&shard.volume.identity, &config.index_dir);
         let engine = SearchEngine::open_existing_with_policy(config, policy(shard))
             .map_err(|_| "The read-only private index is unavailable.")?;
         let count = engine
@@ -128,11 +129,26 @@ pub(super) fn reconcile(
         return Ok((count, true));
     }
     ensure_directory(shard, &config.index_dir)?;
-    let engine = SearchEngine::open_with_policy(config, policy(shard))
-        .map_err(|_| "Private index could not be opened.")?;
+    let index_dir = config.index_dir.clone();
+    let open = || -> Result<SearchEngine, String> {
+        let engine = SearchEngine::open_with_policy(config.clone(), policy(shard))
+            .map_err(|_| "Private index could not be opened.")?;
+        engine.set_budget(super::budget::private_budget(&shard.volume.identity));
+        Ok(engine)
+    };
+    let mut engine = open()?;
+    if engine.needs_budget_rebuild() {
+        // Over budget even after cleanup: rebuild instead of running over.
+        drop(engine);
+        remove_index_dir(shard, device)?;
+        ensure_directory(shard, &index_dir)?;
+        engine = open()?;
+    }
     let report = engine
         .reconcile_sync(cancel, 128)
         .map_err(|_| "Private index update failed; retry or rebuild it.")?;
+    drop(engine);
+    super::budget::record_private_size(&shard.volume.identity, &index_dir);
     verify(shard)?;
     Ok((report.indexed_docs, report.complete))
 }
@@ -193,6 +209,13 @@ pub(super) fn rebuild(shard: &PrivateShard, device: &str) -> Result<(), String> 
     if shard.volume.read_only {
         return Err("A read-only private volume cannot be rebuilt.".into());
     }
+    remove_index_dir(shard, device)?;
+    super::budget::record_private_size(&shard.volume.identity, &index_dir(shard, device));
+    verify(shard)
+}
+
+/// Caller holds the volume operation guard.
+fn remove_index_dir(shard: &PrivateShard, device: &str) -> Result<(), String> {
     let dir = index_dir(shard, device);
     if dir.exists() {
         if inspect_path(&dir)?.identity != shard.volume.identity {
@@ -201,7 +224,7 @@ pub(super) fn rebuild(shard: &PrivateShard, device: &str) -> Result<(), String> 
         std::fs::remove_dir_all(&dir)
             .map_err(|_| "Private index rebuild could not remove the old index.")?;
     }
-    verify(shard)
+    Ok(())
 }
 
 #[cfg(test)]

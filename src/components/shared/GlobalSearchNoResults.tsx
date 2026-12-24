@@ -2,7 +2,8 @@ import { Icon } from "@/components/ui/bp";
 import { useMemo, useCallback } from "react";
 import { getSidebarManifests, type PanelId } from "../../types/panels";
 import { ALL_TOGGLES } from "../../registry";
-import { getToggleVisibility, resolveToggleText } from "../../types/toggles";
+import { resolveToggleText } from "../../types/toggles";
+import { isToggleRowVisible } from "../../lib/toggleAudience";
 import useVisibility from "../../hooks/useVisibility";
 
 interface GlobalSearchNoResultsProps {
@@ -34,7 +35,7 @@ export default function GlobalSearchNoResults({ searchQuery, currentPanelId }: G
 
     // 2. Check toggles
     ALL_TOGGLES.forEach(t => {
-      if (!visibility.isVisible(getToggleVisibility(t, visibility.profiles))) return;
+      if (!isToggleRowVisible(t, visibility)) return;
       // Map domain to PanelId
       let panelId: PanelId = 'dashboard';
       if (t.domain === 'privacy') panelId = 'privacy';

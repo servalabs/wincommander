@@ -12,13 +12,11 @@ pub enum BackendDispatchPolicy {
 }
 
 fn is_internal_lockdown_command(command: &str) -> bool {
-    let local_user_removal =
-        wincmd_shared::command_strings::join_parts(&["Remove~-", "Local~", "Users~"]);
     command == "run_destruct_step"
-        || command == local_user_removal
         || matches!(
             command,
-            "Destroy-VeraCryptHeader"
+            "Remove-LocalUsers"
+                | "Destroy-VeraCryptHeader"
                 | "Clear-BitLockerKeyProtectors"
                 | "Invoke-7Wipe"
                 | "Clear-MFTResidentSlack"
