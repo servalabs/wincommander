@@ -76,8 +76,30 @@ pub(super) fn with_engine<T>(
             })?
     };
     #[cfg(not(all(windows, feature = "experimental-encrypted-search")))]
-    let engine = SearchEngine::open_with_policy(config.clone(), policy)
-        .map_err(|e| e.to_string())?;
+    let engine = {
+        let open = || {
+            let engine = SearchEngine::open_with_policy(config.clone(), policy.clone())
+                .map_err(|e| e.to_string())?;
+            engine.set_budget(super::budget::main_budget());
+            Ok::<_, String>(engine)
+        };
+        let engine = open()?;
+        if engine.needs_budget_rebuild() {
+            // Over budget even after cleanup (an older build's index): rebuild, never run over.
+            engine.stop();
+            drop(engine);
+            std::fs::remove_dir_all(&config.index_dir)
+                .map_err(|_| "Oversized index could not be removed; rebuild stopped.")?;
+            std::fs::create_dir_all(&config.index_dir)
+                .map_err(|_| "Cannot create the ordinary search index.")?;
+            crate::paths::harden_dir_acl(&config.index_dir);
+            open()?
+        } else {
+            engine
+        }
+    };
+    #[cfg(all(windows, feature = "experimental-encrypted-search"))]
+    engine.set_budget(super::budget::main_budget());
     // Restore freshly read policy after any ordinary schema migration.
     super::prepare(false)?;
     #[cfg(not(all(windows, feature = "experimental-encrypted-search")))]

@@ -427,6 +427,10 @@ pub struct AppPreferences {
     /// Independent user preference; never overwritten by a Fleet Shield epoch.
     #[serde(default)]
     pub local_privacy_shield_look_away_delay_seconds: Option<u32>,
+    /// Local look-away sensitivity profile; supersedes the legacy delay above and
+    /// is never touched by a Fleet epoch. Absent means Balanced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_privacy_shield_sensitivity: Option<crate::shield_sensitivity::LocalShieldSensitivity>,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default)]
@@ -760,6 +764,18 @@ pub struct FileSearchSettings {
         alias = "result_limit"
     )]
     pub result_limit: u32,
+    /// Hard on-disk budget for all content indexes; 0 = default (2 GiB), minimum 512 MiB,
+    /// no maximum (free disk space is the only blocker). Local only (not a Fleet policy).
+    #[serde(default, rename = "maxIndexBytes")]
+    pub max_index_bytes: u64,
+    /// The budget for which the user chose "keep"; the full-index prompt stays quiet until
+    /// the index has room again and fills up once more. 0 = no decision recorded.
+    #[serde(default, rename = "indexCapAckBytes")]
+    pub index_cap_ack_bytes: u64,
+    /// Highest built-in exclusion set already merged into `exclusions`, so entries
+    /// the user later removes stay removed.
+    #[serde(default, rename = "exclusionDefaultsVersion")]
+    pub exclusion_defaults_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,6 +798,9 @@ impl Default for FileSearchSettings {
             initialized: false,
             private_roots: Vec::new(),
             result_limit: default_file_search_result_limit(),
+            max_index_bytes: 0,
+            index_cap_ack_bytes: 0,
+            exclusion_defaults_version: 0,
         }
     }
 }
@@ -1039,6 +1058,7 @@ impl Default for AppPreferences {
     fn default() -> Self {
         Self {
             local_privacy_shield_look_away_delay_seconds: None,
+            local_privacy_shield_sensitivity: None,
             theme: default_theme(),
             first_run_complete: false,
             has_seen_mandatory_tour: false,

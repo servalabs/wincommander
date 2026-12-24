@@ -129,13 +129,18 @@ fn validate(current: &AppSettings, candidate: &AppSettings) -> Result<(), String
     {
         return Err("Local look-away delay must be between 0 and 300 seconds".into());
     }
+    if let Some(sensitivity) = &candidate.app.local_privacy_shield_sensitivity {
+        crate::shield_sensitivity::validate(sensitivity)?;
+    }
     if current
         .app
         .fleet
         .privacy_shield_policy_transaction
         .is_some()
-        && current.app.local_privacy_shield_look_away_delay_seconds
+        && (current.app.local_privacy_shield_look_away_delay_seconds
             != candidate.app.local_privacy_shield_look_away_delay_seconds
+            || current.app.local_privacy_shield_sensitivity
+                != candidate.app.local_privacy_shield_sensitivity)
     {
         return Err(
             "Local look-away preference cannot change while Shield policy is transitioning".into(),

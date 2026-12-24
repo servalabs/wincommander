@@ -40,7 +40,10 @@ use crate::types::{ContentHit, ContentQuery, DocId, DocProps, FileMeta, MatchKin
 /// N digits matches. Existing installs re-index once to backfill the new
 /// prefix postings for already-extracted documents.
 // v7: nanosecond modification stamps support bounded incremental reconciliation.
-const SCHEMA_VERSION: &str = "7";
+// v8: `body` is indexed only; a short stored `preview` (plus `body_len`) serves
+// snippets and previews. Existing installs rebuild once, which also reclaims
+// dead segments written by older builds.
+const SCHEMA_VERSION: &str = "8";
 const SCHEMA_VERSION_FILE: &str = "schema.version";
 
 /// Wraps a tantivy `Index` with typed field handles.
@@ -63,6 +66,11 @@ pub struct ContentIndex {
     pub f_tags: tantivy::schema::Field,
     pub f_doc_title: tantivy::schema::Field,
     pub(crate) f_revision_ns: tantivy::schema::Field,
+    /// Stored prefix of the body (`limits::PREVIEW_MAX_BYTES`); the body itself is not stored.
+    pub f_preview: tantivy::schema::Field,
+    /// Byte length of the full indexed body, to tell whether `preview` is complete.
+    pub f_body_len: tantivy::schema::Field,
+    pub(crate) budget: std::sync::Mutex<Option<std::sync::Arc<crate::budget::BudgetRuntime>>>,
     pub(crate) dir: PathBuf,
     /// Set only for an ordinary writable index; encrypted layouts are never swept.
     pub(crate) sweep_dir: Option<PathBuf>,
@@ -157,12 +165,20 @@ impl ContentIndex {
         // fallback path, mirroring mtime.
         let f_size = sb.add_u64_field("size", INDEXED | STORED | FAST);
         let f_title = sb.add_text_field("title", code_text.clone());
-        let f_body = sb.add_text_field("body", code_text.clone());
+        // Full text is searchable but not stored: the stored copy was ~65% of the index.
+        let body_indexed = TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default()
+                .set_tokenizer(CODE_TOKENIZER)
+                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        );
+        let f_body = sb.add_text_field("body", body_indexed);
         let f_name_lc = sb.add_text_field("name_lc", raw_lc_text);
         let f_author = sb.add_text_field("author", code_text.clone());
         let f_tags = sb.add_text_field("tags", code_text.clone());
         let f_doc_title = sb.add_text_field("doc_title", code_text);
         let f_revision_ns = sb.add_u64_field("revision_ns", STORED);
+        let f_preview = sb.add_text_field("preview", TextOptions::default().set_stored());
+        let f_body_len = sb.add_u64_field("body_len", STORED);
         let schema = sb.build();
 
         let open_plain = || -> Result<Index> {
@@ -238,6 +254,9 @@ impl ContentIndex {
             f_tags,
             f_doc_title,
             f_revision_ns,
+            f_preview,
+            f_body_len,
+            budget: Default::default(),
             dir: dir.to_path_buf(),
             sweep_dir: (protected.is_none() && !read_only).then(|| dir.to_path_buf()),
             swept: Default::default(),
@@ -247,9 +266,12 @@ impl ContentIndex {
         Ok(this)
     }
 
-    /// Acquire an `IndexWriter` with a 50 MB heap.
+    /// Acquire an `IndexWriter`: two indexing threads and a 50 MB heap, or one thread
+    /// and the minimum heap under a small budget (each flush writes a segment).
     pub fn writer(&self) -> Result<IndexWriter> {
-        let writer = self.index.writer(50_000_000)?;
+        let small_budget = self.budget_runtime().is_some_and(|rt| rt.cap() < 256 << 20);
+        let (threads, heap) = if small_budget { (1, 15_000_000) } else { (2, 50_000_000) };
+        let writer = self.index.writer_with_num_threads(threads, heap)?;
         self.prepare_writer(&writer);
         Ok(writer)
     }
@@ -285,6 +307,13 @@ impl ContentIndex {
         props: &DocProps,
         revision_ns: u64,
     ) -> Result<()> {
+        // A full budget refuses new files before anything is deleted or added.
+        let body = crate::limits::char_prefix(body, crate::limits::body_cap(&meta.ext));
+        let preview = crate::limits::char_prefix(body, crate::limits::PREVIEW_MAX_BYTES);
+        let growth = crate::budget::estimate_growth(body.len(), preview.len());
+        if !self.admit(meta.doc_id, growth) {
+            return Ok(());
+        }
         // Persist the extraction's observed stamp, never a newer unextracted revision.
         let term = tantivy::Term::from_field_u64(self.f_doc_id, meta.doc_id);
         writer.delete_term(term);
@@ -305,6 +334,8 @@ impl ContentIndex {
             self.f_size      => meta.size,
             self.f_title     => title,
             self.f_body      => body,
+            self.f_preview   => preview,
+            self.f_body_len  => body.len() as u64,
             // Analyzer lowercases; feed the raw name.
             self.f_name_lc   => meta.name.as_str(),
             // Empty strings are fine to index — most files have no metadata.
@@ -313,6 +344,10 @@ impl ContentIndex {
             self.f_doc_title => props.doc_title.as_str(),
             self.f_revision_ns => revision_ns,
         ))?;
+        // Queued data must reach disk before the estimate outgrows the headroom.
+        if self.note_pending(crate::budget::estimate_growth(body.len(), preview.len())) {
+            self.commit(writer)?;
+        }
         Ok(())
     }
 
@@ -339,6 +374,7 @@ impl ContentIndex {
         // generation cannot be deleted.
         self.reader.reload()?;
         let _ = self.reload_and_collect(writer);
+        self.after_commit(writer);
         Ok(())
     }
 
@@ -516,7 +552,7 @@ impl ContentIndex {
             }
             let snippet = match &snippet_gen {
                 Some(sg) => {
-                    let mut snippet = sg.snippet_from_doc(&doc);
+                    let mut snippet = sg.snippet(&owned_str(&doc, self.f_preview));
                     // tantivy defaults highlights to <b>…</b>; the frontend splits on
                     // <mark> (and the ContentHit contract says <mark>). Emit <mark> so
                     // matches actually render highlighted instead of leaking literal
@@ -742,7 +778,7 @@ impl ContentIndex {
     /// "HTML-escaped snippet" contract breaks on files containing <, >, & or "
     /// (common in indexed source code).
     fn fallback_snippet(&self, doc: &TantivyDocument) -> String {
-        let body = owned_str(doc, self.f_body);
+        let body = owned_str(doc, self.f_preview);
         let prefix: String = body.chars().take(200).collect();
         let fallback = if prefix.trim().is_empty() {
             owned_str(doc, self.f_title)
