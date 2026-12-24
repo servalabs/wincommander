@@ -74,9 +74,9 @@ impl SearchEngine {
         report: &mut ReconcileReport,
     ) -> Result<()> {
         let total = candidates.len() as u64;
-        let mut handled = 0u64;
         let mut ids = std::collections::HashSet::new();
-        for candidate in candidates {
+        for (handled, candidate) in candidates.into_iter().enumerate() {
+            let handled = handled as u64;
             if cancel.load(Ordering::Relaxed) {
                 state.complete = false;
                 state.aborted = true;
@@ -91,7 +91,6 @@ impl SearchEngine {
                 state.refused += total - handled;
                 return Ok(());
             }
-            handled += 1;
             if !ids.insert(candidate.meta.doc_id) {
                 continue;
             }

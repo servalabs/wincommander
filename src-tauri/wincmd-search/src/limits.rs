@@ -195,7 +195,7 @@ mod tests {
         let text = "aé€😀";
         for max in 0..=text.len() + 2 {
             let cut = char_prefix(text, max);
-            assert!(cut.len() <= max.max(0));
+            assert!(cut.len() <= max);
             assert!(text.starts_with(cut));
         }
     }
