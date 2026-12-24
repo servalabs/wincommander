@@ -1,7 +1,7 @@
 //! Reading a folder's owner and ACL, and the current user's SID.
 //! Split from `paths_machine_security.rs`; see that file for the policy.
 
-use super::{FolderTrust, TRUSTED_INSTALLER_SID, WRITE_MASK};
+use super::{FolderTrust, TRUSTED_INSTALLER_SID};
 use std::fs::File;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
@@ -18,7 +18,7 @@ use windows_sys::Win32::{
         TOKEN_USER,
     },
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
         FILE_SHARE_WRITE,
     },
@@ -34,7 +34,7 @@ impl Drop for Local {
     }
 }
 
-pub(super) fn inspect(path: &Path) -> Result<FolderTrust, String> {
+pub(super) fn inspect(path: &Path, mask: u32) -> Result<FolderTrust, String> {
     let file = match std::fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -49,10 +49,10 @@ pub(super) fn inspect(path: &Path) -> Result<FolderTrust, String> {
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Ok(FolderTrust::Untrusted);
     }
-    Ok(if handle_is_admin_only(&file, WRITE_MASK)? { FolderTrust::AdminOnly } else { FolderTrust::Untrusted })
+    Ok(if handle_is_admin_only(&file, mask)? { FolderTrust::AdminOnly } else { FolderTrust::Untrusted })
 }
 
-unsafe fn admin_only(owner: *mut core::ffi::c_void, acl: *mut ACL, mask: u32) -> Result<bool, String> {
+pub(super) unsafe fn admin_only(owner: *mut core::ffi::c_void, acl: *mut ACL, mask: u32) -> Result<bool, String> {
     let mut system = [0u32; 17];
     let mut admins = [0u32; 17];
     let mut length = 68;
@@ -164,5 +164,17 @@ pub(super) fn current_user_sid() -> Option<String> {
         String::from_utf16(std::slice::from_raw_parts(text, length))
             .ok()
             .filter(|sid| sid.starts_with("S-1-"))
+    }
+}
+
+/// Attributes and hard-link count of an open file.
+pub(super) fn file_attributes_and_links(file: &File) -> Result<(u32, u32), String> {
+    // SAFETY: `file` keeps the handle open; the structure is a plain out parameter.
+    unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
+            return Err("cannot read the attributes of an opened file".into());
+        }
+        Ok((info.dwFileAttributes, info.nNumberOfLinks))
     }
 }

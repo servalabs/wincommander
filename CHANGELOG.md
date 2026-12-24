@@ -3,13 +3,218 @@
 Public release notes are published with each versioned
 [GitHub Release](https://github.com/servalabs/wincommander/releases).
 
-Git tags run up to `v3.6.7` (2026-11-03). Notes for tagged versions are in the
-GitHub Releases, not here. Everything under `Unreleased` is on `main` after
-`v3.6.7` (1145 commits between `v3.6.7` and `dc5722ba`, counted 2026-11-17) and
-lists only a selection of those changes.
+**3.7.0 was released 2026-12-21** (`gh release view v3.7.0`: published
+2026-12-21T23:42:27Z), tagged at commit `92724465` — 8 commits past the
+`67366f8b` content this file originally described as "3.7.0," none of them
+covered by the section below (see "3.7.0" heading further down for the exact
+8). The latest published release before it was `v3.6.9` (2026-11-25). Notes
+for tagged versions are in the GitHub Releases, not here. The `Unreleased`
+section below lists a selection of changes on `main` after `v3.6.7`: entries
+that were already in this file at the `v3.6.9` tag shipped in 3.6.8 or 3.6.9,
+and the entries added above them since then shipped in 3.7.0 at `67366f8b`,
+plus the 8 past it, listed below. Changes merged after that (listed under
+"After 3.7.0") are **not** in the released 3.7.0 and first ship in the next
+release.
+
+## After 3.7.0 (not in the 2026-12-21 release)
+
+Merged into `main` on 2026-12-21, after the commit (`92724465`) actually
+tagged and released as 3.7.0. They are not in 3.7.0. None of them has been run
+in a released build.
+
+- Privacy Shield look-away sensitivity: choose Strict, Balanced, Relaxed or
+  Custom in the Privacy Shield card. Balanced is the new default on a PC that
+  is not Fleet-managed: small head movements are ignored, and a tilted or
+  partly visible face only blurs the screen. When the side of the face shows
+  (a full turn) the screen goes black with a "Look away" message after about a
+  second, and when the face leaves the frame it blurs, then goes black with a
+  "Presence lost" message after about five seconds. Strict is the previous behaviour. A second person
+  or a phone in view still blacks the screen out immediately in every mode, and
+  a Fleet-managed PC keeps the previous behaviour. The confidence slider is
+  renamed "Phone detection confidence".
+
+- Content search no longer grows without limit. The index of text inside files
+  stays under a hard size limit (2 GB by default; at least 512 MB, with no
+  maximum, in Search Files settings), stores only a 64 KB preview per file, caps large logs, data dumps and
+  unknown-type files more tightly than documents, and by default skips dependency
+  and build folders. Existing indexes are rebuilt once after the update. When the
+  index reaches its limit, new files stop (a warning shows from 90 percent) and the app
+  asks whether to keep the limit, raise it by 3 GB (for example from 13 to 16 GB) or
+  choose folders; it asks again each time the new limit is reached. Free disk space
+  is the only other blocker: indexing pauses and the app says so when the disk would
+  drop below 5 GB or 5 percent free, whichever is larger. Searching by file name is
+  unaffected. When not every file fits, personal folders and recent, small
+  documents are indexed first. Files left out and the share indexed are shown in
+  the status. See [PERFORMANCE.md](PERFORMANCE.md#content-index-size) for measured sizes.
+
+- **Removed: the Investigator button.** WinCommander no longer downloads,
+  installs, updates or opens the separate Investigator application. A copy
+  installed by an earlier version is left on the PC; uninstalling WinCommander
+  removes it. Licences and Investigator mode are unchanged.
+- Secure delete (Explorer menu and in-app): a read-only folder, or a folder
+  with a read-only subfolder, is now removed. Before, its files were erased,
+  the folder itself was left behind, and the Explorer menu showed no message.
+- **Removed: the old built-in flow engine. Rules saved in it stop working.**
+  This covers its hotkey, schedule, file, webhook, network, camera, signal and
+  monitor rules, including any you made yourself. They are not converted. They
+  stay in the settings file, nothing runs them, and the log notes once per
+  launch that they are there. Its local webhook server, flow bundle export and
+  import, and its commands (also in the CLI) are gone. No current screen shows
+  these rules; rules made on the current Flows page are not affected. To keep an old
+  rule, make it again there (Pro). That page has no hotkey, time-schedule, file
+  or webhook trigger. WinCommander no longer changes the Windows lid-close
+  setting; a value set by an earlier version is left as it is.
+- F12 pressed three times still runs the built-in contingency steps, now from a
+  small listener of its own. A saved change to that rule is still read (switched
+  off, another key or count, other steps). A shell-script or HTTP step now stops
+  the run at that step, and a rule moved to another trigger or given conditions
+  is left off. The Ctrl+Shift+Q panic hotkey is unchanged.
+- Flows (Pro): battery, Wi-Fi network and USB device conditions now read the
+  state of the PC, and there are editors for the Wi-Fi and USB ones. A rule
+  whose condition cannot be read does not run, and a warning is logged.
+  **Run now** works: it runs one rule through the same conditions and safety
+  checks as its trigger, and asks first if the rule changes the PC. A saved
+  camera trigger is turned into the matching Privacy Shield trigger; unknown
+  camera events are refused. Wi-Fi names with non-ASCII characters or `?` count
+  as unreadable, and "any USB device" also matches built-in USB devices. Not yet
+  tried on real devices.
+- USB Protection (Pro): a new switch, **Also block removable storage by Windows
+  policy**. It is experimental, off by default, and **not yet tested with real
+  devices** or in an installed build. It asks Windows to deny reading and
+  writing removable disks to every user, trusted drives included, so it cannot
+  be used with the USB allow-list. The switch can be turned on only with Pro, an
+  active licence and USB Protection armed. While a licence is active, an
+  administrator lock refuses changes away from the locked value. The app asks to
+  lift a block it recorded when USB Protection is turned off, or when the
+  licence check answers "not licensed". Lifting needs no licence, and a failed
+  lift is reported. Encrypted volumes mounted as removable drives may be blocked
+  too. Keyboards and mice are not targeted. Whether a drive that is already
+  plugged in loses access at once is not verified.
+- USB Protection (Pro): the **New keyboard approval** switch and its **Approval
+  window** are now saved; before, both were dropped on save. The switch shows
+  the state the approval gate reports, so it reads off after USB Protection is
+  turned off. Not tried in the desktop app or with a real keyboard.
+- Privacy Shield: the detector now asks the runtime installer's Python lookup
+  first. When the app runs elevated, it starts only a Python that passes the
+  installer's trust check. A PC whose only Python 3.12 is a per-user install
+  then reports the AI runtime as unavailable; installing or repairing the AI
+  runtime sets up a machine-wide Python. If a machine-wide and a per-user Python
+  both exist, the machine-wide one is used and may need a runtime repair.
+- USB wipe approval (library code only, no behaviour change): the shared library
+  can now issue and check a token that names the wipe scope, and has a device id
+  type derived from the firmware system UUID. Nothing in the app calls it yet.
+- Local service: connections that have not yet sent Hello are now counted per
+  account, before a global slot is taken. The caps are the ones that apply
+  after Hello (8 connections, 16 for an elevated or SYSTEM account). The global
+  limit of 32 is unchanged. See [SECURITY.md](SECURITY.md).
+- Privacy Shield: the force stop ends the detector through a process handle it
+  opened and checked.
+- Privacy Shield: the 7-day capture clean-up now works only on the real capture
+  folder and removes only the detector's own files (`clip_*` and
+  date-and-time-named). It skips the folder if it, or its parent, is a link.
+- Privacy Shield runtime install: every Python package, including `pip`, is
+  installed from a requirements file with exact versions and SHA-256 hashes
+  (`--require-hashes`, wheels only). Install, repair and retry resolve to the
+  same files. The set covers 64-bit Python 3.12 only; other setups fail instead
+  of installing unpinned packages. Installing one package now installs the whole
+  set, which can change versions already in that Python (for example NumPy 2.x
+  to 1.26.4). Python itself is not pinned (next entry).
+- Privacy Shield runtime install: an existing Python 3.12 is used only if the
+  interpreter, the folders above it, its library folders and the libraries
+  beside it can be changed only by SYSTEM, Administrators or TrustedInstaller,
+  and the interpreter has a valid Python Software Foundation signature.
+  Otherwise the installer installs Python machine-wide with winget. A per-user
+  Python install is not used by this step.
+- RAM-disk engine installer: it now runs only if the signer's common name is
+  exactly the expected publisher name, and the signature is valid.
+- Wording only, no behaviour change: secure delete, crypto-erase, lockdown and
+  cleanup texts no longer promise that data can never be recovered. They say
+  that overwriting is best effort on SSDs, and that backups, shadow copies or a
+  saved recovery key may still hold or unlock the data.
+- Reboot-to-USB wipe trigger: the targets and the arming flags are read once
+  when the trigger fires, and the stages run on a blocking thread.
+- Duplicate finder: a new scan removes workspaces left by interrupted scans. A
+  standard user is no longer refused removal of every file because another
+  profile's folder cannot be opened: that folder is checked from its parent's
+  listing and stays protected, and anything that cannot be verified is still
+  refused.
+- The machine-state lock now asks Windows only for the access it uses (wait and
+  release), so it works when the lock was created with a restricted access
+  list.
+- System Cleaner install: if winget reports that the download did not match its
+  published hash, the install now stops with that message. The hash check
+  always stays on.
+- OneDrive removal: the temporary deny entry on the OneDrive folder is now
+  removed afterwards (before, an allow entry was added and the deny stayed).
+- Fleet agent loop (`fleet-agent-core`): in builds with the `required-hybrid-tls`
+  feature, `spawn_fleet_client` uses the hybrid-only client (TLS 1.3, only the
+  `X25519MLKEM768` group, HTTPS only, no redirects). If that client cannot be
+  built, the loop does not start. Without the feature nothing changes.
+- App-permission defaults: presence sensing is now shown as unavailable, with a
+  reason, for a single account, for Windows builds before 25000, for editions
+  other than Pro, Enterprise, Education and IoT Enterprise, and when Windows
+  does not report its build or edition. A change that WinCommander already made,
+  or that was interrupted, can still be restored or cancelled. The reason text
+  is not yet shown in the interface.
+- Release and tests (no product code): the release check now expects the 3.7.0
+  scheduled task names; new fixture tests cover the RAM-disk installer signer
+  check, the Python trust check, the update-restart policy and the Privacy
+  Shield package lock. Three unused GitHub workflow files were deleted.
+- Documentation updated before 3.7.0 (managed deployment, policy, links).
+
+## 3.7.0 (released 2026-12-21)
+
+The main changes after `0739a9f9` (2026-12-08), through `67366f8b`. Fixes that
+also appear under Unreleased below are described there in more detail. The
+commit actually tagged and released as `v3.7.0` is `92724465`, 8 commits past
+`67366f8b` — Vault access repair, the System Cleaner install hash check,
+machine-state-lock access scope, duplicate-finder profile checks, Privacy
+Shield capture retention and the detector stop path, the pre-Hello
+pipe-connection limiter, and read-only-folder shred — not itemized separately
+below; Pro's compatibility check ran against `67366f8b`, not against these 8.
+
+- Active Directory rollout: `--provision` runs an unattended update, Pro
+  install, licence activation and enrolment from a shared folder.
+- Policy by Group Policy or Fleet, Group Policy first, with new ADMX/ADML
+  templates. Locked switches name their source and writes to them are refused.
+  Pages can be hidden, staff can be held to Casual and Guided, and an
+  administrator can unlock the app for one session through the Windows prompt.
+- New policies: enforced hosts blocklists and firewall port blocks, applied by
+  the service with nobody signed in; keeping Wi-Fi Guard on while the app runs with Pro.
+- `--policy-report` prints every policy and what it locks as JSON.
+- New Social media blocklist. The EaseUS and Wondershare lists can now be
+  switched on from the Network panel.
+- Dev Tools is hidden by default, with Productivity, Saved Sites and Flows.
+  Upgrades from 3.6.x hide all four once.
+- Clipboard features are offered to the Secure profile only. Service Profile is
+  offered by Fix All only to Secure + Expert.
+- Fleet's Remote Desktop block now shows in the app as a lock that can be lifted.
+- File-name search in the service hides names under folders you cannot list.
+- Secure erase of registry keys and values now removes them.
+- Uninstall also removes leftover Fleet policy values, mode flags and renamed
+  shortcuts.
+- No more paid-feature warnings at startup without a licence.
+- Updated locked dependencies for published security advisories.
 
 ## Unreleased
 
+- On an enrolled PC, content rules that your organisation publishes through
+  Fleet now start the clipboard watcher even when the PC's own switch is off.
+  In that state it notifies and reports, and never changes the clipboard;
+  [TRANSPARENCY.md](TRANSPARENCY.md) section 6.1 has the details.
+- A policy applied by Fleet in the background now reaches open windows at once.
+- Uninstall now also removes the Fleet policy values it used to leave under
+  `HKLM\SOFTWARE\ServaLabs\WinCommander\FleetPolicy`, the `HiddenMode` and
+  `CalculatorMode` flags under `HKLM\SOFTWARE\WinCommander`, and a Start Menu or
+  Desktop shortcut named for the edition ("WinCommander Pro"/"WinCommander
+  Free") that points at the install folder or at nothing. Group Policy's key,
+  the licence records and the undo snapshots for applied tweaks are kept.
+- File-name search in the WinCommander service no longer returns the name of a
+  file or folder whose parent folder you cannot list. Windows makes that check
+  as you, only for the folders a page of results needs, and any doubt hides the
+  name. Administrators are unaffected. Names of files you can list but not read
+  are still shown, and a shown path can still contain the name of a parent
+  folder you cannot list; [SECURITY.md](SECURITY.md) lists what remains.
 - On a PC joined to an Active Directory domain, WinCommander no longer writes
   or removes a policy value that a domain Group Policy Object controls. The
   change is refused with the name of the Group Policy Object, and is also
@@ -18,6 +223,12 @@ lists only a selection of those changes.
   [WEAKNESSES.md](WEAKNESSES.md) lists what is not covered. PCs that are not on
   a domain behave as before. A PC outside a domain is no longer refused just
   because Windows Management Instrumentation cannot answer.
+- Secure erase of registry keys and values now works. It did nothing for any
+  registry target, so features that remove registry entries through it (Windows
+  Update re-enable, classic context menu, OneDrive removal, Explorer
+  Home/Gallery, IPv4 preference, notification and telemetry resets) left them
+  in place while reporting success. It now overwrites and deletes the entry,
+  reads it back, and reports an error if it is still there.
 - Changing Remote Desktop redirection, and the "Post-update cleanup" task, no
   longer remove the other values stored in the policy key they write to.
 - The tweak that turns off background Group Policy refresh is refused on a
@@ -26,6 +237,11 @@ lists only a selection of those changes.
   a domain (it used to hold the workgroup name), and local accounts in the
   Administrators group are now marked as administrators (the check compared
   names that never matched).
+- Clipboard features are now offered to the Secure profile only. The Casual
+  profile no longer shows Disable Clipboard History, Disable Cloud Clipboard
+  Sync or the Paste Monitor card (the other Monitor cards stay), and Fix All
+  and Needs Attention no longer list them for Casual. A Paste Monitor that
+  was already switched on keeps running; only its card is hidden.
 - Faster throughout. Actions that run through Windows PowerShell start in
   about a third of the time, the dashboard no longer starts PowerShell every
   ten seconds for its Defender and Windows Update readings, and saving a
@@ -113,14 +329,14 @@ lists only a selection of those changes.
   `?.` operator, so Windows PowerShell 5.1, which runs the backend, rejected
   the whole file. A test now parses every backend script with Windows
   PowerShell 5.1.
-- Productivity, Saved Sites and Flows are hidden again on a new install, for
-  both personas (Casual and Secure) and both interfaces (Guided and Expert),
-  until you set them to "No" under Secret Settings > Borrowed Mode > Panel &
-  feature visibility. Since 3.6.0 the default list of always-hidden panels was
-  empty, so new installs showed them, and that empty list was saved as if it
-  were your own choice, so reinstalling did not hide them either. On upgrade
-  they are hidden once more. Any other panel you hid stays hidden, and a panel
-  you reveal after the upgrade stays visible.
+- Productivity, Saved Sites, Flows and Dev Tools are hidden again on a new
+  install, for both personas (Casual and Secure) and both interfaces (Guided
+  and Expert), until you set them to "No" under Secret Settings > Borrowed Mode
+  > Panel & feature visibility. Since 3.6.0 the default list of always-hidden
+  panels was empty, so new installs showed them, and that empty list was saved
+  as if it were your own choice, so reinstalling did not hide them either. On
+  upgrade from 3.6.x all four are hidden once more. Any other panel you hid
+  stays hidden, and a panel you reveal after the upgrade stays visible.
 - Disable Remote Assistance, Disable clipboard history and Block Low-Level
   Disk/Memory Access Tools are now shown only with the Secure persona and the
   Expert interface. Casual users no longer see them in Windows Settings, search,

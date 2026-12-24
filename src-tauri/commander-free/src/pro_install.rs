@@ -38,6 +38,11 @@ mod hybrid_history;
 pub(crate) mod update_guard;
 #[path = "pro_download.rs"]
 mod pro_download;
+// Signed records that bind a Pro binary to its version and hash. The hybrid
+// release build verifies its own envelope and leaves part of this unused.
+#[cfg_attr(feature = "experimental-pq-pro-release", allow(dead_code))]
+#[path = "pro_install/release_proof.rs"]
+pub(crate) mod release_proof;
 #[path = "pro_manifest_body.rs"]
 mod pro_manifest_body;
 #[path = "pro_update_process.rs"]
@@ -47,6 +52,10 @@ mod update_replace;
 #[cfg(windows)]
 #[path = "pro_install/record.rs"]
 mod record;
+// Silent Pro install from the AD rollout share (`--provision --install-pro`).
+#[cfg(windows)]
+#[path = "pro_install/share_install.rs"]
+pub(crate) mod share_install;
 #[cfg(windows)]
 pub use record::run_verify_pro_install_if_requested;
 #[cfg(windows)]
@@ -284,14 +293,14 @@ struct ProInstallMetadata {
     version: Option<String>,
     sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    signed_manifest: Option<crate::investigator_install::manifest::SignedManifestEnvelope>,
+    signed_manifest: Option<crate::pro_install::release_proof::SignedManifestEnvelope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hybrid_manifest: Option<String>,
 }
 
 #[derive(Clone, Default)]
 struct ProReleaseProof {
-    signed_manifest: Option<crate::investigator_install::manifest::SignedManifestEnvelope>,
+    signed_manifest: Option<crate::pro_install::release_proof::SignedManifestEnvelope>,
     hybrid_manifest: Option<String>,
     #[cfg(feature = "experimental-pq-pro-release")]
     hybrid_signed_size: Option<u64>,
@@ -471,10 +480,10 @@ fn metadata_has_signed_hash(metadata: &ProInstallMetadata, hash: &str) -> bool {
         let Some(envelope) = &metadata.signed_manifest else {
             return false;
         };
-        if let Ok(release) = crate::investigator_install::manifest::verify_signed_pro(envelope) {
+        if let Ok(release) = crate::pro_install::release_proof::verify_signed_pro(envelope) {
             return signed_pro_release_matches(&release, metadata.version.as_deref(), hash);
         }
-        crate::investigator_install::manifest::verify_manifest(envelope)
+        crate::pro_install::release_proof::verify_manifest(envelope)
             .is_ok_and(|manifest| signed_pro_matches(&manifest, metadata.version.as_deref(), hash))
     }
 }
@@ -1110,11 +1119,11 @@ async fn verify_published_pro_request(
         return Ok(ProReleaseProof::default());
     }
     let version = pro_version.ok_or("validation:Pro release version is missing")?;
-    if let Some(envelope) = crate::investigator_install::manifest::fetch_signed_pro(version)
+    if let Some(envelope) = crate::pro_install::release_proof::fetch_signed_pro(version)
         .await
         .map_err(|error| format!("validation:Unable to verify signed Pro release: {error}"))?
     {
-        let release = crate::investigator_install::manifest::verify_signed_pro(&envelope)?;
+        let release = crate::pro_install::release_proof::verify_signed_pro(&envelope)?;
         if !signed_pro_release_matches(&release, pro_version, expected_sha256)
             || release.url != download_url
         {
@@ -1122,7 +1131,7 @@ async fn verify_published_pro_request(
         }
         return Ok(ProReleaseProof { signed_manifest: Some(envelope), hybrid_manifest: None });
     }
-    let (envelope, signed) = crate::investigator_install::manifest::fetch_manifest_for_pro(version)
+    let (envelope, signed) = crate::pro_install::release_proof::fetch_manifest_for_pro(version)
         .await
         .map_err(|error| format!("validation:Unable to verify signed Pro release: {error}"))?;
     if !signed_pro_matches(&signed, pro_version, expected_sha256) {
@@ -1134,7 +1143,7 @@ async fn verify_published_pro_request(
 
 #[cfg(any(test, not(feature = "experimental-pq-pro-release")))]
 fn signed_pro_release_matches(
-    release: &crate::investigator_install::manifest::SignedProRelease,
+    release: &crate::pro_install::release_proof::SignedProRelease,
     version: Option<&str>,
     sha256: &str,
 ) -> bool {
@@ -1146,11 +1155,11 @@ fn signed_pro_release_matches(
 
 #[cfg(any(test, not(feature = "experimental-pq-pro-release")))]
 fn signed_pro_matches(
-    manifest: &crate::investigator_install::manifest::InvestigatorManifest,
+    manifest: &crate::pro_install::release_proof::LegacyPairManifest,
     version: Option<&str>,
     sha256: &str,
 ) -> bool {
-    use crate::investigator_install::manifest::PRO_SIDECAR_NAME;
+    use crate::pro_install::release_proof::PRO_SIDECAR_NAME;
     version.and_then(parse_semver).is_some_and(|expected| {
         parse_semver(&manifest.version) == Some(expected)
             && manifest.artifacts.iter().any(|artifact| {
@@ -1643,7 +1652,7 @@ async fn install_pro_binary_machine(
     // Stream to a unique temporary file, checking the limit and digest before
     // the existing atomic replacement can touch the installed image.
     pro_download::download_verified(
-        resp, tmp_path, &expected_sha256, crate::investigator_install::manifest::MAX_ARTIFACT_BYTES, signed_size,
+        resp, tmp_path, &expected_sha256, crate::pro_install::release_proof::MAX_ARTIFACT_BYTES, signed_size,
     ).await?;
 
     if let Err(error) = verify_pro_package_version(tmp_path, pro_version.as_deref()) {
@@ -1703,9 +1712,6 @@ mod machine_update_tests {
     #[tokio::test]
     #[ignore = "requires network access to the live update service"]
     async fn live_signed_manifest_binds_published_pro() {
-        let (_, signed) = crate::investigator_install::manifest::fetch_manifest()
-            .await
-            .unwrap();
         let client =
             crate::net::required_hybrid_http_client(std::time::Duration::from_secs(15)).unwrap();
         let published: serde_json::Value = client
@@ -1718,20 +1724,20 @@ mod machine_update_tests {
             .json()
             .await
             .unwrap();
-        let proof = crate::investigator_install::manifest::fetch_signed_pro(
+        let proof = crate::pro_install::release_proof::fetch_signed_pro(
             published["version"].as_str().unwrap(),
         )
         .await
         .unwrap();
         if let Some(envelope) = proof {
-            let release = crate::investigator_install::manifest::verify_signed_pro(&envelope).unwrap();
+            let release = crate::pro_install::release_proof::verify_signed_pro(&envelope).unwrap();
             assert!(super::signed_pro_release_matches(
                 &release,
                 published["version"].as_str(),
                 published["sha256"].as_str().unwrap(),
             ));
         }
-        let (_, versioned) = crate::investigator_install::manifest::fetch_manifest_for_pro(
+        let (_, versioned) = crate::pro_install::release_proof::fetch_manifest_for_pro(
             published["version"].as_str().unwrap(),
         )
         .await
@@ -1741,18 +1747,13 @@ mod machine_update_tests {
             published["version"].as_str(),
             published["sha256"].as_str().unwrap(),
         ));
-        assert!(super::signed_pro_matches(
-            &signed,
-            published["version"].as_str(),
-            published["sha256"].as_str().unwrap(),
-        ));
     }
 
     #[cfg(not(feature = "experimental-pq-pro-release"))]
     #[test]
     fn signed_pro_metadata_rejects_legacy_and_tampered_claims() {
         use super::*;
-        let envelope: crate::investigator_install::manifest::SignedManifestEnvelope =
+        let envelope: crate::pro_install::release_proof::SignedManifestEnvelope =
             serde_json::from_str(include_str!(
                 "../tests/fixtures/pro-signed-release-3.6.7.json"
             ))
@@ -1786,9 +1787,9 @@ mod machine_update_tests {
 
     #[test]
     fn product_specific_pro_record_binds_version_and_hash() {
-        let envelope: crate::investigator_install::manifest::SignedManifestEnvelope =
+        let envelope: crate::pro_install::release_proof::SignedManifestEnvelope =
             serde_json::from_str(include_str!("../tests/fixtures/signed-pro-test.json")).unwrap();
-        let release: crate::investigator_install::manifest::SignedProRelease =
+        let release: crate::pro_install::release_proof::SignedProRelease =
             serde_json::from_str(&envelope.payload).unwrap();
         assert!(super::signed_pro_release_matches(&release, Some("3.7.0"), &"a".repeat(64)));
         assert!(!super::signed_pro_release_matches(&release, Some("3.7.1"), &"a".repeat(64)));

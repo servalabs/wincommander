@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { AppSettings, WifiGuardBaselineEntry } from '../types/settings';
 import type { StartupProtectionOperation } from '../lib/startupProtectionReadiness';
 import { recordDiagnostic } from '../lib/diagnostics';
-import { isWifiGuardRecoveryBlocked, withWifiGuardOperation, type WifiGuardStatus } from '../lib/wifiGuard';
+import { isWifiGuardRecoveryBlocked, isWifiGuardWanted, withWifiGuardOperation, type WifiGuardStatus } from '../lib/wifiGuard';
 
 export const DEFAULT_WIFI_GUARD_LEARNING_WINDOW_SECS = 24 * 60 * 60;
 export const DEFAULT_WIFI_GUARD_POLL_INTERVAL_SECS = 10;
@@ -23,6 +23,7 @@ export default function useWifiGuardMonitor(
   _onRuntimeStateChanged: (next: WifiGuardBaselineEntry[], learningUntil: string | null) => Promise<void>,
   onStartupRearm?: (operation: StartupProtectionOperation, succeeded: boolean) => void,
   available = true,
+  enforcedByPolicy = false,
 ) {
   const desired = JSON.stringify({
     learningWindowSecs: policy.learningWindowSecs, learningUntil: null,
@@ -59,8 +60,8 @@ export default function useWifiGuardMonitor(
           }
           const authoritative = await invoke<AppSettings>('get_settings');
           if (cancelled) return;
-          const saved = authoritative.ideal?.network?.wifiGuard;
-          if (!saved?.enabled) {
+          const saved = authoritative.ideal?.network?.wifiGuard ?? {};
+          if (!isWifiGuardWanted(saved.enabled, enforcedByPolicy)) {
             await invoke('stop_wifi_guard');
             const stopped = await invoke<WifiGuardStatus>('wifi_guard_status');
             if (stopped.running) throw new Error('Wi-Fi observer stop is not confirmed');
@@ -109,5 +110,5 @@ export default function useWifiGuardMonitor(
     void reconcile();
     const timer = window.setInterval(() => void reconcile(), 15_000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [enabled, desired, available]);
+  }, [enabled, desired, available, enforcedByPolicy]);
 }

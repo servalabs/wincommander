@@ -159,9 +159,16 @@ function Enable-Telemetry {
     Assert-IsAdmin
     try {
         $officeOsmOwned = Test-TelemetrySharedItemOwned -Item 'OfficeOsmPolicy'
+        # A value that cannot be removed must not stop the service and task
+        # restore below; the leftovers are reported once everything else is done.
+        $notRemoved = @()
         foreach ($r in $Script:WC_TELEMETRY_REGISTRY_VALUES) {
             if ($officeOsmOwned -and $r.Path -like 'HKLM:*\Office\16.0\OSM') { continue }
-            Remove-RegistryValueSafe -Path $r.Path -Name $r.Name
+            try { Remove-RegistryValueSafe -Path $r.Path -Name $r.Name }
+            catch {
+                if ($_.Exception.Message -like 'Not changed:*') { throw }
+                $notRemoved += "$($r.Name) ($($_.Exception.Message))"
+            }
         }
 
         # Values versions up to 3.6.9 wrote that no other toggle writes or reads.
@@ -187,7 +194,7 @@ function Enable-Telemetry {
         # leave it and carry on with the undo.
         foreach ($r in $legacyRemovals) {
             try { Remove-RegistryValueSafe -Path $r.Path -Name $r.Name }
-            catch { if ($_.Exception.Message -notlike 'Not changed:*') { throw } }
+            catch { if ($_.Exception.Message -notlike 'Not changed:*') { $notRemoved += "$($r.Name) ($($_.Exception.Message))" } }
         }
 
         if (Get-Service -Name $Script:WC_TELEMETRY_SERVICE -ErrorAction SilentlyContinue) {
@@ -225,6 +232,7 @@ function Enable-Telemetry {
             [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', $null, 'Machine')
         }
 
+        if ($notRemoved.Count) { throw "Telemetry services and tasks are restored, but these values could not be removed: $($notRemoved -join '; ')" }
         return @{ status = 'enabled' }
     }
     catch {
@@ -421,6 +429,31 @@ function Invoke-WithAdditionalPermissionMutex {
     } finally { if ($acquired) { $mutex.ReleaseMutex() }; $mutex.Dispose() }
 }
 
+# Presence sensing is a device-wide setting that Microsoft documents for Windows
+# 11 builds 10.0.25000 and later on Pro, Enterprise, Education and IoT Enterprise.
+# Returns $null when the build or edition cannot be read, which counts as unsupported.
+function Get-AdditionalPermissionPlatform {
+    try {
+        $build = Get-AdditionalPermissionRegistryValue 'Machine' 'SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'CurrentBuildNumber'
+        $edition = Get-AdditionalPermissionRegistryValue 'Machine' 'SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID'
+        if (-not $build.exists -or $build.kind -ne 'String' -or -not $edition.exists -or $edition.kind -ne 'String') { return $null }
+        $number = 0
+        if (-not [int]::TryParse([string]$build.value, [ref]$number)) { return $null }
+        return @{ build = $number; edition = [string]$edition.value }
+    } catch { return $null }
+}
+
+# Returns '' when the category can be changed in this scope, otherwise a short reason.
+function Get-AdditionalPermissionUnsupportedReason {
+    param([string]$Capability, [string]$Scope)
+    if ($Capability -ne 'humanPresence') { return '' }
+    if ($Scope -ne 'Machine') { return 'Presence sensing is a setting for this PC, not for one account.' }
+    $platform = Get-AdditionalPermissionPlatform
+    if ($null -eq $platform) { return 'Windows did not report its version or edition, so presence sensing cannot be confirmed.' }
+    if ($platform.build -lt 25000) { return 'Presence sensing needs a newer Windows 11 build.' }
+    if ($platform.edition -notmatch '^(Professional|Enterprise|Education|IoTEnterprise)') { return 'Presence sensing control is not offered on this Windows edition.' }
+    return ''
+}
 function Get-AdditionalPermissionState {
     param([string]$Capability, [string]$Scope)
     $key = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$Capability"
@@ -437,6 +470,7 @@ function Get-AdditionalPermissionState {
     $snapshotPresent = $phase.exists -or $previous.exists -or $hadValue.exists
     $pendingChanged = $pending -and (($hadValue.value -eq 0 -and $current.exists) -or ($hadValue.value -eq 1 -and (-not $current.exists -or $current.kind -ne 'String' -or $current.value -cne $previous.value)))
     $conflict = ($snapshotPresent -and -not $validSnapshot) -or ($owned -and (-not $current.exists -or $current.kind -ne 'String' -or $current.value -cne 'Deny')) -or $pendingChanged
+    $unsupported = Get-AdditionalPermissionUnsupportedReason $Capability $Scope
     $managed = $false
     if ($Capability -eq 'humanPresence') {
         foreach ($policyScope in @('Machine', 'User')) {
@@ -448,7 +482,8 @@ function Get-AdditionalPermissionState {
     }
     return @{
         capability = $Capability; scope = $Scope
-        available = [bool]($machine.keyExists -or $user.keyExists)
+        available = [bool](($owned -or $pending) -or (($machine.keyExists -or $user.keyExists) -and -not $unsupported))
+        unavailableReason = if ($owned -or $pending) { '' } elseif ($unsupported) { $unsupported } elseif (-not ($machine.keyExists -or $user.keyExists)) { 'Windows has not exposed this permission on this PC.' } else { '' }
         value = if (-not $current.exists) { 'Unset' } elseif ($current.kind -eq 'String' -and $current.value -cin @('Allow', 'Deny', 'Prompt')) { [string]$current.value } else { 'Unknown' }
         owned = [bool]$owned; pending = [bool]$pending; conflict = [bool]$conflict; managed = [bool]$managed
         previousPresent = if ($validSnapshot) { [bool]($hadValue.value -eq 1) } else { $null }
@@ -481,7 +516,9 @@ function Set-AdditionalAppPermission {
         if ($state.conflict) { throw 'The setting or its backup changed outside WinCommander. No setting was changed.' }
         if ($state.managed -and -not ($Mode -eq 'restore' -and $state.pending)) { throw 'An administrator policy controls this permission. No setting was changed.' }
         if ($Mode -eq 'deny') {
-            if (-not $state.available) { throw 'Windows has not exposed this permission on this PC.' }
+            $unsupported = Get-AdditionalPermissionUnsupportedReason $Capability $Scope
+            if ($unsupported) { throw ($unsupported + ' No setting was changed. An interrupted earlier change can still be cancelled.') }
+            if (-not $state.available) { throw ($(if ($state.unavailableReason) { $state.unavailableReason } else { 'Windows has not exposed this permission on this PC.' }) + ' No setting was changed.') }
             if ($state.value -eq 'Unknown') { throw 'Windows returned an unsupported permission value.' }
             if ($state.value -eq 'Deny' -and -not $state.owned) { throw 'This default was already blocked outside WinCommander.' }
             if (-not $state.owned -and -not $state.pending) {

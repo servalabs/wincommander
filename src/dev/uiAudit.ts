@@ -860,7 +860,7 @@ export function uiAuditDirectResponse(command: string): unknown {
     case "search_everything_count":
       return 2;
     case "content_index_status":
-      return { indexed_docs: 428, pending_docs: 0, is_indexing: false, last_error: null, index_size_bytes: 8388608 };
+      return { indexed_docs: 428, pending_docs: 0, is_indexing: false, last_error: null, index_size_bytes: 8388608, max_index_bytes: 2147483648, budget_state: "ok", skipped_for_budget: 0, eligible_files: 0 };
     case "content_privacy_status":
       return { generation: "ui-audit-search-1", privateRoots: [], blockedRoots: [], volumes: [], notice: null };
     case "get_pending_purchase":
@@ -883,6 +883,8 @@ export function uiAuditDirectResponse(command: string): unknown {
       return { running: true, alertCount: 1 };
     case "usb_autosandbox_status":
       return { running: true, mode: "observe", recentCount: 1 };
+    case "usb_policy_block_status":
+      return { policyBlock: false, allowListInUse: false, windows: { ok: true, active: false, detail: { set_by_wincommander: false } } };
     case "usb_device_trust_score":
       return {
         deviceKey: "0781:5581:storage:AUDIT123",

@@ -22,7 +22,8 @@ function makeSettings(
 
 describe("radar scan filtering", () => {
   test("service profile follows Windows state instead of a lost or expired run timestamp", () => {
-    const settings = makeSettings({ tweaks: true });
+    const settings = makeSettings({ tweaks: true }, {}, "secure");
+    settings.app.density = "expert";
     settings.app.firstRunComplete = true;
     settings.ideal = { tweaks: { maintenanceRuns: {} } };
     const healthy = buildRadarReport({ appSettings: settings, serviceProfile: { applied: true, checkedCount: 4, driftCount: 0 } });
@@ -32,6 +33,20 @@ describe("radar scan filtering", () => {
     expect(drift.findings.some((f) => f.id === "services-profile")).toBe(true);
     const unknown = buildRadarReport({ appSettings: settings });
     expect(unknown.findings.some((f) => f.id === "services-profile")).toBe(false);
+  });
+
+  test("offers the service profile only to Secure + Expert", () => {
+    const offered = (persona: "casual" | "secure", density: "guided" | "expert") => {
+      const settings = makeSettings({ tweaks: true }, {}, persona);
+      settings.app.density = density;
+      settings.app.firstRunComplete = true;
+      const report = buildRadarReport({ appSettings: settings, serviceProfile: { applied: false, checkedCount: 4, driftCount: 1 } });
+      return report.findings.some((f) => f.id === "services-profile");
+    };
+    expect(offered("casual", "guided")).toBe(false);
+    expect(offered("casual", "expert")).toBe(false);
+    expect(offered("secure", "guided")).toBe(false);
+    expect(offered("secure", "expert")).toBe(true);
   });
 
   test("does not surface findings for disabled modules", () => {
@@ -132,7 +147,7 @@ describe("radar scan filtering", () => {
     expect(ids).not.toContain("disableSearchHistory");
   });
 
-  test("secure persona recommends Clipboard History disable, hide-recent, hide-frequent, disable-search", () => {
+  test("secure persona recommends hide-recent, hide-frequent, disable-search but not the Privacy clipboard copy", () => {
     const settings = makeSettings(
       { privacy: true, network: false, tweaks: false, cleanup: false },
       {
@@ -147,7 +162,7 @@ describe("radar scan filtering", () => {
     const report = buildRadarReport({ appSettings: settings, networkBlocklistStatus: { applied: [] } });
     const ids = report.findings.map((f) => f.id);
 
-    expect(ids).toContain("clipboardHistory");
+    expect(ids).not.toContain("clipboardHistory");
     expect(ids).toContain("hideQuickAccessRecent");
     expect(ids).toContain("hideQuickAccessFrequent");
     expect(ids).toContain("disableSearchHistory");

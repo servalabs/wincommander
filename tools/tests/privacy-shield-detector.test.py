@@ -115,6 +115,51 @@ class GazeTests(unittest.TestCase):
         self.assertFalse(overlay.isVisible())
 
 
+class SensitivityTests(unittest.TestCase):
+    def test_worker_without_sensitivity_is_strict_and_keeps_the_two_value_presence_contract(self):
+        worker = env["ShieldWorker"](buffer_frames=2)
+        sens = worker._sens
+        self.assertEqual((sens.yaw_blur, sens.yaw_blackout, sens.blur_to_blackout_seconds, sens.away_grace_seconds,
+                          sens.edge_margin, sens.degenerate_grace_frames, sens.presence_only), (0.12, 0.46, 0, 0, 0.02, 0, False))
+        self.assertEqual(worker._look_away.escalate_seconds, 0)
+        for index in range(5):
+            self.assertEqual(worker._observe_missing_face(10.0 + index), (False, False))
+        self.assertEqual(worker._observe_missing_face(15.0), (True, False))  # latched, no grace
+        self.assertFalse(worker._presence_in_grace)
+
+    def test_presence_grace_holds_the_overlay_then_reports_presence_lost(self):
+        worker = env["ShieldWorker"](buffer_frames=2, sensitivity=env["ShieldSensitivity"](away_grace_seconds=3))
+        results = [worker._observe_missing_face(10.0 + index * 0.5) for index in range(12)]
+        self.assertEqual(results[4], (False, False))        # still in the 6-frame debounce
+        self.assertEqual(results[5], (False, True))         # latched: grace hold, not a blackout
+        self.assertTrue(worker._presence_loss_active)
+        self.assertEqual(results[10], (False, True))        # 2.5 s after the latch, still graced
+        self.assertEqual(results[11], (True, False))        # 3 s after the latch: blackout
+        self.assertFalse(worker._presence_in_grace)
+
+    def test_real_worker_gaze_uses_its_sensitivity_and_presence_only_is_always_clear(self):
+        balanced = env["ShieldSensitivity"](yaw_blur=0.18, edge_margin=0.01)
+        worker = env["ShieldWorker"](sensitivity=balanced)
+        self.assertEqual(worker._check_gaze(landmarks(0.15)), "clear")
+        self.assertEqual(worker._check_gaze(landmarks(0.2)), "blur")
+        self.assertEqual(env["ShieldWorker"]()._check_gaze(landmarks(0.15)), "blur")
+        only = env["ShieldWorker"](sensitivity=env["ShieldSensitivity"](presence_only=True))
+        self.assertEqual(only._check_gaze(landmarks(0.5)), "clear")
+        self.assertEqual(only._check_gaze(landmarks(left=0.5, right=0.5)), "clear")
+
+    def test_timeout_and_grace_overlays_use_the_right_presentation_and_plain_labels(self):
+        screen = SimpleNamespace(geometry=lambda: QRect(0, 0, 64, 64), grabWindow=lambda _: QPixmap(64, 64))
+        overlay = env["ShieldOverlay"](screen)
+        overlay.update_state(False, "PRESENCE LOST (GRACE)")
+        self.assertEqual(overlay.presentation, "blur")
+        overlay.update_state(False, "LOOK AWAY (TIMEOUT)")
+        self.assertEqual(overlay.presentation, "blackout")
+        self.assertEqual(overlay.label.text(), "LOOK AWAY")
+        overlay.update_state(False, "PRESENCE LOST")
+        self.assertEqual(overlay.presentation, "blackout")
+        self.assertEqual(overlay.label.text(), "PRESENCE LOST")
+
+
 class CaptureTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="wc-shield-synthetic-")

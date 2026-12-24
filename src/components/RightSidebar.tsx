@@ -26,6 +26,8 @@ import VaultOperationNotice, { type VaultNoticeTone } from "./shared/VaultOperat
 import { vaultMountResultConfirmed } from "@/panels/fleet/vaultOperationConfirmation";
 import { runOperation } from "../context/OperationContext";
 import { displayEraseDetail } from "../lib/cryptoEraseReceipt";
+import { isFeatureShown } from "../lib/rolloutPolicy";
+import { useRolloutAccess } from "../lib/rolloutStore";
 import { DESTRUCT_STEPS, isStepEnabled } from "../types/lockdownSteps";
 import { sidebarHiddenActions, DEFAULT_BORROWED_EXTRAS } from "../lib/visibilityDefaults";
 import { requestDestructiveCapability } from "../hooks/destructiveAuthz";
@@ -151,6 +153,7 @@ function RightSidebar() {
         getEncryptionPartitions,
         openQuickMountDrive,
         safePastePrepare,
+        releaseOrphanedVaultDriveLetters,
     } = useBackend();
 
     const visibility = useVisibility();
@@ -177,8 +180,13 @@ function RightSidebar() {
     // while Lockdown is off. If the user opts in, reveal the regular control
     // for the rest of the tour even when a sidebar visibility preference had
     // hidden it; the preference resumes as soon as the tour closes.
-    const showLockdownControl = lockdownVisibleInRail && (!hiddenActions.has("lockdown") || lockdownChoiceTourActive);
-    const showLockdownImpression = lockdownChoiceTourActive && !lockdownVisibleInRail;
+    // Policy (HideLockdown / HideShred) outranks the person's own rail choices; an administrator
+    // session shows them again.
+    const rollout = useRolloutAccess();
+    const lockdownAllowedByPolicy = isFeatureShown(rollout, "lockdown");
+    const shredAllowedByPolicy = isFeatureShown(rollout, "shred");
+    const showLockdownControl = lockdownAllowedByPolicy && lockdownVisibleInRail && (!hiddenActions.has("lockdown") || lockdownChoiceTourActive);
+    const showLockdownImpression = lockdownAllowedByPolicy && lockdownChoiceTourActive && !lockdownVisibleInRail;
     // Do not wait for the delayed dependency/vault probes before making the
     // emergency control available. Both backend operations are idempotent and
     // report an empty/not-installed state safely, while the old probe-derived
@@ -340,7 +348,13 @@ function RightSidebar() {
         setQmFeedback('');
         setQmMountedTarget(null);
         try {
-            const result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            let result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            if (result.state !== 'mounted' && result.reason === 'engine_drive_letter_unavailable') {
+                // A stale global drive-letter reservation (e.g. left by another signed-out
+                // Windows account) can block this letter even though it is otherwise free.
+                const cleanup = await releaseOrphanedVaultDriveLetters();
+                if (cleanup.success) result = await mountFleetVaultEntry(fleetVaultEntryId, fleetVaultPassword, 'outer');
+            }
             if (result.state === 'mounted') {
                 const confirmed = await refreshFleetVaults();
                 if (!confirmed || !vaultMountResultConfirmed(result, confirmed)) throw new Error('vault_mount_readback_unconfirmed');
@@ -372,7 +386,7 @@ function RightSidebar() {
             setFleetVaultMounting(false);
             qmOperation.current = false;
         }
-    }, [fleetVaultEntryId, qmBusy, fleetVaultNeedsCleanup, fleetVaultPassword, mountFleetVaultEntry, refreshFleetVaults, refreshVault, setQmFeedback, explorerPreference.enabled, openQuickMountTarget]);
+    }, [fleetVaultEntryId, qmBusy, fleetVaultNeedsCleanup, fleetVaultPassword, mountFleetVaultEntry, releaseOrphanedVaultDriveLetters, refreshFleetVaults, refreshVault, setQmFeedback, explorerPreference.enabled, openQuickMountTarget]);
 
     const handleFleetVaultCleanup = useCallback(async () => {
         if (!fleetVaultEntryId || qmBusy || qmOperation.current) return;
@@ -1134,7 +1148,7 @@ function RightSidebar() {
                         Opens the shred dialog which accepts files AND folders,
                         single or multiple. Borrow-mode visibility follows the
                         Secret Settings table (hidden by default). */}
-                    {!hiddenActions.has("delete") && (
+                    {shredAllowedByPolicy && !hiddenActions.has("delete") && (
                     <div className="action-item" data-tip="Secure file/folder deletion">
                         <ActionBtn
                             className="action-btn"

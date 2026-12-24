@@ -3502,13 +3502,13 @@ fn valid_durable_mount(entry_id: &str, mount: &ActiveMount) -> bool {
         && mount
             .engine_mount_identity
             .as_ref()
-            .map_or(true, |identity| {
+            .is_none_or(|identity| {
                 !identity.is_empty() && identity.len() <= 128 && !identity.contains('\0')
             })
         && mount
             .canonical_container_path
             .as_ref()
-            .map_or(true, |path| {
+            .is_none_or(|path| {
                 !path.is_empty() && path.len() <= 32768 && !path.contains('\0')
             })
         && mount.mounted_at > 0
@@ -3832,7 +3832,7 @@ fn quick_mount_receipt_for_caller(
         || active
             .engine_mount_identity
             .as_ref()
-            .map_or(true, |identity| {
+            .is_none_or(|identity| {
                 identity.is_empty() || slots.get(&active.internal_drive) != Some(identity)
             })
     {
@@ -3868,7 +3868,7 @@ fn same_mount_owner(
         && active.caller_sid == caller_sid
         && active
             .authentication_id
-            .map_or(true, |expected| authentication_id == Some(expected))
+            .is_none_or(|expected| authentication_id == Some(expected))
 }
 
 fn denied(entry_id: &str, reason: VaultMountReason) -> VaultMountResult {

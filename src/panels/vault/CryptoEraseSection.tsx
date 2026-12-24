@@ -40,7 +40,7 @@ function HowItWorks() {
           <strong>The two methods differ</strong>
           <p>
             <em>Encrypted containers</em> — the volume header holds the only copy of the master key. It gets
-            overwritten with random bytes, so the password can never derive the key again.
+            overwritten with random bytes, so the password can no longer derive the key from this copy.
             <br />
             <em>BitLocker</em> — every key protector (TPM, PIN, recovery key) is removed and the
             volume is locked so Windows drops its key from memory.
@@ -55,7 +55,7 @@ function HowItWorks() {
           </p>
           <strong>Receipt statuses</strong>
           <p>
-            <em>Keys destroyed</em> — verified, nothing left to unlock it.
+            <em>Keys destroyed</em> — checked on this volume (container header bytes changed, or no BitLocker key protectors left). Escrowed recovery keys and earlier copies are not covered.
             <br />
             <em>Recovery still possible</em> — the destruction ran, but an escrowed key or a key
             still in memory means the data is not yet unrecoverable.
@@ -148,7 +148,7 @@ export default function CryptoEraseSection({ veracryptVolumes }: { veracryptVolu
     >
       <div className="crypto-erase-section">
         <p className="crypto-erase-intro">
-          Destroy an encrypted container's keys — permanent, in place, no reboot.
+          Destroy an encrypted container's keys — permanent, in place, no reboot (copies elsewhere are not affected).
         </p>
 
         {loadError && (

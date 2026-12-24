@@ -243,9 +243,24 @@ describe("Free machine-wide release packaging", () => {
     );
     expect(verification).toContain("-Verb RunAs");
     expect(verification).toContain("NSIS lifecycle diagnostic:");
-    expect(verification).toContain('$taskPath = "\\System Maintenance\\"');
-    expect(verification).toContain('Name = "SM-AS"');
-    expect(verification).toContain('Name = "SM-EL"');
+    // Expected task values come from the installer script, so a rename there fails here
+    // instead of in the release run.
+    const installerValue = (name: string) => {
+      const value = elevatedLaunchers.match(new RegExp(`^\\$${name} = '([^']*)'`, "m"))?.[1];
+      expect(value, `$${name} in configure-elevated-launchers.ps1`).toBeDefined();
+      return value!;
+    };
+    expect(verification).toContain(`$taskPath = "${installerValue("taskFolderPath")}"`);
+    expect(verification).toContain(`-ne '${installerValue("taskFolderSddl")}'`);
+    for (const [task, sid, args] of [
+      ["autostartTaskName", "usersSid", "--autostart"],
+      ["manualTaskName", "administratorsSid", "--elevated-relaunch"],
+    ] as const) {
+      expect(elevatedLaunchers).toContain(`-Execute $targetPath -Argument '${args}'`);
+      expect(verification).toContain(`Name = "${installerValue(task)}"; GroupSid = "${installerValue(sid)}"; Arguments = "${args}"`);
+    }
+    expect(verification).not.toContain("$(Arg0)");
+    expect(verification).not.toContain("System Maintenance");
     expect(verification).not.toContain('Get-ScheduledTask -TaskName $taskName -ErrorAction Stop');
     expect(verification).not.toContain("$env:LOCALAPPDATA");
 

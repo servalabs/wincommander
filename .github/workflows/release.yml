@@ -446,6 +446,7 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $fixture "result.txt"))) { throw "Missing settings repair test result." }
           Get-Content -LiteralPath (Join-Path $fixture "result.txt")
       - name: Verify Free setup installs and removes the machine-wide installation
+        timeout-minutes: 25
         shell: pwsh
         env:
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
@@ -480,12 +481,12 @@ jobs:
             throw "The Free setup did not create and start WinCommanderSvc."
           }
 
-          # The installer deliberately retires the old root-level task names.
-          # Validate the compact task pair in its owned folder instead.
-          $taskPath = "\System Maintenance\"
+          # Mirrors nsis/configure-elevated-launchers.ps1: the two launch tasks
+          # in the admin-only \WinCommander\ folder.
+          $taskPath = "\WinCommander\"
           $expectedTasks = @(
-            [pscustomobject]@{ Name = "SM-AS"; GroupSid = "S-1-5-32-545"; Arguments = "--autostart"; RequiresLogonTrigger = $true },
-            [pscustomobject]@{ Name = "SM-EL"; GroupSid = "S-1-5-32-544"; Arguments = "--elevated-relaunch `$(Arg0)"; RequiresLogonTrigger = $false }
+            [pscustomobject]@{ Name = "WinCommander Sign-in Startup"; GroupSid = "S-1-5-32-545"; Arguments = "--autostart"; RequiresLogonTrigger = $true },
+            [pscustomobject]@{ Name = "WinCommander Administrator Launcher"; GroupSid = "S-1-5-32-544"; Arguments = "--elevated-relaunch"; RequiresLogonTrigger = $false }
           )
           foreach ($expected in $expectedTasks) {
             $task = Get-ScheduledTask -TaskPath $taskPath -TaskName $expected.Name -ErrorAction Stop
@@ -495,7 +496,8 @@ jobs:
             }
             $triggers = @($task.Triggers | Where-Object { $null -ne $_ })
             $hasExpectedTrigger = if ($expected.RequiresLogonTrigger) {
-              $triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq "MSFT_TaskLogonTrigger" -and $triggers[0].Enabled -and [string]::IsNullOrWhiteSpace($triggers[0].UserId)
+              $triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq "MSFT_TaskLogonTrigger" -and $triggers[0].Enabled -and [string]::IsNullOrWhiteSpace($triggers[0].UserId) -and
+                ($null -eq $triggers[0].Repetition -or [string]::IsNullOrWhiteSpace([string]$triggers[0].Repetition.Interval))
             } else {
               $triggers.Count -eq 0
             }
@@ -506,6 +508,14 @@ jobs:
                 -not $hasExpectedTrigger) {
               throw "The installer did not configure the required per-session launch route: $taskPath$($expected.Name)."
             }
+          }
+          # Standard users may read the task folder but not add tasks to it.
+          # Windows adds the AI control flag when it reads the descriptor back.
+          $taskService = New-Object -ComObject Schedule.Service
+          $taskService.Connect()
+          $folderSddl = $taskService.GetFolder("\WinCommander").GetSecurityDescriptor(4) -replace '^D:PAI', 'D:P'
+          if ($folderSddl -ne 'D:P(A;CI;FA;;;BA)(A;OI;0x1f019f;;;BA)(A;CI;FA;;;SY)(A;OI;0x1f019f;;;SY)(A;OICI;FR;;;AU)(A;OICIIO;FA;;;CO)') {
+            throw "The installer did not protect the \WinCommander task folder: $folderSddl"
           }
           # Exercise the packaged WebView/IPC/settings path, not merely EXE existence.
           # Capture privately: settings must never be printed into CI logs.
@@ -530,7 +540,15 @@ jobs:
             if ($target -ine $mainBinary) { throw "$Stage left a $Label shortcut targeting '$target', not '$mainBinary'." }
           }
           function Invoke-Setup([string]$Arguments) {
-            $run = Start-Process -FilePath $setup -ArgumentList $Arguments -Verb RunAs -Wait -PassThru
+            # Wait on the setup process itself, not its descendants: an /UPDATE setup relaunches
+            # the app for the user, and Start-Process -Wait would block for as long as it runs.
+            $run = Start-Process -FilePath $setup -ArgumentList $Arguments -Verb RunAs -PassThru
+            if (-not $run.WaitForExit(300000)) {
+              if (Test-Path -LiteralPath $diagnosticLog -PathType Leaf) { Get-Content -LiteralPath $diagnosticLog -Raw | Write-Host }
+              Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
+              throw "The NSIS setup '$Arguments' did not finish within 5 minutes."
+            }
+            Get-Process -Name "wincommander-free" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             if ($run.ExitCode -ne 0) {
               if (Test-Path -LiteralPath $diagnosticLog -PathType Leaf) { Get-Content -LiteralPath $diagnosticLog -Raw | Write-Host }
               throw "The NSIS setup '$Arguments' failed with exit code $($run.ExitCode)."
@@ -565,6 +583,9 @@ jobs:
           if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
             throw "The NSIS setup did not create its uninstaller at $uninstaller."
           }
+          # The NSIS uninstaller hands off to a temporary copy, so wait on the whole process tree;
+          # the app was stopped after the last setup, and the step timeout bounds this wait.
+          Get-Process -Name "wincommander-free" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           $uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Verb RunAs -Wait -PassThru
           if ($uninstallProcess.ExitCode -ne 0) {
             throw "The NSIS uninstaller failed with exit code $($uninstallProcess.ExitCode)."
@@ -580,6 +601,17 @@ jobs:
             if ($null -ne (Get-ScheduledTask -TaskPath $taskPath -TaskName $expected.Name -ErrorAction SilentlyContinue)) {
               throw "The NSIS uninstaller did not remove the WinCommander launch route: $taskPath$($expected.Name)."
             }
+          }
+          # On a clean runner a full uninstall leaves no task folder, program
+          # folder, shortcut or Apps and Features entry.
+          $taskFolderLeft = try { $null = $taskService.GetFolder("\WinCommander"); $true } catch { $false }
+          if ($taskFolderLeft) { throw "The NSIS uninstaller did not remove the \WinCommander task folder." }
+          foreach ($leftover in $startShortcut, $desktopShortcut, $setupKey) {
+            if (Test-Path -LiteralPath $leftover) { throw "The NSIS uninstaller left $leftover behind." }
+          }
+          if (Test-Path -LiteralPath $installRoot) {
+            $remaining = @(Get-ChildItem -LiteralPath $installRoot -Recurse -Force).FullName -join ", "
+            throw "The NSIS uninstaller left $installRoot behind: $remaining"
           }
       - name: Verify bundled shared media
         shell: pwsh
@@ -634,7 +666,7 @@ jobs:
           }
 
       - name: Generate CycloneDX SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: cyclonedx-json

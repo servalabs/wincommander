@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { applyWifiApproval, wifiStatusLabel, withWifiGuardOperation, type WifiGuardStatus } from './wifiGuard';
+import { applyWifiApproval, isWifiGuardWanted, wifiStatusLabel, withWifiGuardOperation, type WifiGuardStatus } from './wifiGuard';
 
 function status(overrides: Partial<WifiGuardStatus> = {}): WifiGuardStatus {
   return { schemaVersion: 2, instanceId: 'one', baselineRevision: 1, running: true, collectorHealthy: true, health: 'ready', observedAt: new Date().toISOString(), pollIntervalSecs: 10, interfaces: [{ interfaceId: 'a', name: 'Wi-Fi', state: 'connected', ssid: 'Example', ssidHex: '4578616d706c65', bssid: '02:00:00:00:00:01', authAlgorithm: 7, cipherAlgorithm: 4, authStrength: 3, signal: 70, trust: 'approved' }], ...overrides };
@@ -49,5 +49,15 @@ describe('Wi-Fi coverage truth', () => {
     const second = withWifiGuardOperation(async () => { result.push('stop'); });
     await Promise.resolve(); expect(result).toEqual(['configure']); release();
     await first.catch(() => undefined); await second; expect(result).toEqual(['configure', 'stop']);
+  });
+});
+
+describe('Wi-Fi Guard enforced by policy', () => {
+  test('policy turns the guard on over a stored off, absent or null switch', () => {
+    for (const stored of [false, undefined, null]) expect(isWifiGuardWanted(stored, true)).toBe(true);
+  });
+  test('negative control: without the policy only the stored switch counts', () => {
+    expect(isWifiGuardWanted(true, false)).toBe(true);
+    for (const stored of [false, undefined, null]) expect(isWifiGuardWanted(stored, false)).toBe(false);
   });
 });

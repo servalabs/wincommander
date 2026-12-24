@@ -26,7 +26,12 @@ export type TriggerType = Trigger["type"];
 export type Condition =
   | { type: "TimeCondition"; startHour: number; endHour: number }
   | { type: "SettingCondition"; path: string; operator: "==" | "!="; value: unknown }
-  | { type: "BatteryCondition"; operator: "<" | "<=" | ">" | ">=" | "==" | "!="; percentage: number };
+  | { type: "BatteryCondition"; operator: "<" | "<=" | ">" | ">=" | "==" | "!="; percentage: number }
+  | { type: "NetworkCondition"; mode: NetworkMode; ssidName?: string | null }
+  | { type: "USBPresenceCondition"; mode: UsbPresenceMode; deviceInstanceId?: string | null; deviceName?: string | null };
+
+export type NetworkMode = "any" | "connected-to" | "not-connected-to";
+export type UsbPresenceMode = "present" | "absent";
 
 // ── Actions ──────────────────────────────────────────────────────────────
 export type Action =

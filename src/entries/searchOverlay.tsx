@@ -4,6 +4,7 @@ import { emit } from "@tauri-apps/api/event";
 import EverythingSearchBar from "../components/EverythingSearchBar";
 import { ThemeProvider } from "../context/ThemeContext";
 import GlobalErrorBoundary from "../components/ErrorBoundary";
+import RolloutBridge from "../components/RolloutBridge";
 
 function SearchOverlayRoot() {
   useEffect(() => {
@@ -18,7 +19,14 @@ function SearchOverlayRoot() {
     return () => cancelAnimationFrame(firstFrame);
   }, []);
 
-  return <EverythingSearchBar overlayMode />;
+  // This webview has its own copy of the rollout store, so it needs its own bridge: without it the
+  // overlay would not know that policy hides Shred (the backend refuses it either way).
+  return (
+    <>
+      <RolloutBridge />
+      <EverythingSearchBar overlayMode />
+    </>
+  );
 }
 
 export function mountSearchOverlay(): void {

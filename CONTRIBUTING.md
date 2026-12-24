@@ -189,10 +189,12 @@ No human waits on a non-danger change.
 - **Reviewer ≠ author.** The `ai-review` workflow is a *separate*
   identity + fresh context + adversarial prompt (BESTPRACTICES 2.7 /
   2.8.12). Self-review by the authoring agent is not review.
-- **Human sign-off is scoped to danger paths only.** `CODEOWNERS`
-  requires owner approval on the licence / sidecar / `backend.rs` /
-  capabilities / workflows / licence-worker files. Everything else
-  merges on green checks alone.
+- **Human sign-off is scoped to danger paths only.** `.github/CODEOWNERS`
+  names the owner for the licence / sidecar / Pro installer / `backend.rs` /
+  Tauri config and capabilities / workflow files, and lists the shared wire
+  crates (still under a placeholder owner, see
+  [USER-TASKS.md](USER-TASKS.md)). Everything else merges on green checks
+  alone.
 - **Secrets never live in the agent's environment.** The agent uses the
   development licences locally; production signing and
   deploy keys live only in the tag-gated release pipeline (Actions
@@ -209,7 +211,6 @@ No human waits on a non-danger change.
 ## Communication
 
 - GitHub Issues for bug reports + feature requests
-- GitHub Discussions for questions, ideas, design feedback
 - Email security@servalabs.com for vulnerability reports
 
 ## Licensing — CLA required

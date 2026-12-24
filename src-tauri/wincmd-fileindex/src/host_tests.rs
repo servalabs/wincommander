@@ -2,6 +2,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::*;
+use crate::gate::AllowAll;
 use crate::live::apply::tests::DISK;
 use crate::ntfs::journal::REASON_FILE_CREATE;
 use crate::testing::{found, record, FakeDisk, Row, NOW};
@@ -68,7 +69,7 @@ impl Rig {
     /// Asks until the answer is no longer "building".
     pub(super) fn ask(&self, request: &HostQuery) -> HostAnswer {
         for _ in 0..500 {
-            let answer = self.host.search(request);
+            let answer = self.host.search(request, &mut AllowAll);
             if answer != HostAnswer::Building {
                 return answer;
             }
@@ -92,7 +93,7 @@ impl Rig {
 #[test]
 fn first_use_answers_building_and_later_use_answers_from_the_table() {
     let rig = rig(DISK);
-    assert_eq!(rig.host.search(&query("acme")), HostAnswer::Building);
+    assert_eq!(rig.host.search(&query("acme"), &mut AllowAll), HostAnswer::Building);
     assert_eq!(
         rig.paths(&query("acme")),
         vec![format!(r"{DOCS}\Invoices\acme.pdf")]
@@ -107,7 +108,7 @@ fn first_use_answers_building_and_later_use_answers_from_the_table() {
 fn no_allowed_volume_is_unavailable_and_a_failed_scan_too() {
     let rig = rig(DISK);
     rig.allowed.lock().unwrap().clear();
-    assert_eq!(rig.host.search(&query("acme")), HostAnswer::Unavailable);
+    assert_eq!(rig.host.search(&query("acme"), &mut AllowAll), HostAnswer::Unavailable);
     rig.disk.fail_scans('C');
     *rig.allowed.lock().unwrap() = vec![volume('C', "disk-1")];
     assert_eq!(rig.ask(&query("acme")), HostAnswer::Unavailable);
@@ -126,7 +127,7 @@ fn a_changed_drive_identity_drops_the_volume_before_any_answer_includes_its_rows
         ],
     );
     *rig.allowed.lock().unwrap() = vec![volume('C', "disk-2")];
-    let after = rig.host.search(&query("acme"));
+    let after = rig.host.search(&query("acme"), &mut AllowAll);
     assert_eq!(after, HostAnswer::Building);
     assert!(rig.paths(&query("acme")).is_empty());
     assert_eq!(rig.paths(&query("vault")), vec![r"C:\Private\vault.txt"]);
@@ -137,7 +138,7 @@ fn a_drive_that_leaves_the_list_is_dropped_at_once() {
     let rig = rig(DISK);
     assert!(!rig.paths(&query("acme")).is_empty());
     rig.allowed.lock().unwrap().clear();
-    assert_eq!(rig.host.search(&query("acme")), HostAnswer::Unavailable);
+    assert_eq!(rig.host.search(&query("acme"), &mut AllowAll), HostAnswer::Unavailable);
     assert!(rig.host.loaded_drives().is_empty());
 }
 
@@ -152,7 +153,7 @@ fn tables_are_freed_after_thirty_idle_minutes_and_rebuilt_on_the_next_search() {
     rig.advance(61 * SECOND);
     rig.host.inner.evict_idle();
     assert!(rig.host.loaded_drives().is_empty());
-    assert_eq!(rig.host.search(&query("acme")), HostAnswer::Building);
+    assert_eq!(rig.host.search(&query("acme"), &mut AllowAll), HostAnswer::Building);
     rig.paths(&query("acme"));
     assert_eq!(rig.disk.scans('C'), 2);
 }
@@ -162,7 +163,7 @@ fn a_search_after_a_long_idle_gap_rebuilds_even_if_nothing_evicted_the_tables() 
     let rig = rig(DISK);
     rig.paths(&query("acme"));
     rig.advance(31 * 60 * SECOND);
-    assert_eq!(rig.host.search(&query("acme")), HostAnswer::Building);
+    assert_eq!(rig.host.search(&query("acme"), &mut AllowAll), HostAnswer::Building);
 }
 
 #[test]
@@ -189,10 +190,10 @@ fn the_eligibility_list_is_consulted_on_every_search_and_before_a_refresh() {
     let rig = rig(DISK);
     rig.paths(&query("acme"));
     let before = rig.asked.load(Ordering::Relaxed);
-    rig.host.search(&query("acme"));
+    rig.host.search(&query("acme"), &mut AllowAll);
     assert_eq!(rig.asked.load(Ordering::Relaxed), before + 1);
     rig.advance(3 * SECOND);
-    rig.host.search(&query("acme"));
+    rig.host.search(&query("acme"), &mut AllowAll);
     for _ in 0..200 {
         if rig.asked.load(Ordering::Relaxed) >= before + 3 {
             return;
@@ -222,7 +223,7 @@ fn a_volume_found_ineligible_during_a_refresh_is_left_out_of_that_answer() {
         PATIENT,
     );
     for _ in 0..500 {
-        if matches!(host.search(&query("acme")), HostAnswer::Ready { .. }) {
+        if matches!(host.search(&query("acme"), &mut AllowAll), HostAnswer::Ready { .. }) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -230,7 +231,7 @@ fn a_volume_found_ineligible_during_a_refresh_is_left_out_of_that_answer() {
     clock.fetch_add(3 * SECOND, Ordering::Relaxed);
     calls.store(1, Ordering::Relaxed);
     // The volume is dropped and starts over; it must not answer from the old table.
-    assert_eq!(host.search(&query("acme")), HostAnswer::Building);
+    assert_eq!(host.search(&query("acme"), &mut AllowAll), HostAnswer::Building);
 }
 
 #[test]
@@ -247,7 +248,7 @@ fn a_slow_refresh_delays_a_search_by_at_most_the_wait_cap() {
         impatient,
     );
     for _ in 0..500 {
-        if matches!(host.search(&query("acme")), HostAnswer::Ready { .. }) {
+        if matches!(host.search(&query("acme"), &mut AllowAll), HostAnswer::Ready { .. }) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -255,7 +256,7 @@ fn a_slow_refresh_delays_a_search_by_at_most_the_wait_cap() {
     rig.disk.slow_journal(Duration::from_millis(600));
     rig.advance(3 * SECOND);
     let started = Instant::now();
-    let answer = host.search(&query("acme"));
+    let answer = host.search(&query("acme"), &mut AllowAll);
     assert!(
         started.elapsed() < Duration::from_millis(400),
         "{:?}",
@@ -266,3 +267,9 @@ fn a_slow_refresh_delays_a_search_by_at_most_the_wait_cap() {
 
 #[path = "host_query_tests.rs"]
 mod query_tests;
+
+#[path = "host_gate_counting.rs"]
+mod gate_counting;
+
+#[path = "host_gate_tests.rs"]
+mod gate_tests;

@@ -307,7 +307,10 @@ mod real_files {
 
     fn temp_dir(tag: &str) -> TempDir {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("wc-rename-{tag}-{}-{nanos}", std::process::id()));
+        // The service answers with the long path; TEMP can arrive in 8.3 form (`RUNNER~1`) on a CI runner.
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = temp.to_str().unwrap().strip_prefix(r"\\?\").map_or(temp.clone(), std::path::PathBuf::from);
+        let dir = temp.join(format!("wc-rename-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(dir.join("New folder")).unwrap();
         TempDir(dir)
     }

@@ -71,6 +71,9 @@ mod fleet_transport;
 #[cfg(windows)]
 mod reconciler;
 
+#[cfg(windows)]
+mod network_enforcer;
+
 // Cross-platform by design (C2): the generic verify/version-guard/compile
 // engine and every test in this module compile and run on Linux CI too;
 // only its internal `WindowsPolicyFs`/`windows_acl` submodule is
@@ -433,6 +436,7 @@ async fn run(mut stop_rx: Option<tokio::sync::watch::Receiver<bool>>) {
         Arc::clone(&clipboard_state),
     ));
     tokio::spawn(reconciler::run());
+    tokio::spawn(network_enforcer::run());
     tokio::spawn(command_worker::run());
     tokio::spawn(fleet_transport::run());
     #[cfg(feature = "experimental-pq-licence")]

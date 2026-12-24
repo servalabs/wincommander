@@ -1000,3 +1000,23 @@ html.light .sfp-section-bar {
 }
 
 .sfp-results-scroll { scrollbar-color: var(--color-text-secondary) var(--color-bg-secondary); scrollbar-width: thin; }
+
+/* ── Index limit prompt ── */
+.sfp-index-prompt {
+  border: 1px solid var(--color-border);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--color-bg-secondary) 80%, transparent);
+  padding: 8px 12px;
+  margin: 6px 0;
+}
+
+.sfp-index-prompt__text {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+
+.sfp-index-prompt__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

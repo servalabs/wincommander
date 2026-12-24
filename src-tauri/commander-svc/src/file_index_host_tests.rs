@@ -2,7 +2,7 @@
 use std::cell::Cell;
 
 use serde_json::json;
-use wincmd_fileindex::{FileHit, HostAnswer, HostKind, HostOrder, HostQuery};
+use wincmd_fileindex::{AllowAll, FileHit, HostAnswer, HostKind, HostOrder, HostQuery, Verdict};
 use wincmd_shared::file_index::MAX_QUERY_CHARS;
 
 use super::*;
@@ -13,17 +13,45 @@ struct Fake {
     calls: Cell<u32>,
     seen: std::cell::RefCell<Option<HostQuery>>,
     answer: HostAnswer,
+    /// A folder the fake engine asks the gate about, and what the gate said.
+    ask_gate: Option<&'static str>,
+    verdict: Cell<Option<Verdict>>,
 }
 
 impl Fake {
     fn new(answer: HostAnswer) -> Self {
-        Self { calls: Cell::new(0), seen: Default::default(), answer }
+        Self {
+            calls: Cell::new(0),
+            seen: Default::default(),
+            answer,
+            ask_gate: None,
+            verdict: Cell::new(None),
+        }
+    }
+}
+
+struct Panics;
+
+impl FolderGate for Panics {
+    fn check(&mut self, _folder: &str) -> Verdict {
+        panic!("an administrator's search must not use a gate");
+    }
+}
+
+struct Denies;
+
+impl FolderGate for Denies {
+    fn check(&mut self, _folder: &str) -> Verdict {
+        Verdict::Deny
     }
 }
 
 impl Engine for Fake {
-    fn search(&self, query: &HostQuery) -> HostAnswer {
+    fn search(&self, query: &HostQuery, gate: &mut dyn FolderGate) -> HostAnswer {
         self.calls.set(self.calls.get() + 1);
+        if let Some(folder) = self.ask_gate {
+            self.verdict.set(Some(gate.check(folder)));
+        }
         *self.seen.borrow_mut() = Some(query.clone());
         self.answer.clone()
     }
@@ -57,7 +85,7 @@ fn unknown_request_field_is_refused() {
     let engine = Fake::new(ready());
     let mut args = base();
     args["include_private"] = json!(true);
-    assert_eq!(run(args, user(), &engine, &profiles, 1), Err(INVALID));
+    assert_eq!(run(args, user(), &engine, &profiles, Some(&mut AllowAll), 1), Err(INVALID));
     assert_eq!(engine.calls.get(), 0);
 }
 
@@ -67,14 +95,14 @@ fn oversized_request_is_refused_before_the_engine_is_called() {
     let mut args = base();
     args["query"] = json!("x".repeat(MAX_QUERY_CHARS + 1));
     let read = || -> Result<Vec<(String, String)>, ()> { panic!("profiles read before validation") };
-    assert_eq!(run(args, user(), &engine, &read, 1), Err(INVALID));
+    assert_eq!(run(args, user(), &engine, &read, Some(&mut AllowAll), 1), Err(INVALID));
     assert_eq!(engine.calls.get(), 0);
 }
 
 #[test]
 fn caller_without_identity_is_refused() {
     let engine = Fake::new(ready());
-    assert_eq!(run(base(), None, &engine, &profiles, 1), Err(NO_IDENTITY));
+    assert_eq!(run(base(), None, &engine, &profiles, Some(&mut AllowAll), 1), Err(NO_IDENTITY));
     assert_eq!(engine.calls.get(), 0);
 }
 
@@ -82,14 +110,14 @@ fn caller_without_identity_is_refused() {
 fn unreadable_profile_list_refuses_a_standard_user() {
     let engine = Fake::new(ready());
     let read = || -> Result<Vec<(String, String)>, ()> { Err(()) };
-    assert_eq!(run(base(), user(), &engine, &read, 1), Err(UNAVAILABLE));
+    assert_eq!(run(base(), user(), &engine, &read, Some(&mut AllowAll), 1), Err(UNAVAILABLE));
     assert_eq!(engine.calls.get(), 0);
 }
 
 #[test]
 fn standard_user_search_carries_other_profiles_as_exclusions() {
     let engine = Fake::new(ready());
-    run(base(), user(), &engine, &profiles, 1).unwrap();
+    run(base(), user(), &engine, &profiles, Some(&mut AllowAll), 1).unwrap();
     let seen = engine.seen.borrow().clone().unwrap();
     assert_eq!(seen.excluded_folders, vec![r"C:\Users\other".to_string()]);
 }
@@ -99,7 +127,7 @@ fn administrator_gets_no_exclusions_and_the_list_is_not_even_read() {
     let engine = Fake::new(ready());
     let admin = Some(Caller { sid: ME.into(), is_admin: true });
     let read = || -> Result<Vec<(String, String)>, ()> { panic!("read for admin") };
-    run(base(), admin, &engine, &read, 1).unwrap();
+    run(base(), admin, &engine, &read, Some(&mut AllowAll), 1).unwrap();
     assert!(engine.seen.borrow().clone().unwrap().excluded_folders.is_empty());
 }
 
@@ -108,16 +136,16 @@ fn request_cannot_name_its_own_exclusions_or_identity() {
     let engine = Fake::new(ready());
     let mut args = base();
     args["excluded_folders"] = json!([]);
-    assert_eq!(run(args.clone(), user(), &engine, &profiles, 1), Err(INVALID));
+    assert_eq!(run(args.clone(), user(), &engine, &profiles, Some(&mut AllowAll), 1), Err(INVALID));
     args = base();
     args["caller_sid"] = json!("S-1-5-18");
-    assert_eq!(run(args, user(), &engine, &profiles, 1), Err(INVALID));
+    assert_eq!(run(args, user(), &engine, &profiles, Some(&mut AllowAll), 1), Err(INVALID));
 }
 
 #[test]
 fn reply_carries_no_match_count() {
     let engine = Fake::new(ready());
-    let reply = run(base(), user(), &engine, &profiles, 1).unwrap();
+    let reply = run(base(), user(), &engine, &profiles, Some(&mut AllowAll), 1).unwrap();
     let text = reply.to_string();
     assert!(!text.contains("total") && !text.contains("count") && !text.contains("score"));
     assert_eq!(reply["status"], "ready");
@@ -130,7 +158,7 @@ fn reply_carries_no_match_count() {
 fn building_and_unavailable_answers_carry_no_rows() {
     for (answer, status) in [(HostAnswer::Building, "building"), (HostAnswer::Unavailable, "unavailable")] {
         let engine = Fake::new(answer);
-        let reply = run(base(), user(), &engine, &profiles, 1).unwrap();
+        let reply = run(base(), user(), &engine, &profiles, Some(&mut AllowAll), 1).unwrap();
         assert_eq!(reply["status"], status);
         assert_eq!(reply["hits"], json!([]));
     }
@@ -145,7 +173,7 @@ fn wire_to_host_mapping_covers_every_field() {
         "filters":{"kind":"folders","extensions":["pdf","txt"],"min_size":1,"max_size":2,
                    "modified_from":3,"modified_before":4}
     });
-    run(args, user(), &engine, &profiles, 777).unwrap();
+    run(args, user(), &engine, &profiles, Some(&mut AllowAll), 777).unwrap();
     let q = engine.seen.borrow().clone().unwrap();
     assert_eq!((q.text.as_str(), q.limit, q.offset, q.utc_offset_seconds), ("report", 25, 50, 19800));
     assert_eq!(q.scope_path.as_deref(), Some(r"C:\Work"));
@@ -162,7 +190,7 @@ fn files_kind_and_modified_order_map_correctly() {
     let mut args = base();
     args["order"] = json!("modified_desc");
     args["filters"] = json!({"kind":"files"});
-    run(args, user(), &engine, &profiles, 1).unwrap();
+    run(args, user(), &engine, &profiles, Some(&mut AllowAll), 1).unwrap();
     let q = engine.seen.borrow().clone().unwrap();
     assert_eq!((q.kind, q.order), (Some(HostKind::Files), HostOrder::ModifiedDesc));
 }
@@ -178,4 +206,30 @@ fn host_to_wire_mapping_keeps_every_hit_field() {
 #[test]
 fn caller_needs_a_user_sid() {
     assert!(Caller::from_peer(None, true).is_none());
+}
+
+#[test]
+fn standard_user_search_without_a_gate_is_refused_before_the_engine_runs() {
+    let engine = Fake::new(ready());
+    assert_eq!(run(base(), user(), &engine, &profiles, None, 1), Err(UNAVAILABLE));
+    assert_eq!(engine.calls.get(), 0);
+}
+
+#[test]
+fn standard_user_search_reaches_the_engine_with_the_callers_own_gate() {
+    let mut engine = Fake::new(ready());
+    engine.ask_gate = Some(r"C:\Secret");
+    run(base(), user(), &engine, &profiles, Some(&mut Denies), 1).unwrap();
+    assert_eq!(engine.verdict.get(), Some(Verdict::Deny));
+}
+
+#[test]
+fn administrator_search_never_touches_a_gate() {
+    let mut engine = Fake::new(ready());
+    engine.ask_gate = Some(r"C:\Secret");
+    let admin = Some(Caller { sid: ME.into(), is_admin: true });
+    let read = || -> Result<Vec<(String, String)>, ()> { panic!("read for admin") };
+    run(base(), admin.clone(), &engine, &read, Some(&mut Panics), 1).unwrap();
+    assert_eq!(engine.verdict.get(), Some(Verdict::Allow));
+    run(base(), admin, &engine, &read, None, 1).unwrap();
 }

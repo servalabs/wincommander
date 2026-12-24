@@ -502,6 +502,7 @@ fn local_policy_response_for(
         .map(|rule| rule.id)
         .collect();
     rules.retain(|rule| !catalog_ids.contains(&rule.id) || !managed_ids.contains(&rule.id));
+
     (
         ClipboardPolicyResponse { reporting_binding:None,
             content_rules: None,
@@ -518,7 +519,7 @@ fn install_local_policy(
 ) -> Result<(), String> {
     let (response, lookup) = local_policy_response(enabled, custom);
     let mut store = POLICY.lock().unwrap();
-    let result = store.install_local(&response);
+    let result = demand::install_local(&mut store, &response);
     let rules_compiled = store.rules_compiled_for(PolicySource::Local);
     drop(store);
 
@@ -1023,6 +1024,11 @@ static FLEET_FLUSHING: AtomicBool = AtomicBool::new(false);
 mod content_metadata;
 #[path = "paste_monitor_protection.rs"]
 mod protection;
+#[path = "paste_monitor_demand.rs"]
+mod demand;
+pub(crate) use demand::{
+    allow_fleet_start, reconcile as reconcile_watch_demand, set_organisation_standing,
+};
 #[path = "paste_monitor_policy_binding.rs"]
 mod policy_binding;
 
@@ -1220,7 +1226,7 @@ fn handle_combined_emit(
     });
 
     // Schedule auto-clear if enabled — same trigger/timing as before.
-    if AUTO_CLEAR_ENABLED.load(Ordering::SeqCst) {
+    if AUTO_CLEAR_ENABLED.load(Ordering::SeqCst) && demand::may_change_clipboard() {
         let secs = AUTO_CLEAR_SECONDS.load(Ordering::SeqCst) as u64;
         *PENDING_CLEAR.lock().unwrap() = Some(schedule_clear(Instant::now(), secs, clipboard_hash));
     }
@@ -1274,21 +1280,27 @@ fn handle_combined_emit(
 
 #[tauri::command]
 pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
+    if !demand::set_user_wants(true) {
+        // The monitor is global, while the editor only mounts when the Privacy
+        // panel is opened. Activate the encrypted per-user rules here so a saved
+        // local phrase works immediately after every application launch.
+        if let Err(error) = crate::local_clipboard_rules::load_rules() {
+            crate::log_message(
+                "warn",
+                &format!("[PasteMonitor] saved local rules were not activated: {error}"),
+            );
+        }
+    }
+    demand::reconcile_starting(Some(app));
+    Ok(())
+}
+
+fn run_watcher(app: AppHandle) {
     if RUNNING.swap(true, Ordering::SeqCst) {
-        return Ok(()); // already running, idempotent
+        return; // already running, idempotent
     }
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     crate::log_message("debug", "[PasteMonitor] watcher started");
-
-    // The monitor is global, while the editor only mounts when the Privacy
-    // panel is opened. Activate the encrypted per-user rules here so a saved
-    // local phrase works immediately after every application launch.
-    if let Err(error) = crate::local_clipboard_rules::load_rules() {
-        crate::log_message(
-            "warn",
-            &format!("[PasteMonitor] saved local rules were not activated: {error}"),
-        );
-    }
 
     {
         let enabled = *ENABLED_CATEGORIES.lock().unwrap();
@@ -1339,7 +1351,11 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
                 // transition so a station that was already locked at
                 // startup does not trigger a spurious clear.
                 if let Some(locked) = workstation_is_locked() {
-                    if locked && !was_locked && AUTO_CLEAR_ON_LOCK.load(Ordering::SeqCst) {
+                    if locked
+                        && !was_locked
+                        && AUTO_CLEAR_ON_LOCK.load(Ordering::SeqCst)
+                        && demand::may_change_clipboard()
+                    {
                         let cleared = clear_clipboard();
                         HEALTH.lock().unwrap().clear_failing = clear_health_after_attempt(cleared);
                         if cleared {
@@ -1364,7 +1380,9 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
                             ReadOutcome::Text(t) => Some(hash_text(&t)),
                             ReadOutcome::NoText | ReadOutcome::Failed => None,
                         };
-                        if should_auto_clear(pending, Instant::now(), current_hash) {
+                        if demand::may_change_clipboard()
+                            && should_auto_clear(pending, Instant::now(), current_hash)
+                        {
                             let cleared = clear_clipboard();
                             HEALTH.lock().unwrap().clear_failing =
                                 clear_health_after_attempt(cleared);
@@ -1460,7 +1478,9 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
                 //    category pattern matching so a hijack signature isn't
                 //    masked by an unrelated secret landing on the
                 //    clipboard at the same time).
-                let swap_hit: Option<CryptoFamily> = if CRYPTO_SWAP_ENABLED.load(Ordering::SeqCst) {
+                let swap_hit: Option<CryptoFamily> = if CRYPTO_SWAP_ENABLED.load(Ordering::SeqCst)
+                    && demand::user_is_in_charge()
+                {
                     let current = extract_crypto_addresses(&text);
                     let mut last_map = LAST_CRYPTO_ADDR.lock().unwrap();
                     decide_crypto_swap(&current, &mut last_map, Instant::now())
@@ -1543,7 +1563,8 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
                         // Keep the installed policy stable through the conditional clipboard write.
                         let (outcome, replacement_hash) = protection::apply(
                             &observation.findings, &text, &observation.local_spans,
-                            &mut Win32Writer::default(), crate::license::has_paid_entitlement(),
+                            &mut Win32Writer::default(),
+                            crate::license::has_paid_entitlement() && demand::may_change_clipboard(),
                         );
                         (observation, fleet_policy_version, outcome, replacement_hash, content_metadata::current_binding())
                     };
@@ -1585,7 +1606,14 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
             crate::log_message("debug", "[PasteMonitor] watcher stopped");
         });
     }
+}
 
+/// Releases the user's own switch. The watcher keeps running while the
+/// organisation has published clipboard rules.
+#[tauri::command]
+pub async fn stop_paste_monitor() -> Result<(), String> {
+    demand::set_user_wants(false);
+    demand::reconcile();
     Ok(())
 }
 
@@ -1605,13 +1633,11 @@ pub async fn start_paste_monitor(app: AppHandle) -> Result<(), String> {
 /// `clipboard_guard_helper::listener`'s blocking `ClipboardChangeSource`
 /// API (see that crate's own `bin/main.rs`, which has the identical gap
 /// and says so).
-#[tauri::command]
-pub async fn stop_paste_monitor() -> Result<(), String> {
+fn halt_watcher() {
     RUNNING.store(false, Ordering::SeqCst);
     if let Some(stop) = LISTENER_STOP.lock().unwrap().take() {
         stop.store(true, Ordering::SeqCst);
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1749,11 +1775,10 @@ pub async fn refresh_managed_clipboard_guard_rules() -> Result<(), String> {
         if !policy_binding::accepts_fetched_policy(requested_binding.as_deref(), content_metadata::current_binding().as_deref(), &response, store.fleet().policy_version) {
             return Err("managed clipboard policy belongs to a changed enrollment or older revision".into());
         }
-        store
-            .install_local(&candidate_local)
+        demand::install_local(&mut store, &candidate_local)
             .map_err(|_| "local clipboard policy was rejected".to_string())?;
         if store.install_fleet(&response).is_err() {
-            let _ = store.install_local(&local);
+            let _ = demand::install_local(&mut store, &local);
             return Err("managed clipboard policy was rejected".to_string());
         }
         *MANAGED_FLEET_RULES.lock().unwrap() = response;
@@ -1762,6 +1787,7 @@ pub async fn refresh_managed_clipboard_guard_rules() -> Result<(), String> {
         health.rules_compiled = store.rules_compiled_for(PolicySource::Local);
         health.policy_current = true;
     }
+    demand::reconcile();
     Ok(())
 }
 
@@ -1794,7 +1820,7 @@ fn clear_managed_content_source(binding: Option<String>, only_if_changed: bool) 
         let custom = LOCAL_CUSTOM_RULES.lock().unwrap().clone();
         let (local, lookup) = local_policy_response_for(&enabled, &custom, &empty);
         store.clear_fleet_on_unenroll();
-        let local_result = store.install_local(&local);
+        let local_result = demand::install_local(&mut store, &local);
         *MANAGED_FLEET_RULES.lock().unwrap() = empty;
         *RULE_LOOKUP.lock().unwrap() = lookup;
         content_metadata::clear();
@@ -1804,6 +1830,7 @@ fn clear_managed_content_source(binding: Option<String>, only_if_changed: bool) 
         health.rules_compiled = store.rules_compiled_for(PolicySource::Local);
         health.policy_current = local_result.is_ok();
     }
+    demand::reconcile();
 }
 
 /// Mute the watcher for N minutes. While snoozed the loop still runs
@@ -1893,7 +1920,9 @@ pub async fn drain_paste_monitor_pending_reports() -> Result<Vec<ClipboardEventR
 
 #[tauri::command]
 pub async fn set_paste_monitor_crypto_swap(enabled: bool) -> Result<(), String> {
-    crate::license::require_paid("clipboard crypto-swap guard")?;
+    if enabled {
+        crate::license::require_paid("clipboard crypto-swap guard")?;
+    }
     CRYPTO_SWAP_ENABLED.store(enabled, Ordering::SeqCst);
     if !enabled {
         // Clearing the per-family last-seen map on disable means a later
@@ -1920,7 +1949,9 @@ pub struct AutoClearConfig {
 
 #[tauri::command]
 pub async fn set_paste_monitor_auto_clear(enabled: bool, seconds: u32) -> Result<(), String> {
-    crate::license::require_paid("clipboard auto-clear")?;
+    if enabled {
+        crate::license::require_paid("clipboard auto-clear")?;
+    }
     // Clamp to a sane window — 5 s minimum (anything below races the
     // user's own paste action), 600 s maximum (10 min is plenty).
     let secs = seconds.clamp(5, 600);
@@ -2019,6 +2050,57 @@ mod tests {
     // through the NEW wincmd_clip_rules-backed pipeline (plan's test
     // list: "Behaviour parity for each of the 8 legacy categories").
     // ═══════════════════════════════════════════════════════════════
+
+    /// The app calls stop on every launch with the local switch off, so that
+    /// call must not end monitoring the organisation published. No listener is
+    /// started here: only the watcher's own running flag is exercised.
+    #[test]
+    fn releasing_the_local_switch_keeps_published_fleet_rules_watched() {
+        // A decoy session, set by other tests, would rightly end the watch.
+        let _state = crate::settings::GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::mem::replace(
+            &mut *MANAGED_FLEET_RULES.lock().unwrap(),
+            ClipboardPolicyResponse {
+                reporting_binding: Some("scope".into()),
+                content_rules: None,
+                policy_version: 1,
+                rules: wincmd_clip_rules::builtin_rules(),
+            },
+        );
+        RUNNING.store(true, Ordering::SeqCst);
+        tauri::async_runtime::block_on(stop_paste_monitor()).unwrap();
+        let still_watching = RUNNING.swap(false, Ordering::SeqCst);
+        *MANAGED_FLEET_RULES.lock().unwrap() = previous;
+        demand::reconcile();
+        assert!(still_watching);
+    }
+
+    /// Run as the Fleet loop does once the licence lapses or Fleet is switched
+    /// off: the rules stay cached, but nobody may watch on their behalf.
+    #[test]
+    fn a_lapsed_fleet_licence_ends_the_organisation_watch() {
+        let _state = crate::settings::GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::mem::replace(
+            &mut *MANAGED_FLEET_RULES.lock().unwrap(),
+            ClipboardPolicyResponse {
+                reporting_binding: Some("scope".into()),
+                content_rules: None,
+                policy_version: 1,
+                rules: wincmd_clip_rules::builtin_rules(),
+            },
+        );
+        RUNNING.store(true, Ordering::SeqCst);
+        demand::set_organisation_standing(false);
+        let still_watching = RUNNING.swap(false, Ordering::SeqCst);
+        demand::set_organisation_standing(true);
+        *MANAGED_FLEET_RULES.lock().unwrap() = previous;
+        demand::reconcile();
+        assert!(!still_watching);
+    }
 
     #[test]
     fn managed_removal_prepares_local_builtins_without_an_empty_intermediate_policy() {

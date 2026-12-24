@@ -67,7 +67,7 @@ export interface BlocklistFeature extends FeatureDef {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// THE 13 BLOCKLISTS — single source of truth
+// THE 15 BLOCKLISTS — single source of truth
 // ═══════════════════════════════════════════════════════════════════════
 //
 // All free per user comment ("hostsfile rewrite is trivial; competing with
@@ -256,6 +256,19 @@ export const BLOCKLISTS: BlocklistFeature[] = [
     proOnly: false,
     emoji: "☁️",
     logo: saas["gdrive.svg"],
+  },
+  {
+    id: "blocklist.social-media",
+    panel: "network",
+    label: "Social Media",
+    description: "Block Facebook, Instagram, Threads, TikTok, X/Twitter, Snapchat, Pinterest and Reddit by name. YouTube, LinkedIn and WhatsApp are not listed.",
+    tier: "free",
+    needsAdmin: true,
+    irreversible: false,
+    reducesSecurity: false,
+    proOnly: false,
+    emoji: "💬",
+    icon: "ban-circle",
   },
 ];
 

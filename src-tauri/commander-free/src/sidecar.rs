@@ -141,9 +141,7 @@ fn is_vault_mount_mutation(feature_id: &str) -> bool {
         "Dismount-AllEncryptionVolumes",
         "Dismount-AllEncryptedVolumes",
         "Set-EncryptionVolumePassword",
-    ]
-    .iter()
-    .any(|name| *name == feature_id)
+    ].contains(&feature_id)
 }
 
 fn request_timeout_for(feature_id: &str, args: &serde_json::Value) -> Option<Duration> {
@@ -1766,6 +1764,9 @@ fn is_agent_affine(feature_id: &str) -> bool {
                 | "set_usb_autosandbox_config"
                 | "get_usb_autosandbox_recent"
                 | "clear_usb_autosandbox_recent"
+                | "set_usb_policy_block"
+                | "stop_usb_policy_block"
+                | "usb_policy_block_status"
                 | "Set-UsbDeviceBlock"
                 | "Set-UsbDeviceAllow"
                 | "Set-UsbVolumeReadOnly"

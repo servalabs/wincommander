@@ -403,3 +403,24 @@ fn an_ordinary_epoch_never_touches_a_pending_shield_transaction() {
     let next = apply_with(&in_generation(&f, 11, GENERATION_OLD, false), |_| Ok(())).unwrap();
     assert!(next.app.fleet.privacy_shield_policy_transaction.is_some());
 }
+
+#[test]
+fn signed_epoch_never_overwrites_the_local_shield_sensitivity_profile() {
+    let fixture = Fixture::new();
+    let mut current = SETTINGS_CACHE.lock().unwrap().as_ref().unwrap().clone();
+    current.app.local_privacy_shield_sensitivity = Some(crate::shield_sensitivity::LocalShieldSensitivity {
+        mode: Some("relaxed".into()),
+        ..Default::default()
+    });
+    for mode in ["merge", "overwrite"] {
+        let mut epoch = fixture.epoch(11, mode);
+        epoch.config = json!({"privacy":{"privacyShield":{"gazeDetectionEnabled":true,"lookAwayDelaySeconds":10}}});
+        let preimage = wincmd_shared::fleet::epoch_preimage(&wincmd_shared::fleet::EpochSigningInput {
+            version: i64::from(epoch.version), config: &epoch.config, locked_paths: &epoch.locked_paths,
+            managed: epoch.managed, target_kind: "org", target_id: None,
+        });
+        epoch.signature = Some(STANDARD.encode(fixture.key.sign(&preimage).to_bytes()));
+        let candidate = prepare(&current, &epoch).unwrap();
+        assert_eq!(candidate.app.local_privacy_shield_sensitivity, current.app.local_privacy_shield_sensitivity, "{mode}");
+    }
+}

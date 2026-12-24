@@ -6,21 +6,25 @@
 
 function Resolve-PythonPath {
     # mediapipe requires Python <= 3.12. This function only returns a 3.12.x interpreter.
-    # Refresh PATH to catch new installations
-    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
-    
+    # The installer's choice comes first, so the detector runs the Python that holds the
+    # pinned packages. Find-Python312Exe also refreshes PATH for the lookup below.
+    $python = Find-Python312Exe
+    # An elevated run uses only an interpreter that passes the installer's trust check.
+    # Otherwise the detector has only this user's rights, so a per-user Python is fine.
+    if ($python -or (Test-IsAdmin)) { return $python }
+
     # Helper: returns $true only if exe reports Python 3.12.x
     function Test-IsPy312 { param([string]$Exe)
         if (-not (Test-Path $Exe -ErrorAction SilentlyContinue)) { return $false }
         if ($Exe -match 'WindowsApps') { return $false }
-        try { $v = & $Exe --version 2>&1 | Out-String; return ($v -match 'Python 3\.12\.') } catch { return $false }
+        return ((Get-PythonVersionText $Exe) -match 'Python 3\.12\.')
     }
 
     # 1. Well-known Python 3.12 directories (highest priority)
     $candidates = @(
         "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
         "$env:ProgramFiles\Python312\python.exe",
-        "$env:ProgramFiles(x86)\Python312\python.exe",
+        "${env:ProgramFiles(x86)}\Python312\python.exe",
         "C:\Python312\python.exe"
     )
     foreach ($c in $candidates) { if (Test-IsPy312 $c) { return $c } }
@@ -39,7 +43,7 @@ function Resolve-PythonPath {
 
     # 3. Walk PATH - skip anything that isn't 3.12
     foreach ($dir in ($env:Path -split ';')) {
-        if ($dir -match 'WindowsApps') { continue }
+        if ([string]::IsNullOrWhiteSpace($dir) -or $dir -match 'WindowsApps') { continue }
         $exe = Join-Path $dir 'python.exe'
         if (Test-IsPy312 $exe) { return $exe }
     }
@@ -550,6 +554,17 @@ function Start-PrivacyShield {
         [int]$OverlayOpacity = 200,
         [int]$WakeDelayMs = 150,
         [ValidateRange(0, 300)][int]$LookAwayDelaySeconds = 0,
+        # Local look-away sensitivity (see Privacy Shield "Look-away sensitivity").
+        # Omitted = the detector's strict legacy defaults; Fleet starts never pass these.
+        [ValidateRange(0.05, 0.40)][double]$YawBlurRatio,
+        [ValidateRange(0.20, 0.80)][double]$YawBlackoutRatio,
+        [ValidateRange(0, 600)][int]$EscalateBlackoutSeconds,
+        [ValidateRange(0, 120)][int]$AwayGraceSeconds,
+        [ValidateRange(0.0, 0.05)][double]$EdgeMargin,
+        [ValidateRange(0, 60)][int]$DegenerateGraceFrames,
+        [ValidateRange(0, 60)][int]$FullTurnGraceSeconds,
+        [ValidateRange(0.0, 0.5)][double]$YawHysteresis,
+        [switch]$PresenceOnly,
         [int]$DeviceWakeMultiplier = 2,
         [int]$MultiFaceWakeMultiplier = 2,
         [int]$BufferFrames = 2,
@@ -590,7 +605,9 @@ function Start-PrivacyShield {
 
         # Installation belongs to the explicit AI-runtime installer. Starting
         # protection must not block its policy mutex on hidden pip downloads.
-        & $pythonExe -c 'import mediapipe, cv2, PyQt6, numpy, PIL' *>$null
+        # -E -P, as the installer runs pip: PYTHON* variables and the working directory
+        # must not decide what this interpreter imports.
+        & $pythonExe -E -P -c 'import mediapipe, cv2, PyQt6, numpy, PIL' *>$null
         Write-PrivacyShieldDebugStage 'dependencies'
         if ($LASTEXITCODE -ne 0) {
             return @{ error = $true; message = 'Privacy Shield AI runtime is incomplete. Install or repair the AI runtime, then try again.'; cameraStatus = $status.cameraStatus; shieldLifecycle = 'stopped'; diagnosticCode = 'runtime_dependency_missing' }
@@ -628,6 +645,7 @@ import ctypes
 import uuid
 import urllib.request
 import uuid
+import re
 from collections import deque
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -693,6 +711,61 @@ def clear_pid_marker():
     except OSError:
         log("Could not remove detector stop request")
 
+# Every file the detector and its uploader write starts with one of these.
+CAPTURE_NAME = re.compile(r"(?:clip_|[0-9]{8}_[0-9]{6}_)")
+CAPTURE_RETENTION_SECONDS = 7 * 86400
+
+def hold_plain_directory(path):
+    """Open a real directory (never a link) so it cannot be renamed or replaced
+    until closed. Returns None for a link, a non-directory or any failure."""
+    class AttributeTagInfo(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int,
+        wintypes.LPVOID, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # LIST access (not attributes only) makes Windows enforce the missing
+    # delete share; BACKUP_SEMANTICS | OPEN_REPARSE_POINT opens the link itself.
+    handle = kernel32.CreateFileW(path, 0x0001 | 0x0080, 0x1 | 0x2, None, 3, 0x02200000, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return None
+    info = AttributeTagInfo()
+    if (not kernel32.GetFileInformationByHandleEx(handle, 9, ctypes.byref(info), ctypes.sizeof(info))
+            or not info.FileAttributes & 0x10 or info.FileAttributes & 0x400):
+        kernel32.CloseHandle(handle)
+        return None
+    return handle
+
+def purge_expired_captures(directory, now=None):
+    """Delete expired captures. Refuses a capture root, or its parent, that was
+    replaced by a junction or symlink, so deletion cannot be redirected."""
+    now = time.time() if now is None else now
+    held = []
+    try:
+        for path in (os.path.dirname(directory), directory):
+            handle = hold_plain_directory(path)
+            if handle is None:
+                if os.path.lexists(directory):
+                    log("Capture retention skipped: the capture folder is linked or unavailable")
+                return
+            held.append(handle)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    if (CAPTURE_NAME.match(entry.name) and entry.is_file(follow_symlinks=False)
+                            and now - entry.stat(follow_symlinks=False).st_mtime > CAPTURE_RETENTION_SECONDS):
+                        os.remove(entry.path)
+                except OSError:
+                    log("An expired capture could not be removed")
+    except OSError:
+        log("Capture retention could not list the capture folder")
+    finally:
+        for handle in held:
+            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
+
 def owner_process_is_alive(pid):
     """Check the trusted WinCommander Free owner, never the PS launcher."""
     if not pid or pid <= 0 or sys.platform != "win32":
@@ -744,7 +817,10 @@ OBJ_MODELS = {
 FACE_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 MIN_MODEL_SIZE = 50_000  # 50 KB minimum - guards against empty/corrupt/partial downloads
 
-def classify_gaze_with_reason(landmarks):
+def classify_gaze_with_reason(landmarks, yaw_blur=0.12, yaw_blackout=0.46, edge_margin=0.02):
+    # The defaults are the strict legacy thresholds; Fleet-managed starts never
+    # pass anything else.  A smaller edge_margin is MORE tolerant: the face is
+    # only "clipped" once a landmark is within edge_margin of the frame border.
     try:
         nose, left, right = landmarks[1], landmarks[234], landmarks[454]
         width = right.x - left.x
@@ -753,12 +829,13 @@ def classify_gaze_with_reason(landmarks):
         yaw = abs((nose.x - (left.x + right.x) / 2.0) / width)
         if not np.isfinite(yaw):
             return "blackout", "invalid"
-        clipped = left.x <= 0.02 or right.x >= 0.98 or getattr(landmarks[10], "y", 0.5) <= 0.02 or getattr(landmarks[152], "y", 0.5) >= 0.98
+        far_edge = 1.0 - edge_margin
+        clipped = left.x <= edge_margin or right.x >= far_edge or getattr(landmarks[10], "y", 0.5) <= edge_margin or getattr(landmarks[152], "y", 0.5) >= far_edge
         if clipped:
             return "blur", "frame_edge"
-        if yaw >= 0.46:
+        if yaw >= yaw_blackout:
             return "blackout", "full_turn"
-        if yaw >= 0.12:
+        if yaw >= yaw_blur:
             return "blur", "yaw"
         return "clear", "clear"
     except (IndexError, AttributeError, TypeError, ValueError):
@@ -772,9 +849,50 @@ def classify_gaze(landmarks):
 def overlay_presentation(is_clear, reason):
     if is_clear:
         return "clear"
-    if reason == "LOOK AWAY":
+    # Only a plain look-away and the presence-loss grace period are soft blurs.
+    # LOOK AWAY (FULL TURN), LOOK AWAY (TIMEOUT), PRESENCE LOST, multiple faces
+    # and phone detection are all blackouts.
+    if reason == "LOOK AWAY" or reason == "PRESENCE LOST (GRACE)":
         return "blur"
     return "blackout"
+
+
+class ShieldSensitivity:
+    """Look-away tuning.  The defaults reproduce the strict legacy behaviour
+    exactly (yaw 0.12 / 0.46, no escalation, no grace), so an older launcher or
+    a Fleet-managed start that passes none of these flags is unchanged.  Multiple
+    faces and phones are never affected by any of these values."""
+    def __init__(self, yaw_blur=0.12, yaw_blackout=0.46, blur_to_blackout_seconds=0,
+                 away_grace_seconds=0, edge_margin=0.02, degenerate_grace_frames=0,
+                 presence_only=False, full_turn_grace_seconds=0, yaw_hysteresis=0.0):
+        def number(value, default, low, high):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                return default
+            if value != value or value in (float("inf"), float("-inf")):
+                return default
+            return max(low, min(high, value))
+        self.yaw_blur = number(yaw_blur, 0.12, 0.05, 0.40)
+        self.yaw_blackout = max(self.yaw_blur + 0.05, number(yaw_blackout, 0.46, 0.20, 0.80))
+        self.blur_to_blackout_seconds = int(number(blur_to_blackout_seconds, 0, 0, 600))
+        self.away_grace_seconds = int(number(away_grace_seconds, 0, 0, 120))
+        self.edge_margin = number(edge_margin, 0.02, 0.0, 0.05)
+        self.degenerate_grace_frames = int(number(degenerate_grace_frames, 0, 0, 60))
+        self.presence_only = bool(presence_only)
+        # A deliberate full turn (e.g. to a second monitor) is a soft look-away for
+        # this long before it becomes the instant FULL TURN blackout; 0 = instant.
+        self.full_turn_grace_seconds = int(number(full_turn_grace_seconds, 0, 0, 60))
+        # Once blurred, the yaw must fall this fraction BELOW the blur threshold to
+        # count as attentive again, so a head hovering at the threshold doesn't flicker.
+        self.yaw_hysteresis = number(yaw_hysteresis, 0.0, 0.0, 0.5)
+
+    def describe(self):
+        return (f"yaw_blur={self.yaw_blur:g}, yaw_blackout={self.yaw_blackout:g}, "
+                f"blur_to_blackout_seconds={self.blur_to_blackout_seconds}, away_grace_seconds={self.away_grace_seconds}, "
+                f"edge_margin={self.edge_margin:g}, degenerate_grace_frames={self.degenerate_grace_frames}, "
+                f"presence_only={self.presence_only}, full_turn_grace_seconds={self.full_turn_grace_seconds}, "
+                f"yaw_hysteresis={self.yaw_hysteresis:g}")
 
 
 def write_capture_result(path, result):
@@ -811,14 +929,18 @@ def set_process_dpi_aware():
 # --- Worker Thread ---
 class ContinuousLookAway:
     """Delay only a continuous, actually observed look-away episode."""
-    def __init__(self, delay_seconds):
+    def __init__(self, delay_seconds, escalate_seconds=0):
         self.delay_seconds = max(0, min(300, int(delay_seconds)))
+        # 0 = a blur never escalates to a blackout on its own.
+        self.escalate_seconds = max(0, min(600, int(escalate_seconds)))
         self.since = None
         self.last_observed = None
+        self.active_since = None
 
     def reset(self):
         self.since = None
         self.last_observed = None
+        self.active_since = None
 
     def observe(self, away, now):
         if not away:
@@ -827,8 +949,17 @@ class ContinuousLookAway:
         if (self.since is None or self.last_observed is None or
                 now < self.last_observed or now - self.last_observed > 2.0):
             self.since = now
+            self.active_since = None
         self.last_observed = now
-        return now - self.since >= self.delay_seconds
+        active = now - self.since >= self.delay_seconds
+        if active and self.active_since is None:
+            self.active_since = now
+        return active
+
+    def timed_out(self, now):
+        """True once the blur has been continuously active for escalate_seconds."""
+        return (self.escalate_seconds > 0 and self.active_since is not None
+                and now >= self.active_since and now - self.active_since >= self.escalate_seconds)
 
 class ShieldWorker(QThread):
     state_changed = pyqtSignal(bool, str, object)
@@ -840,8 +971,9 @@ class ShieldWorker(QThread):
                  capture_on_multi_face=False, fleet_video_only=False,
                  model_level="nano", confidence=0.5, cam_width=640, cam_height=480,
                  wake_delay_ms=150, device_wake_multiplier=2, multi_face_wake_multiplier=2,
-                 buffer_frames=2, capture_speed=1, look_away_delay_seconds=0):
+                 buffer_frames=2, capture_speed=1, look_away_delay_seconds=0, sensitivity=None):
         super().__init__()
+        self._sens = sensitivity if sensitivity is not None else ShieldSensitivity()
         self.camera_idx = camera_idx
         self.check_gaze = check_gaze
         self.check_faces = check_faces
@@ -859,7 +991,12 @@ class ShieldWorker(QThread):
         self.multi_face_wake_multiplier = max(1, min(20, int(multi_face_wake_multiplier)))
         self.buffer_frames = max(1, int(buffer_frames))
         self.capture_speed = max(1, min(4, int(capture_speed)))
-        self._look_away = ContinuousLookAway(look_away_delay_seconds)
+        self._look_away = ContinuousLookAway(look_away_delay_seconds, self._sens.blur_to_blackout_seconds)
+        self._invalid_streak = 0
+        self._full_turn_since = None
+        self._full_turn_last = 0.0
+        self._presence_loss_since = None
+        self._presence_in_grace = False
 
         self._running = True
         self._is_locked = True
@@ -892,15 +1029,28 @@ class ShieldWorker(QThread):
         self.face_detector = None
         self.obj_detector = None
 
-    def _observe_missing_face(self):
+    def _observe_missing_face(self, now_ts=None):
         self._no_face_detected_streak += 1
         self._face_recovery_streak = 0
         if self.check_gaze and self._no_face_detected_streak >= max(6, self.buffer_frames * 2):
+            if not self._presence_loss_active:
+                self._presence_loss_since = now_ts
             self._presence_loss_active = True
-        presence_lost = self.check_gaze and self._presence_loss_active
-        hold_gaze_overlay = self.check_gaze and not presence_lost and self._is_locked and (
-            "LOOK AWAY" in self._lock_reason or "PRESENCE LOST" in self._lock_reason
+        # Optional grace after the presence latch: the screen is softly blurred
+        # (after the look-away delay) instead of blacked out until the grace
+        # expires.  away_grace_seconds == 0 (strict) never enters this branch.
+        in_grace = (
+            self.check_gaze and self._presence_loss_active
+            and self._sens.away_grace_seconds > 0
+            and now_ts is not None and self._presence_loss_since is not None
+            and 0 <= now_ts - self._presence_loss_since < self._sens.away_grace_seconds
         )
+        presence_lost = self.check_gaze and self._presence_loss_active and not in_grace
+        hold_gaze_overlay = in_grace or (self.check_gaze and not presence_lost and self._is_locked and (
+            "LOOK AWAY" in self._lock_reason or "PRESENCE LOST" in self._lock_reason
+        ))
+        # Kept out of the return value so the (presence_lost, hold) contract is unchanged.
+        self._presence_in_grace = in_grace
         return presence_lost, hold_gaze_overlay
 
     def _is_model_valid(self, path: str) -> bool:
@@ -990,7 +1140,33 @@ class ShieldWorker(QThread):
             return False
 
     def _check_gaze(self, landmarks):
-        state, reason = classify_gaze_with_reason(landmarks)
+        sens = self._sens
+        if sens.presence_only:
+            # A face in frame is presence; only a missing face matters here.
+            return "clear"
+        # Hysteresis applies only while the look-away overlay is actually showing, so
+        # a head hovering at the threshold neither flickers the overlay nor, before
+        # it shows, keeps a raw "blur" streak alive that would eventually trigger it.
+        overlay_up = self._is_locked and "LOOK AWAY" in self._lock_reason
+        yaw_blur = sens.yaw_blur * (1.0 - sens.yaw_hysteresis) if overlay_up else sens.yaw_blur
+        state, reason = classify_gaze_with_reason(landmarks, yaw_blur, sens.yaw_blackout, sens.edge_margin)
+        if reason == "full_turn" and sens.full_turn_grace_seconds > 0:
+            now = time.monotonic()
+            if self._full_turn_since is None or not 0 <= now - self._full_turn_last <= 2.0:
+                self._full_turn_since = now
+            self._full_turn_last = now
+            if now - self._full_turn_since < sens.full_turn_grace_seconds:
+                state = "blur"
+        else:
+            self._full_turn_since = None
+        if reason == "invalid" and sens.degenerate_grace_frames > 0:
+            # Brief landmark glitches are a soft blur first; only a sustained
+            # run of unusable landmarks becomes the protective blackout.
+            self._invalid_streak += 1
+            if self._invalid_streak <= sens.degenerate_grace_frames:
+                state, reason = "blur", "invalid_grace"
+        else:
+            self._invalid_streak = 0
         if (os.environ.get("WINCMD_SHIELD_DEBUG_TRACE") == "1" and
                 reason != self._debug_gaze_reason and self._debug_gaze_events < 32):
             log(f"Gaze debug category: {reason}")
@@ -1219,6 +1395,8 @@ class ShieldWorker(QThread):
                 gaze_triggered = False
                 gaze_level = "clear"
                 raw_look_away = False
+                look_away_timed_out = False
+                presence_grace_blur = False
                 # A sustained missing face is a distinct presence-lost event.
                 # It is debounced and recovered independently, so a camera
                 # dropout cannot create an alert storm.
@@ -1249,8 +1427,14 @@ class ShieldWorker(QThread):
                         # no-face debounce, then use the existing black
                         # presence-loss overlay. A single missed frame is not
                         # a new alert or a reason to briefly reveal the screen.
-                        self._look_away.reset()
-                        presence_lost_triggered, presence_unknown = self._observe_missing_face()
+                        presence_lost_triggered, presence_unknown = self._observe_missing_face(now_ts)
+                        if self._presence_in_grace:
+                            # Presence-loss grace: blur (after the look-away
+                            # delay) until the grace expires, then blackout.
+                            raw_look_away = True
+                            presence_grace_blur = self._look_away.observe(True, now_ts)
+                        else:
+                            self._look_away.reset()
                     else:
                         self._no_face_detected_streak = 0
                         if self._presence_loss_active:
@@ -1277,12 +1461,14 @@ class ShieldWorker(QThread):
                             raw_look_away = gaze_level == "blur"
                             delayed_look_away = self._look_away.observe(raw_look_away, now_ts)
                             gaze_triggered = gaze_level == "blackout" or delayed_look_away
+                            look_away_timed_out = (gaze_level != "blackout" and delayed_look_away
+                                                   and self._look_away.timed_out(now_ts))
                         else:
                             self._look_away.reset()
 
                 # Combine only explicit, configured threats. Presence loss is
                 # independent of gaze and uses the same explicit blur flag.
-                if device_triggered or multi_face_triggered or gaze_triggered or presence_lost_triggered:
+                if device_triggered or multi_face_triggered or gaze_triggered or presence_lost_triggered or presence_grace_blur:
                     is_clear = False
                     parts = []
                     if device_triggered:
@@ -1290,7 +1476,14 @@ class ShieldWorker(QThread):
                     if multi_face_triggered:
                         parts.append("MULTIPLE FACES")
                     if gaze_triggered:
-                        parts.append("LOOK AWAY (FULL TURN)" if gaze_level == "blackout" else "LOOK AWAY")
+                        if gaze_level == "blackout":
+                            parts.append("LOOK AWAY (FULL TURN)")
+                        elif look_away_timed_out:
+                            parts.append("LOOK AWAY (TIMEOUT)")
+                        else:
+                            parts.append("LOOK AWAY")
+                    if presence_grace_blur:
+                        parts.append("PRESENCE LOST (GRACE)")
                     if presence_lost_triggered:
                         parts.append("PRESENCE LOST")
                     reason = " & ".join(parts)
@@ -1429,7 +1622,7 @@ class ShieldOverlay(QWidget):
             self.blurred_screen = None
         else:
             if self.presentation == "blackout" or self.blurred_screen is None:
-                self.label.setText(reason.replace(" (FULL TURN)", ""))
+                self.label.setText(reason.replace(" (FULL TURN)", "").replace(" (TIMEOUT)", "").replace(" (GRACE)", ""))
                 self.label.show()
             else:
                 self.label.hide()
@@ -1476,6 +1669,17 @@ class ShieldApp(QObject):
         parser.add_argument('--overlay-opacity', type=int, default=200)
         parser.add_argument('--wake-delay-ms', type=int, default=150)
         parser.add_argument('--look-away-delay-seconds', type=int, default=0, choices=range(0, 301))
+        # Look-away sensitivity. Every default equals the strict legacy value, so a
+        # launcher that omits these (Fleet-managed starts, older callers) is unchanged.
+        parser.add_argument('--yaw-blur-ratio', type=float, default=0.12)
+        parser.add_argument('--yaw-blackout-ratio', type=float, default=0.46)
+        parser.add_argument('--escalate-blackout-seconds', type=int, default=0)
+        parser.add_argument('--away-grace-seconds', type=int, default=0)
+        parser.add_argument('--edge-margin', type=float, default=0.02)
+        parser.add_argument('--degenerate-grace-frames', type=int, default=0)
+        parser.add_argument('--presence-only', action='store_true')
+        parser.add_argument('--full-turn-grace-seconds', type=int, default=0)
+        parser.add_argument('--yaw-hysteresis', type=float, default=0.0)
         parser.add_argument('--device-wake-multiplier', type=int, default=2)
         parser.add_argument('--multi-face-wake-multiplier', type=int, default=2)
         parser.add_argument('--buffer-frames', type=int, default=6)
@@ -1498,17 +1702,17 @@ class ShieldApp(QObject):
 
         # L9: retention purge — captures older than 7d are deleted at session start
         try:
-            if os.path.isdir(CAPTURES_DIR):
-                _now = time.time()
-                for _fname in os.listdir(CAPTURES_DIR):
-                    _fpath = os.path.join(CAPTURES_DIR, _fname)
-                    try:
-                        if os.path.isfile(_fpath) and (_now - os.stat(_fpath).st_mtime) > 7 * 86400:
-                            os.remove(_fpath)
-                    except Exception:
-                        pass
+            purge_expired_captures(CAPTURES_DIR)
         except Exception:
-            pass
+            log("Capture retention did not run")
+
+        self.sensitivity = ShieldSensitivity(
+            yaw_blur=self.args.yaw_blur_ratio, yaw_blackout=self.args.yaw_blackout_ratio,
+            blur_to_blackout_seconds=self.args.escalate_blackout_seconds,
+            away_grace_seconds=self.args.away_grace_seconds, edge_margin=self.args.edge_margin,
+            degenerate_grace_frames=self.args.degenerate_grace_frames, presence_only=self.args.presence_only,
+            full_turn_grace_seconds=self.args.full_turn_grace_seconds, yaw_hysteresis=self.args.yaw_hysteresis)
+        log(f"Shield sensitivity: look_away_delay_seconds={self.args.look_away_delay_seconds}, {self.sensitivity.describe()}")
 
         # Defaults if no flags set (default to basic eye tracker behavior)
         if not self.args.detector_options_explicit and not (self.args.check_gaze or self.args.check_faces or self.args.check_phone):
@@ -1536,6 +1740,7 @@ class ShieldApp(QObject):
             confidence=self.args.confidence,
             wake_delay_ms=self.args.wake_delay_ms,
             look_away_delay_seconds=self.args.look_away_delay_seconds,
+            sensitivity=self.sensitivity,
             device_wake_multiplier=self.args.device_wake_multiplier,
             multi_face_wake_multiplier=self.args.multi_face_wake_multiplier,
             buffer_frames=self.args.buffer_frames,
@@ -1640,6 +1845,7 @@ if __name__ == "__main__":
 
         $runId = [guid]::NewGuid().ToString('N')
         $pythonArgs = @(
+            "-E", "-P",
             "-",
             "$shieldProcessMarker",
             "--run-id", "$runId",
@@ -1668,6 +1874,20 @@ if __name__ == "__main__":
         if ($FleetVideoOnly) { $pythonArgs += "--fleet-video-only" }
         if ($Mode) { $pythonArgs += "--mode"; $pythonArgs += $Mode }
         if ($ownerPid -gt 0) { $pythonArgs += "--owner-pid"; $pythonArgs += "$ownerPid" }
+        # Only forward sensitivity values that were actually supplied. These flags
+        # are deliberately NOT read back by Get-PrivacyShieldNativeOptions (its
+        # output is a closed, deny-unknown-fields Fleet contract).
+        foreach ($sensitivity in @(
+            @('YawBlurRatio', '--yaw-blur-ratio'), @('YawBlackoutRatio', '--yaw-blackout-ratio'),
+            @('EscalateBlackoutSeconds', '--escalate-blackout-seconds'), @('AwayGraceSeconds', '--away-grace-seconds'),
+            @('EdgeMargin', '--edge-margin'), @('DegenerateGraceFrames', '--degenerate-grace-frames'),
+            @('FullTurnGraceSeconds', '--full-turn-grace-seconds'), @('YawHysteresis', '--yaw-hysteresis'))) {
+            if ($PSBoundParameters.ContainsKey($sensitivity[0])) {
+                $pythonArgs += $sensitivity[1]
+                $pythonArgs += ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $PSBoundParameters[$sensitivity[0]]))
+            }
+        }
+        if ($PresenceOnly) { $pythonArgs += "--presence-only" }
 
         # Use resolved python executable (must be python.exe, NOT pythonw.exe)
         # pythonw.exe often blocks OpenCV/Media Foundation from connecting to the camera.
@@ -1759,7 +1979,8 @@ function Stop-PrivacyShield {
                 # The PID can exit between the status read and opening its
                 # handle. A fresh stopped read is success; an unreadable or
                 # still-running process remains an error.
-                $null = $detector.Handle
+                # A failed property read yields $null rather than throwing.
+                if (-not $detector.Handle) { throw 'Detector handle unavailable' }
             } catch {
                 $afterExit = Get-PrivacyShieldStatus -SkipCameraProbe
                 if ($afterExit -is [System.Collections.IDictionary] -and $afterExit['error'] -ne $true -and

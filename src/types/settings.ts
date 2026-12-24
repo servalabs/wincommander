@@ -175,9 +175,29 @@ export interface RdpNode {
   username: string;
 }
 
+export type ShieldSensitivityMode = 'strict' | 'balanced' | 'relaxed' | 'custom';
+
+/** User-local look-away sensitivity (never written by Fleet). Mirrors `LocalShieldSensitivity` in
+ *  shield_sensitivity.rs; every field but `mode` is only used by `custom` (and `presenceOnly` by `relaxed`). */
+export interface LocalShieldSensitivity {
+  mode?: ShieldSensitivityMode | null;
+  yawBlur?: number | null;
+  yawBlackout?: number | null;
+  lookAwayDelaySeconds?: number | null;
+  blurToBlackoutSeconds?: number | null;
+  awayGraceSeconds?: number | null;
+  edgeMargin?: number | null;
+  degenerateGraceFrames?: number | null;
+  presenceOnly?: boolean | null;
+  fullTurnGraceSeconds?: number | null;
+}
+
 export interface AppPreferences {
-  /** User-local look-away delay; independent of Fleet Shield policy. */
+  /** Legacy user-local look-away delay; read only as a migration input when
+   *  `localPrivacyShieldSensitivity` is absent. */
   localPrivacyShieldLookAwayDelaySeconds?: number | null;
+  /** User-local look-away sensitivity profile; absent means Balanced. */
+  localPrivacyShieldSensitivity?: LocalShieldSensitivity | null;
   theme: 'dark' | 'light';
   firstRunComplete: boolean;
   /** Whether the mandatory first-run spotlight tour has been completed.
@@ -435,6 +455,12 @@ export interface FileSearchSettings {
   /** Maximum filename rows returned per search (50–2,000). Text matches use
    * their independent bounded window so filename volume never hides them. */
   resultLimit?: number;
+  /** Hard on-disk budget for all content indexes in bytes (at least 512 MiB, no maximum; 0/absent = 2 GiB). */
+  maxIndexBytes?: number;
+  /** Budget the user chose to keep; silences the full-index prompt until the index fills again. */
+  indexCapAckBytes?: number;
+  /** Built-in exclusion set already merged into `exclusions` (backend-managed). */
+  exclusionDefaultsVersion?: number;
 }
 
 /** Fleet agent connection config (paid) — persisted to settings.json, read at
@@ -982,6 +1008,9 @@ export interface UsbSecurityMonitorSettings {
   meteringEnabled?: boolean | null;
   /** Observe/enforce new-device auto-isolation according to its saved mode. */
   autoSandboxEnabled?: boolean | null;
+  /** Experimental Pro Windows removable-disks policy block. The sidecar's state
+   *  is authoritative; this remembers the choice for when it cannot be read. */
+  policyBlockEnabled?: boolean | null;
   /** Pro reactive keyboard approval boundary. Pending devices remain blocked
    *  unless an operator chooses Allow once or Always trust. */
   hidApprovalGateEnabled?: boolean | null;
