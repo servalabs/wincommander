@@ -72,6 +72,7 @@ export default function PrivacyPanel() {
     // so the section keeps its Guided wording — only its presence changes.
     const showExpertPrivacy = isPanelSurfaceVisible("browserHardening", visibility) || tourActive;
     const showMonitoring = isPanelSurfaceVisible("privacyMonitor", visibility) || tourActive;
+    const showClipboardGuard = showMonitoring && isPanelSurfaceVisible("clipboardGuard", visibility);
 
     const [activeTab, setActiveTab] = usePrivacySessionState("privacy.active-tab", "tracking");
 
@@ -216,13 +217,13 @@ export default function PrivacyPanel() {
 
     const configuredMonitorCount = useMemo(() => {
         let c = 0;
-        if (pasteMonitorEnabled) c++;
+        if (showClipboardGuard && pasteMonitorEnabled) c++;
         if (decoyEnabled) c++;
         if (ransomwareEnabled) c++;
         if (screenCaptureDetectionEnabled) c++;
         if (remoteAccessEnabled) c++;
         return c;
-    }, [pasteMonitorEnabled, decoyEnabled, ransomwareEnabled, screenCaptureDetectionEnabled, remoteAccessEnabled]);
+    }, [showClipboardGuard, pasteMonitorEnabled, decoyEnabled, ransomwareEnabled, screenCaptureDetectionEnabled, remoteAccessEnabled]);
 
     const monitorCount = configuredMonitorCount;
 
@@ -242,8 +243,7 @@ export default function PrivacyPanel() {
         const terms = [
             "alerts",
             "monitoring",
-            "paste",
-            "clipboard",
+            ...(showClipboardGuard ? ["paste", "clipboard"] : []),
             "decoy",
             "honeypot",
             "ransomware",
@@ -256,7 +256,7 @@ export default function PrivacyPanel() {
             "camera",
         ];
         return terms.some((term) => term.includes(q));
-    }, [searchQuery]);
+    }, [searchQuery, showClipboardGuard]);
 
     // Results counting for empty state
     const hasResults = useMemo(() => {
@@ -264,6 +264,7 @@ export default function PrivacyPanel() {
         const q = searchQuery.toLowerCase().trim();
         const browserTerms = ["browser", "browsers", "browser hardening", "secure browsers", "extensions", "firefox", "chrome", "edge", "brave"];
         const checkMatch = (t: any) => {
+            if (!isToggleRowVisible(t, visibility)) return false;
             const wording = resolveToggleText(t, 'simple');
             return wording.label.toLowerCase().includes(q) ||
                    wording.description.toLowerCase().includes(q) ||
@@ -273,7 +274,7 @@ export default function PrivacyPanel() {
         };
         const matchesBrowserHardening = showExpertPrivacy && browserTerms.some((term) => term.includes(q));
         return privacyToggles.some(checkMatch) || CAPABILITY_TOGGLES.some(checkMatch) || matchesBrowserHardening || (showPrivacyControls && additionalPermissionMatches(q)) || (showMonitoring && monitoringMatchesSearch);
-    }, [monitoringMatchesSearch, privacyToggles, searchQuery, showExpertPrivacy, showMonitoring, showPrivacyControls]);
+    }, [monitoringMatchesSearch, privacyToggles, searchQuery, showExpertPrivacy, showMonitoring, showPrivacyControls, visibility]);
 
     const noSearch = !searchQuery.trim();
 
@@ -460,23 +461,25 @@ export default function PrivacyPanel() {
                                                 />
                                             </div>
                                             <div className="privacy-monitor-cell"><ArgusTamperSection /></div>
-                                            <div className="privacy-monitor-cell">
-                                                <PasteMonitorSection
-                                                    isAdvanced={isAdvanced}
-                                                    searchQuery=""
-                                                    enabled={pasteMonitorEnabled}
-                                                    categories={pasteMonitorCategories}
-                                                    cryptoSwapEnabled={pasteCryptoSwapEnabled}
-                                                    autoClearEnabled={pasteAutoClearEnabled}
-                                                    autoClearSeconds={pasteAutoClearSeconds}
-                                                    autoClearOnLock={pasteAutoClearOnLock}
-                                                    customRules={localRules}
-                                                    fleetRules={fleetRules}
-                                                    localRuleLoadState={localRuleLoadState}
-                                                    onChangeLocalRules={saveLocalRules}
-                                                    onPatchClipboard={patchClipboard}
-                                                />
-                                            </div>
+                                            {showClipboardGuard && (
+                                                <div className="privacy-monitor-cell">
+                                                    <PasteMonitorSection
+                                                        isAdvanced={isAdvanced}
+                                                        searchQuery=""
+                                                        enabled={pasteMonitorEnabled}
+                                                        categories={pasteMonitorCategories}
+                                                        cryptoSwapEnabled={pasteCryptoSwapEnabled}
+                                                        autoClearEnabled={pasteAutoClearEnabled}
+                                                        autoClearSeconds={pasteAutoClearSeconds}
+                                                        autoClearOnLock={pasteAutoClearOnLock}
+                                                        customRules={localRules}
+                                                        fleetRules={fleetRules}
+                                                        localRuleLoadState={localRuleLoadState}
+                                                        onChangeLocalRules={saveLocalRules}
+                                                        onPatchClipboard={patchClipboard}
+                                                    />
+                                                </div>
+                                            )}
                                             <div className="privacy-monitor-cell"><PrintMonitoringSection /></div>
                                         </div>
                                     </div>

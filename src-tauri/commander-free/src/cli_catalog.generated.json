@@ -7481,6 +7481,36 @@
       "frontendReferences": []
     },
     {
+      "id": "tauri:admin_mode_lock",
+      "name": "admin_mode_lock",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/rolloutApi.ts"
+      ]
+    },
+    {
+      "id": "tauri:admin_mode_status",
+      "name": "admin_mode_status",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/rolloutApi.ts"
+      ]
+    },
+    {
+      "id": "tauri:admin_mode_unlock",
+      "name": "admin_mode_unlock",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/rolloutApi.ts"
+      ]
+    },
+    {
       "id": "tauri:adopt_current_state",
       "name": "adopt_current_state",
       "transport": "tauri",
@@ -8259,22 +8289,6 @@
       ]
     },
     {
-      "id": "tauri:delete_flow",
-      "name": "delete_flow",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
-      "id": "tauri:delete_investigator_product",
-      "name": "delete_investigator_product",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
       "id": "tauri:delete_pro_binary",
       "name": "delete_pro_binary",
       "transport": "tauri",
@@ -8712,14 +8726,6 @@
       "frontendReferences": []
     },
     {
-      "id": "tauri:export_flow_bundle",
-      "name": "export_flow_bundle",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
       "id": "tauri:f6_clear_boot_next",
       "name": "f6_clear_boot_next",
       "transport": "tauri",
@@ -8812,16 +8818,6 @@
       ]
     },
     {
-      "id": "tauri:fetch_investigator_manifest",
-      "name": "fetch_investigator_manifest",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
-      ]
-    },
-    {
       "id": "tauri:fetch_pro_manifest",
       "name": "fetch_pro_manifest",
       "transport": "tauri",
@@ -8830,14 +8826,6 @@
       "frontendReferences": [
         "src/hooks/useProInstall.ts"
       ]
-    },
-    {
-      "id": "tauri:fire_flow",
-      "name": "fire_flow",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
     },
     {
       "id": "tauri:firewall_audit_cancel",
@@ -9322,6 +9310,16 @@
       ]
     },
     {
+      "id": "tauri:get_effective_policy",
+      "name": "get_effective_policy",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/rolloutApi.ts"
+      ]
+    },
+    {
       "id": "tauri:get_file_icon_data",
       "name": "get_file_icon_data",
       "transport": "tauri",
@@ -9331,38 +9329,6 @@
         "src/components/EverythingSearchBar.tsx",
         "src/hooks/useFileIconData.ts"
       ]
-    },
-    {
-      "id": "tauri:get_flow_executions",
-      "name": "get_flow_executions",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
-      "id": "tauri:get_flow_health",
-      "name": "get_flow_health",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
-      "id": "tauri:get_flow_signer_pubkey",
-      "name": "get_flow_signer_pubkey",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
-      "id": "tauri:get_flows",
-      "name": "get_flows",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
     },
     {
       "id": "tauri:get_foreground_explorer_folder",
@@ -9380,16 +9346,6 @@
       "debugOnly": false,
       "frontendReferences": [
         "src/hooks/useGlassesMonitor.ts"
-      ]
-    },
-    {
-      "id": "tauri:get_investigator_install_status",
-      "name": "get_investigator_install_status",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
       ]
     },
     {
@@ -9594,6 +9550,16 @@
       ]
     },
     {
+      "id": "tauri:get_policy_lock",
+      "name": "get_policy_lock",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
+      ]
+    },
+    {
       "id": "tauri:get_print_audit_log",
       "name": "get_print_audit_log",
       "transport": "tauri",
@@ -9637,6 +9603,7 @@
         "src/components/LicenseGate.tsx",
         "src/hooks/useDecoyMonitor.ts",
         "src/hooks/useProInstall.ts",
+        "src/hooks/useRemoteAccessMonitor.ts",
         "src/hooks/useUpdateFlow.ts",
         "src/panels/privacy/UsbDevicesSection.tsx"
       ]
@@ -10081,30 +10048,12 @@
       ]
     },
     {
-      "id": "tauri:import_flow_bundle",
-      "name": "import_flow_bundle",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
       "id": "tauri:import_settings_cmd",
       "name": "import_settings_cmd",
       "transport": "tauri",
       "registered": true,
       "debugOnly": false,
       "frontendReferences": []
-    },
-    {
-      "id": "tauri:install_investigator_product",
-      "name": "install_investigator_product",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
-      ]
     },
     {
       "id": "tauri:install_pro_binary",
@@ -10182,6 +10131,16 @@
       ]
     },
     {
+      "id": "tauri:is_setting_locked_cmd",
+      "name": "is_setting_locked_cmd",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/rolloutApi.ts"
+      ]
+    },
+    {
       "id": "tauri:kill_mstsc_processes",
       "name": "kill_mstsc_processes",
       "transport": "tauri",
@@ -10198,16 +10157,6 @@
       "registered": true,
       "debugOnly": false,
       "frontendReferences": []
-    },
-    {
-      "id": "tauri:launch_investigator_product",
-      "name": "launch_investigator_product",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": [
-        "src/hooks/useInvestigatorInstall.ts"
-      ]
     },
     {
       "id": "tauri:list_backend_commands",
@@ -10274,14 +10223,6 @@
       "frontendReferences": [
         "src/components/EverythingSearchBar.tsx"
       ]
-    },
-    {
-      "id": "tauri:list_usb_devices",
-      "name": "list_usb_devices",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
     },
     {
       "id": "tauri:load_local_clipboard_guard_rules",
@@ -10613,14 +10554,6 @@
       ]
     },
     {
-      "id": "tauri:preflight_validate_flow",
-      "name": "preflight_validate_flow",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
       "id": "tauri:present_notification_window",
       "name": "present_notification_window",
       "transport": "tauri",
@@ -10633,14 +10566,6 @@
     {
       "id": "tauri:probe_drive_capabilities",
       "name": "probe_drive_capabilities",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
-      "id": "tauri:probe_flow_capabilities",
-      "name": "probe_flow_capabilities",
       "transport": "tauri",
       "registered": true,
       "debugOnly": false,
@@ -10810,14 +10735,6 @@
       "frontendReferences": [
         "src/hooks/useBackend.ts"
       ]
-    },
-    {
-      "id": "tauri:reload_flows",
-      "name": "reload_flows",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
     },
     {
       "id": "tauri:remote_access_monitor_status",
@@ -11136,14 +11053,6 @@
       "frontendReferences": [
         "src/panels/tweaks/VmSandboxSection.tsx"
       ]
-    },
-    {
-      "id": "tauri:save_flow",
-      "name": "save_flow",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
     },
     {
       "id": "tauri:save_local_clipboard_guard_rules",
@@ -11638,6 +11547,16 @@
       ]
     },
     {
+      "id": "tauri:set_usb_policy_block",
+      "name": "set_usb_policy_block",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
+      ]
+    },
+    {
       "id": "tauri:set_usb_volume_readonly",
       "name": "set_usb_volume_readonly",
       "transport": "tauri",
@@ -12118,6 +12037,16 @@
       ]
     },
     {
+      "id": "tauri:stop_usb_policy_block",
+      "name": "stop_usb_policy_block",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
+      ]
+    },
+    {
       "id": "tauri:stop_wifi_guard",
       "name": "stop_wifi_guard",
       "transport": "tauri",
@@ -12195,14 +12124,6 @@
       "frontendReferences": [
         "src/hooks/useBackend.ts"
       ]
-    },
-    {
-      "id": "tauri:toggle_flow",
-      "name": "toggle_flow",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
     },
     {
       "id": "tauri:toggle_safe_copy_context_menu",
@@ -12442,6 +12363,16 @@
       ]
     },
     {
+      "id": "tauri:usb_policy_block_status",
+      "name": "usb_policy_block_status",
+      "transport": "tauri",
+      "registered": true,
+      "debugOnly": false,
+      "frontendReferences": [
+        "src/hooks/useUsbPolicyBlock.ts"
+      ]
+    },
+    {
       "id": "tauri:vault_display_names",
       "name": "vault_display_names",
       "transport": "tauri",
@@ -12554,14 +12485,6 @@
     {
       "id": "tauri:verify_evidence_vault",
       "name": "verify_evidence_vault",
-      "transport": "tauri",
-      "registered": true,
-      "debugOnly": false,
-      "frontendReferences": []
-    },
-    {
-      "id": "tauri:verify_flow_bundle",
-      "name": "verify_flow_bundle",
       "transport": "tauri",
       "registered": true,
       "debugOnly": false,

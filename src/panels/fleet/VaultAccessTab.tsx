@@ -1482,7 +1482,7 @@ export default function VaultAccessTab({ isAdmin, directory, onVisibilityChange 
           <DialogHeader>
             <DialogTitle>Remove this Vault from the saved policy?</DialogTitle>
             <DialogDescription>
-              This is available only while the Vault is unmounted. WinCommander revokes only this saved policy; the encrypted container file is not deleted. Other unsaved edits stay as a local draft and are not included.
+              This is available only while the Vault is unmounted. WinCommander revokes only this saved policy; the encrypted container file is not deleted. Permissions already stored inside the Vault stay there, so an account that was not granted access may still be refused. Other unsaved edits stay as a local draft and are not included.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1497,7 +1497,7 @@ export default function VaultAccessTab({ isAdmin, directory, onVisibilityChange 
           <DialogHeader>
             <DialogTitle>Remove the saved Vault policy?</DialogTitle>
             <DialogDescription>
-              All managed Vaults must be unmounted first. WinCommander will revoke their shared Windows access and remove the saved policy. The encrypted container files are not deleted.
+              All managed Vaults must be unmounted first. WinCommander will revoke their shared Windows access and remove the saved policy. The encrypted container files are not deleted. Permissions already stored inside a Vault stay there: an account that was not granted access may still be refused after removal.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

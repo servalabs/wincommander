@@ -36,7 +36,7 @@ pub(crate) fn scan_of(rows: &[(u64, u64, &str, bool, u64)]) -> Scan {
     }
     Scan {
         batches: vec![batch],
-        record_slots: 4096,
+        record_slots: rows.iter().map(|row| row.0 + 1).max().unwrap_or(0).max(4096),
     }
 }
 

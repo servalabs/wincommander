@@ -168,3 +168,56 @@ fn adoption_refuses_a_link() {
     assert!(adopt_admin_file(&scratch.path().join("link"), true).is_err());
     assert_eq!(inspect(&victim).unwrap(), FolderTrust::Untrusted);
 }
+
+/// Runs the ACL decision over a descriptor built in memory from SDDL: no file, no real owner, no ACL change.
+fn sddl_is_admin_only(sddl: &str, mask: u32) -> bool {
+    use windows_sys::Win32::Security::{
+        Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL,
+    };
+    let text: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+    let mut sd = std::ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated; Windows allocates `sd`, which the guard frees after the call.
+    unsafe {
+        assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), 1, &mut sd, std::ptr::null_mut()), 0, "bad SDDL {sddl}");
+        let _guard = windows_acl::Local(sd);
+        let (mut owner, mut defaulted) = (std::ptr::null_mut(), 0);
+        GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted);
+        let (mut present, mut acl, mut dacl_defaulted): (i32, *mut ACL, i32) = (0, std::ptr::null_mut(), 0);
+        GetSecurityDescriptorDacl(sd, &mut present, &mut acl, &mut dacl_defaulted);
+        windows_acl::admin_only(owner, acl, mask).unwrap()
+    }
+}
+
+const ADMIN_ONLY: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+
+#[test]
+fn an_administrator_owned_system_and_administrators_only_descriptor_is_trusted_for_secrets_too() {
+    assert!(sddl_is_admin_only(ADMIN_ONLY, u32::MAX));
+    assert!(sddl_is_admin_only("O:SYD:P(A;;FA;;;SY)", u32::MAX));
+}
+
+#[test]
+fn a_user_owned_descriptor_is_untrusted_even_with_perfect_allow_rules() {
+    // The pre-created folder: allow rules look right, the standard user still owns it and keeps WRITE_DAC.
+    assert!(!sddl_is_admin_only("O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)", u32::MAX));
+    assert!(!sddl_is_admin_only("O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;SY)(A;;FA;;;BA)", OBJECT_WRITE_MASK));
+}
+
+#[test]
+fn creator_owner_is_not_a_trusted_principal() {
+    assert!(!sddl_is_admin_only("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;CO)", OBJECT_WRITE_MASK));
+    assert!(!sddl_is_admin_only("O:COD:P(A;;FA;;;SY)(A;;FA;;;BA)", OBJECT_WRITE_MASK));
+}
+
+#[test]
+fn users_read_breaks_a_secret_but_not_a_folder_that_only_needs_to_be_unwritable() {
+    let users_read = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
+    assert!(!sddl_is_admin_only(users_read, u32::MAX), "a secret must not be readable by Users");
+    assert!(sddl_is_admin_only(users_read, OBJECT_WRITE_MASK));
+    assert!(!sddl_is_admin_only("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FW;;;BU)", OBJECT_WRITE_MASK));
+}
+
+#[test]
+fn a_null_dacl_is_untrusted() {
+    assert!(!sddl_is_admin_only("O:BAD:NO_ACCESS_CONTROL", u32::MAX));
+}

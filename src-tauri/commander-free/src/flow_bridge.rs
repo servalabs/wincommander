@@ -5,7 +5,7 @@
 // Free's job here is narrow and mirrors the fleet_agent / argus pattern:
 //
 //   1. Gate every entry point on the paid entitlement (`require_paid`).
-//   2. CRUD: persist rules to `settings.app.flows` and sync them to Pro.
+//   2. CRUD: persist rules to `settings.app.proFlows` and sync them to Pro.
 //   3. Event forwarding: normalize a Free-observed event + a world snapshot,
 //      hand them to Pro (`Flow-Ingest-Event`), and EXECUTE the returned
 //      dispatches through the app's own tier/module/self-destruct gate chain
@@ -22,6 +22,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tauri::{AppHandle, Emitter};
 
+use crate::flow_manual;
+use crate::flow_world::{snapshot_for, WorldView};
 use crate::sidecar::dispatch_paid_command;
 
 const MAX_ACTION_TIMEOUT_SECS: u64 = 120;
@@ -124,9 +126,10 @@ pub fn flow_list_rules() -> Result<Vec<Value>, String> {
 /// Create or update a rule by `id`. Persists to `app.proFlows` and re-syncs to
 /// Pro. Paid-gated. `rule` is the raw flow_core::Rule JSON from the UI.
 #[tauri::command]
-pub async fn flow_save_rule(rule: Value) -> Result<Value, String> {
+pub async fn flow_save_rule(mut rule: Value) -> Result<Value, String> {
     crate::license::require_paid("flows")?;
     ensure_flows_editable()?;
+    crate::flow_camera::lower_camera_triggers(&mut rule)?;
     let id = rule
         .get("id")
         .and_then(Value::as_str)
@@ -192,12 +195,61 @@ pub async fn flow_set_enabled(rule_id: String, enabled: bool) -> Result<Value, S
     sync_rules_to_pro().await
 }
 
-/// Retains the manual-run IPC entry point without acknowledging unexecuted work.
+/// Run one rule now. The rule goes through the engine exactly as a real
+/// trigger would (conditions, debounce and the action safety check all apply);
+/// the call returns once the engine has admitted it and execution has begun,
+/// and the outcome arrives on the `flow-executed` / `flow-log` events. If the
+/// engine admits nothing this is an error, never a success. Paid-gated.
 #[tauri::command]
-pub async fn flow_fire_now(rule_id: String) -> Result<(), String> {
+pub async fn flow_fire_now(app: AppHandle, rule_id: String) -> Result<Value, String> {
     crate::license::require_paid("flows")?;
-    let _ = rule_id;
-    Err("Run now is unavailable. No actions were run; enabled rules still run from their configured triggers.".into())
+    if crate::settings::is_decoy_mode() {
+        return Err("Run now is unavailable. No actions were run.".into());
+    }
+    let rule = read_pro_flows()?
+        .into_iter()
+        .find(|f| f.get("id").and_then(Value::as_str) == Some(rule_id.as_str()))
+        .ok_or_else(|| format!("no rule with id '{rule_id}'"))?;
+    flow_manual::manual_run_permitted(&rule, flows_locked_by_policy())?;
+    let event_type = flow_manual::manual_event(&rule).ok().and_then(|event| {
+        event
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let view = snapshot_for(
+        flow_manual::manual_rules(&rule),
+        true,
+        event_type.as_deref(),
+    )
+    .await;
+    let catalog = json!(crate::backend::list_all_commands());
+    let run = flow_manual::run_rule_now(&LiveManualRun { app }, &rule, view, catalog).await?;
+    Ok(json!({ "started": true, "ruleName": run.rule_name, "actionCount": run.action_count }))
+}
+
+/// The live Pro engine and executor behind a manual run.
+struct LiveManualRun {
+    app: AppHandle,
+}
+
+impl flow_manual::ManualRunPorts for LiveManualRun {
+    async fn ingest(&self, args: Value) -> Result<Value, String> {
+        dispatch_paid_command("Flow-Ingest-Event", args).await
+    }
+
+    fn publish_log(&self, log: &[Value]) {
+        publish_engine_log(&self.app, log);
+    }
+
+    fn start(&self, dispatches: Vec<Value>) {
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            for dispatch in dispatches {
+                execute_dispatch(&app, &dispatch).await;
+            }
+        });
+    }
 }
 
 fn persist_pro_flows(flows: &[Value]) -> Result<(), String> {
@@ -212,7 +264,7 @@ fn persist_pro_flows(flows: &[Value]) -> Result<(), String> {
 /// every admitted dispatch. Errors from a single action are logged and do not
 /// abort the remaining rules. This is the ONE place a Free-observed event turns
 /// into real system actions.
-pub async fn ingest_and_execute(app: &AppHandle, event: Value, world: Value) {
+pub async fn ingest_and_execute(app: &AppHandle, event: Value, view: &WorldView) {
     // Self-seeding ingest: attach the current rule set + command catalog to
     // every event. The Pro engine keeps rules in per-process memory and is
     // served out of an ephemeral session pool (processes idle-exit after 30m
@@ -221,8 +273,8 @@ pub async fn ingest_and_execute(app: &AppHandle, event: Value, world: Value) {
     // EMPTY rule set and silently return zero dispatches — the flow "just
     // doesn't fire", with no error. Shipping the rules with the event makes the
     // ingest correct regardless of which pooled process handles it.
-    let rules = read_pro_flows().unwrap_or_default();
-    let enabled_rules = enabled_rule_count(&rules);
+    let rules = &view.rules;
+    let enabled_rules = enabled_rule_count(rules);
     // With no enabled automation there is nothing for the Pro engine to
     // evaluate. Previously every settings write still spawned/awakened Pro
     // and sent the complete command catalogue plus the world snapshot. That
@@ -246,7 +298,7 @@ pub async fn ingest_and_execute(app: &AppHandle, event: Value, world: Value) {
     ));
     let resp = match dispatch_paid_command(
         "Flow-Ingest-Event",
-        json!({ "event": event, "world": world, "rules": rules, "catalog": catalog }),
+        json!({ "event": event, "world": view.world, "rules": rules, "catalog": catalog }),
     )
     .await
     {
@@ -285,59 +337,68 @@ pub async fn ingest_and_execute(app: &AppHandle, event: Value, world: Value) {
     // no visible reason. Mirroring each engine decision to the log file makes
     // "matched but did not run" diagnosable after the fact.
     if let Some(log) = resp.get("log").and_then(Value::as_array) {
-        for line in log {
-            let reason = line.get("reason").and_then(Value::as_str).unwrap_or("");
-            let message = line.get("message").and_then(Value::as_str).unwrap_or("");
-            let level = line.get("level").and_then(Value::as_str).unwrap_or("info");
-            crate::log_message_src(
-                level,
-                "core",
-                &format!("[flows] engine: {reason} — {message}"),
-            );
-            let _ = app.emit("flow-log", line.clone());
-        }
+        publish_engine_log(app, log);
     }
 
     for dispatch in dispatches {
-        let rule_id = dispatch
-            .get("ruleId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let rule_name = dispatch
-            .get("ruleName")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let actions = dispatch
-            .get("actions")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        crate::log_message_src(
-            "info",
-            "core",
-            &format!(
-                "[flows] executing rule '{rule_name}' ({rule_id}) — {} action(s)",
-                actions.len()
-            ),
-        );
-        let failed_actions = run_actions(app, &rule_id, &actions).await;
-        crate::log_message_src(
-            "info",
-            "core",
-            &format!("[flows] finished rule '{rule_name}' ({rule_id})"),
-        );
-
-        // Release the re-entrancy guard so the rule can fire again later.
-        let _ = dispatch_paid_command("Flow-Complete", json!({ "ruleId": rule_id })).await;
-
-        let _ = app.emit(
-            "flow-executed",
-            flow_execution_payload(&rule_id, &rule_name, &actions, failed_actions),
-        );
+        execute_dispatch(app, &dispatch).await;
     }
+}
+
+fn publish_engine_log(app: &AppHandle, log: &[Value]) {
+    for line in log {
+        let reason = line.get("reason").and_then(Value::as_str).unwrap_or("");
+        let message = line.get("message").and_then(Value::as_str).unwrap_or("");
+        let level = line.get("level").and_then(Value::as_str).unwrap_or("info");
+        crate::log_message_src(
+            level,
+            "core",
+            &format!("[flows] engine: {reason} — {message}"),
+        );
+        let _ = app.emit("flow-log", line.clone());
+    }
+}
+
+/// Execute one admitted dispatch, release its re-entrancy guard and report it.
+async fn execute_dispatch(app: &AppHandle, dispatch: &Value) {
+    let rule_id = dispatch
+        .get("ruleId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let rule_name = dispatch
+        .get("ruleName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let actions = dispatch
+        .get("actions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    crate::log_message_src(
+        "info",
+        "core",
+        &format!(
+            "[flows] executing rule '{rule_name}' ({rule_id}) — {} action(s)",
+            actions.len()
+        ),
+    );
+    let failed_actions = run_actions(app, &rule_id, &actions).await;
+    crate::log_message_src(
+        "info",
+        "core",
+        &format!("[flows] finished rule '{rule_name}' ({rule_id})"),
+    );
+
+    // Release the re-entrancy guard so the rule can fire again later.
+    let _ = dispatch_paid_command("Flow-Complete", json!({ "ruleId": rule_id })).await;
+
+    let _ = app.emit(
+        "flow-executed",
+        flow_execution_payload(&rule_id, &rule_name, &actions, failed_actions),
+    );
 }
 
 fn flow_execution_payload(
@@ -501,22 +562,16 @@ async fn finish_command(
 // WORLD SNAPSHOT — the read-only machine state conditions evaluate against
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Build the world snapshot the Pro engine's conditions read from. Kept
-/// intentionally lean: the full settings tree (for SettingCondition), the
-/// current time, and the local hour. Battery / SSID / USB presence are best
-/// effort and omitted here (a battery/network condition simply fails closed
-/// when its field is absent — see flow-core).
-pub fn current_world() -> Value {
-    let settings_json = crate::settings::read_settings()
-        .ok()
-        .and_then(|s| serde_json::to_value(&s).ok())
-        .unwrap_or_else(|| json!({}));
-    let now = chrono::Local::now();
-    json!({
-        "settings": settings_json,
-        "nowMs": now.timestamp_millis(),
-        "localHour": now.format("%H").to_string().parse::<u32>().unwrap_or(0),
-    })
+/// The world snapshot (settings, clock, and the battery / Wi-Fi / USB state
+/// that enabled rules actually read) together with the rule set to evaluate
+/// against it. See `flow_world`.
+async fn current_world(event_type: &str) -> WorldView {
+    snapshot_for(
+        read_pro_flows().unwrap_or_default(),
+        false,
+        Some(event_type),
+    )
+    .await
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -626,7 +681,7 @@ pub fn forward_setting_changes(changes: Vec<SettingChange>) {
         ),
     );
     tauri::async_runtime::spawn(async move {
-        let world = current_world();
+        let view = current_world("SettingChanged").await;
         for change in changes {
             let event = json!({
                 "type": "SettingChanged",
@@ -634,7 +689,7 @@ pub fn forward_setting_changes(changes: Vec<SettingChange>) {
                 "from": change.from,
                 "to": change.to,
             });
-            ingest_and_execute(&app, event, world.clone()).await;
+            ingest_and_execute(&app, event, &view).await;
         }
     });
 }
@@ -690,9 +745,41 @@ pub fn forward_event(app: &AppHandle, event: Value) {
     );
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let world = current_world();
-        ingest_and_execute(&app, event, world).await;
+        let view = current_world(&event_type).await;
+        ingest_and_execute(&app, event, &view).await;
     });
+}
+
+/// Log one neutral line per launch when rules saved by the retired built-in
+/// flow engine are still stored in `settings.app.flows`. Apart from the
+/// contingency rule (see `contingency_key`) they are never read as rules, so
+/// they cannot fire; nothing is written to the settings file.
+fn note_retired_flows() {
+    let Ok(settings) = crate::settings::read_settings() else {
+        return;
+    };
+    let count = settings
+        .app
+        .flows
+        .iter()
+        .filter(|rule| rule["id"] != "contingency")
+        .count();
+    if count > 0 {
+        crate::log_message_src(
+            "info",
+            crate::LOG_SRC_FLOWS,
+            &format!("[flows] {count} stored rule(s) from the retired flow engine are ignored"),
+        );
+    }
+}
+
+/// List all registered backend command names for the flow editor command picker.
+#[tauri::command]
+pub fn list_backend_commands() -> Vec<String> {
+    crate::backend::list_all_commands()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// Subscribe the bridge to the Free-side event sources and forward each to the
@@ -702,6 +789,7 @@ pub fn forward_event(app: &AppHandle, event: Value) {
 pub fn init(app: &AppHandle) {
     use tauri::Listener;
 
+    note_retired_flows();
     flow_trace(
         "init: flow_bridge event listeners registered (gaze/usb/ransomware/paste/decoy/wifi)",
     );
@@ -800,7 +888,7 @@ fn parse_gaze_kind(payload: &str) -> Option<String> {
     Some(normalize_gaze_kind(raw))
 }
 
-fn normalize_gaze_kind(raw: &str) -> String {
+pub(crate) fn normalize_gaze_kind(raw: &str) -> String {
     match raw.to_ascii_lowercase().replace('-', "_").as_str() {
         "lookaway" | "look_away" | "gaze" => "look_away",
         "noface" | "no_face" => "no_face",
@@ -916,6 +1004,25 @@ fn diff_into(old: &Value, new: &Value, prefix: String, out: &mut Vec<SettingChan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_engine_rules_stay_in_settings_untouched() {
+        // Rules saved by the retired engine are kept as opaque JSON: unknown
+        // trigger kinds and extra fields must survive a read and a write.
+        let stored = json!([
+            { "id": "contingency", "system": true, "enabled": true,
+              "triggers": [{ "type": "KeySequenceTrigger", "key": "F12", "taps": 3 }],
+              "futureField": { "kept": true } },
+            { "id": "x", "triggers": [{ "type": "LidCloseTrigger" }], "actions": [] }
+        ]);
+        let prefs: crate::settings::AppPreferences =
+            serde_json::from_value(json!({ "flows": stored.clone() })).expect("parse");
+        assert_eq!(prefs.flows.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&prefs).expect("write")["flows"],
+            stored
+        );
+    }
 
     #[test]
     fn bridge_execution_event_includes_action_failure_count() {

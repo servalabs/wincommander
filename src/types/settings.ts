@@ -982,6 +982,9 @@ export interface UsbSecurityMonitorSettings {
   meteringEnabled?: boolean | null;
   /** Observe/enforce new-device auto-isolation according to its saved mode. */
   autoSandboxEnabled?: boolean | null;
+  /** Experimental Pro Windows removable-disks policy block. The sidecar's state
+   *  is authoritative; this remembers the choice for when it cannot be read. */
+  policyBlockEnabled?: boolean | null;
   /** Pro reactive keyboard approval boundary. Pending devices remain blocked
    *  unless an operator chooses Allow once or Always trust. */
   hidApprovalGateEnabled?: boolean | null;

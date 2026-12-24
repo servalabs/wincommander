@@ -329,6 +329,239 @@ function Invoke-WcProcessWithTimeout {
     }
 }
 
+# ── Trust helpers for third-party executables ────────────────────────────────
+# Splits the text form of a certificate subject (as .NET and Windows write it:
+# comma separated, a value with special characters in double quotes with the
+# quote doubled) into its attributes: one { Type; Value; Rdn } object each;
+# '+' joins attributes of one RDN. Returns $null for anything it does not fully
+# understand, so callers fail closed. Neither Windows nor .NET writes backslash
+# escapes into a subject, so a backslash anywhere is refused rather than
+# decoded: decoding would let a literal "\6E" in a name read as the letter n.
+function ConvertFrom-X500DistinguishedName {
+    param([AllowNull()][AllowEmptyString()][string]$Subject)
+
+    if ([string]::IsNullOrWhiteSpace($Subject) -or $Subject.Contains('\')) { return $null }
+    $attributes = New-Object System.Collections.Generic.List[object]
+    $length = $Subject.Length
+    $i = 0
+    $rdn = 0
+    while ($true) {
+        while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
+        $typeStart = $i
+        while ($i -lt $length -and $Subject[$i] -ne '=') {
+            if (',;+"'.Contains([string]$Subject[$i])) { return $null }
+            $i++
+        }
+        if ($i -ge $length) { return $null }
+        $type = $Subject.Substring($typeStart, $i - $typeStart).Trim()
+        if ($type -notmatch '^(?:[A-Za-z][A-Za-z0-9-]*|(?:OID\.)?[0-9]+(?:\.[0-9]+)*)$') { return $null }
+        $i++
+        while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
+
+        $value = New-Object System.Text.StringBuilder
+        if ($i -lt $length -and $Subject[$i] -eq '"') {
+            $i++
+            $closed = $false
+            while ($i -lt $length) {
+                $c = $Subject[$i]
+                if ($c -eq '"') {
+                    if ($i + 1 -lt $length -and $Subject[$i + 1] -eq '"') { [void]$value.Append('"'); $i += 2; continue }
+                    $i++
+                    $closed = $true
+                    break
+                }
+                [void]$value.Append($c)
+                $i++
+            }
+            if (-not $closed) { return $null }
+            while ($i -lt $length -and $Subject[$i] -eq ' ') { $i++ }
+            if ($i -lt $length -and -not ',;+'.Contains([string]$Subject[$i])) { return $null }
+        }
+        else {
+            while ($i -lt $length) {
+                $c = $Subject[$i]
+                if (',;+'.Contains([string]$c)) { break }
+                if ($c -eq '"') { return $null }
+                [void]$value.Append($c)
+                $i++
+            }
+            $value.Length = $value.ToString().TrimEnd(' ').Length
+        }
+
+        $attributes.Add([pscustomobject]@{ Type = $type; Value = $value.ToString(); Rdn = $rdn })
+        if ($i -ge $length) { break }
+        if ($Subject[$i] -ne '+') { $rdn++ }
+        $i++
+    }
+    return , $attributes.ToArray()
+}
+
+# True only when the subject has exactly one common-name (CN) attribute and its
+# value equals the expected name exactly (ordinal, case sensitive, Unicode
+# composition normalised). No substring or pattern matching, so a longer name,
+# a name inside another attribute, or a second CN can never pass.
+function Test-X500SubjectCommonName {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Subject,
+        [Parameter(Mandatory = $true)][string]$ExpectedCommonName
+    )
+
+    $attributes = ConvertFrom-X500DistinguishedName -Subject $Subject
+    if ($null -eq $attributes) { return $false }
+    $names = @($attributes | Where-Object { $_.Type -ieq 'CN' -or $_.Type -match '^(?:OID\.)?2\.5\.4\.3$' })
+    if ($names.Count -ne 1) { return $false }
+    $form = [Text.NormalizationForm]::FormC
+    return [string]::Equals($names[0].Value.Normalize($form), $ExpectedCommonName.Normalize($form), [StringComparison]::Ordinal)
+}
+
+# True when a file can be trusted not to change under a privileged caller: the
+# file and every parent directory are owned by, and writable only by, SYSTEM,
+# Administrators or TrustedInstaller. Any other principal (Users, Authenticated
+# Users, Everyone, or a named account) holding a right that can change the
+# item's content, delete it, delete it through its parent, or change its
+# permissions or owner makes the answer $false; so does a missing item, a
+# network path, a reparse point other than a junction or symbolic link, or
+# anything unreadable. A junction or symbolic link is followed: its target and
+# the target's parents must pass the same check. Creating a NEW entry in a
+# directory cannot swap an existing item, so create-only rights are ignored on
+# directories three or more levels above the file, and creating a folder is
+# ignored two levels up; creating a file still counts there and in the file's
+# own directory (a planted library, or a pyvenv.cfg that redirects Python).
+function Test-PathWritableOnlyByTrustedPrincipals {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$StartDepth = 0,
+        [int]$LinkDepth = 0
+    )
+
+    try {
+        if ($LinkDepth -gt 4) { return $false }
+        if ($Path -notmatch '^[A-Za-z]:\\') { return $false }
+        $full = [IO.Path]::GetFullPath($Path)
+        if (-not ($full -match '^[A-Za-z]:\\')) { return $false }
+        $trusted = @(
+            'S-1-5-18', 'S-1-5-32-544',
+            'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+            'S-1-3-0'
+        )
+        # WriteData(create file), AppendData(create folder), DeleteSubdirectoriesAndFiles,
+        # Delete, ChangePermissions, TakeOwnership, GenericAll, GenericWrite.
+        $replaceMask = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+        $ancestorMask = $replaceMask -band (-bnot (0x2 -bor 0x4))
+        $current = $full
+        $depth = $StartDepth
+        while ($current) {
+            $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $target = @($item.Target)[0]
+                if (@('Junction', 'SymbolicLink') -notcontains [string]$item.LinkType -or [string]::IsNullOrWhiteSpace([string]$target)) { return $false }
+                $target = ([string]$target) -replace '^\\\?\?\\', ''
+                if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path ([IO.Path]::GetDirectoryName($current)) $target }
+                if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $target -StartDepth $depth -LinkDepth ($LinkDepth + 1))) { return $false }
+            }
+            $acl = Get-Acl -LiteralPath $current -ErrorAction Stop
+            $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+            if ($null -eq $owner -or $owner.Value -notin $trusted) { return $false }
+            # depth 0 = the file, 1 = its folder, 2 = that folder's parent (Python also reads
+            # pyvenv.cfg there, so creating a FILE still counts), 3 and up = other ancestors.
+            $mask = if ($depth -le 1) { $replaceMask } elseif ($depth -eq 2) { $replaceMask -band (-bnot 0x4) } else { $ancestorMask }
+            foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+                if ($rule.AccessControlType -ne 'Allow') { continue }
+                # An inherit-only entry does not apply to the folder itself, but for the file's own
+                # folder it describes what its existing children inherited, so it still counts there.
+                if ($depth -gt 1 -and ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+                if ($rule.IdentityReference.Value -in $trusted) { continue }
+                if ([int]$rule.FileSystemRights -band $mask) { return $false }
+            }
+            $current = [IO.Path]::GetDirectoryName($current)
+            $depth++
+        }
+        return $true
+    }
+    catch { return $false }
+}
+
+# The installer runs elevated (often as SYSTEM) and hands this interpreter the
+# pinned package set, and Privacy Shield may run it elevated, so an interpreter
+# is used only when a standard user could not have planted or altered it: the
+# file and every parent directory are
+# writable only by SYSTEM, Administrators or TrustedInstaller, and the file
+# carries a valid Authenticode signature from the Python Software Foundation.
+# Anything else counts as "Python not found", and the existing install path
+# (a machine-wide install) takes over.
+function Test-TrustedPythonExe {
+    param([string]$Exe)
+    if ([string]::IsNullOrWhiteSpace($Exe)) { return $false }
+    # A full drive path only: a drive-relative or rootless path would resolve differently
+    # for the checks and for the launch.
+    if ($Exe -notmatch '^[A-Za-z]:\\') { return $false }
+    if ($Exe -match 'WindowsApps') { return $false }
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf -ErrorAction SilentlyContinue)) { return $false }
+    try {
+        if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $Exe)) { return $false }
+        # The interpreter also imports from these folders next to it.
+        $installDir = [IO.Path]::GetDirectoryName($Exe)
+        foreach ($sub in @('Lib', 'DLLs', 'Lib\site-packages')) {
+            $dir = Join-Path $installDir $sub
+            if ((Test-Path -LiteralPath $dir -PathType Container -ErrorAction SilentlyContinue) -and
+                -not (Test-PathWritableOnlyByTrustedPrincipals -Path $dir -StartDepth 1)) { return $false }
+        }
+        # Every library, extension module and startup/config file beside the interpreter.
+        foreach ($item in @(Get-ChildItem -LiteralPath $installDir -File -Force -ErrorAction Stop |
+                Where-Object { $_.Name -match '\.(dll|pyd|zip|_pth)$' -or $_.Name -ieq 'pyvenv.cfg' })) {
+            if (-not (Test-PathWritableOnlyByTrustedPrincipals -Path $item.FullName)) { return $false }
+        }
+        $signature = Get-AuthenticodeSignature -FilePath $Exe -ErrorAction Stop
+        if ($null -eq $signature -or $signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { return $false }
+        return [bool](Test-X500SubjectCommonName -Subject $signature.SignerCertificate.Subject -ExpectedCommonName 'Python Software Foundation')
+    }
+    catch { return $false }
+}
+
+function Get-PythonVersionText {
+    param([string]$Exe)
+    try { return (& $Exe --version 2>&1 | Out-String) } catch { return '' }
+}
+
+function Find-Python312Exe {
+    # Refresh PATH to catch new installs
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+
+    # Helper: validate an exe is a trusted, real Python 3.12.x (not Store stub,
+    # not 3.13+). The trust check runs BEFORE the exe is executed.
+    function Test-IsPython312 {
+        param([string]$Exe)
+        if (-not (Test-TrustedPythonExe $Exe)) { return $false }
+        return ((Get-PythonVersionText $Exe) -match 'Python (3\.12\.\d+)')
+    }
+
+    # 1. Check well-known Python 3.12 install directories first. These paths
+    # contain "Python312" verbatim, so the version is implicit and the exe is
+    # not spawned just to read it; it must still pass the trust check.
+    $fixedCandidates = @(
+        "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
+        "$env:ProgramFiles\Python312\python.exe",
+        "${env:ProgramFiles(x86)}\Python312\python.exe",
+        "C:\Python312\python.exe"
+    )
+    foreach ($c in $fixedCandidates) {
+        if (Test-TrustedPythonExe $c) { return $c }
+    }
+
+    # 2. Walk PATH entries looking for a python.exe that reports 3.12. Only
+    # here do we need the subprocess — paths like C:\Python\ don't reveal
+    # the version, so we have to ask the binary itself.
+    foreach ($dir in ($env:Path -split ';')) {
+        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+        if ($dir -match 'WindowsApps') { continue }
+        if ($dir -notmatch '^[A-Za-z]:\\') { continue }
+        $candidate = Join-Path $dir 'python.exe'
+        if (Test-IsPython312 $candidate) { return $candidate }
+    }
+
+    return $null
+}
+
 # ── RAM-disk engine installer (shared by vault/ramdisks.ps1 and
 # dependencies/dependencies.ps1; both modules load independently, so the
 # shared code lives in core). ─────────────────────────────────────────────
@@ -340,7 +573,9 @@ function Test-ImDiskInstallerSignature {
 
     # Subject CN of the signer on https://www.ltr-data.se/files/imdiskinst.exe,
     # confirmed from a real download (Authenticode status Valid, 2026-11-19).
-    $expectedSignerPattern = '(?:^|,\s*)CN=LAGERKVIST TEKNISK R.DGIVNING I BOR.S HB(?:,|$)'
+    # Compared exactly against the parsed CN (never a pattern or substring). Built
+    # from code points so the file's encoding cannot change the letters.
+    $expectedSignerName = 'LAGERKVIST TEKNISK R' + [char]0x00C5 + 'DGIVNING I BOR' + [char]0x00C5 + 'S HB'
 
     try {
         $signature = Get-AuthenticodeSignature -FilePath $Path -ErrorAction Stop
@@ -348,7 +583,7 @@ function Test-ImDiskInstallerSignature {
         return "Could not verify the installer signature: $($_.Exception.Message)"
     }
     $signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
-    if ($signature.Status -ne 'Valid' -or $signer -notmatch $expectedSignerPattern) {
+    if ($signature.Status -ne 'Valid' -or -not (Test-X500SubjectCommonName -Subject $signer -ExpectedCommonName $expectedSignerName)) {
         return 'The downloaded RAM Disk Engine installer does not have a valid signature from the expected publisher. It was not run.'
     }
     return $null
@@ -1092,6 +1327,13 @@ function _WC-RemoveRegKeyOwnershipAware {
     return (-not (Test-Path $Path))
 }
 
+function Test-WCShredFailureSilenced {
+    # Callers that pass -ErrorAction SilentlyContinue to Remove-ItemSecure asked
+    # for a best-effort erase; honour that for an erase that did not take, but
+    # never for other refusals (Group Policy, a missing file).
+    param([Parameter(Mandatory = $true)]$ErrorRecord)
+    return ($ErrorRecord.Exception.Data['WCShredFailed'] -eq $true -and $ErrorActionPreference -in @('SilentlyContinue', 'Ignore'))
+}
 function Remove-ItemSecure {
     <#
     .SYNOPSIS
@@ -1116,7 +1358,8 @@ function Remove-ItemSecure {
     foreach ($p in $Path) {
         if ($Name) {
             # Registry property erase
-            Invoke-7Erase -Path $p -Type "RegistryProperty" -Name $Name
+            try { Invoke-7Erase -Path $p -Type "RegistryProperty" -Name $Name }
+            catch { if (Test-WCShredFailureSilenced $_) { continue }; throw }
             continue
         }
 
@@ -1133,7 +1376,8 @@ function Remove-ItemSecure {
         }
 
         # Use original input path ($p) — $item.FullName is empty for registry keys
-        Invoke-7Erase -Path $p -Type $type
+        try { Invoke-7Erase -Path $p -Type $type }
+        catch { if (Test-WCShredFailureSilenced $_) { continue }; throw }
     }
 }
 
@@ -1164,6 +1408,52 @@ function Set-ShredPolicy {
     $script:WC_SHRED_PASSES      = $Passes
     $script:WC_SHRED_MEDIA_AWARE = $MediaAware
     return @{ status = "ok"; passes = $Passes; mediaAware = $MediaAware }
+}
+
+function ConvertTo-WCRegistryProviderPath {
+    # Accepts HKCU:\, HKLM:\, HKCR:\, HKU:\, HKCC:\ (also with no backslash after
+    # the colon), Registry::HKEY_*\, Registry::HKLM\ and
+    # Microsoft.PowerShell.Core\Registry::HKEY_*\ (what .PSPath returns). Returns
+    # the canonical Registry::HKEY_*\subkey form, which needs no PSDrive. A path
+    # that does not start with a registry root is returned unchanged.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $roots = @{ HKCU = 'HKEY_CURRENT_USER'; HKLM = 'HKEY_LOCAL_MACHINE'; HKCR = 'HKEY_CLASSES_ROOT'; HKU = 'HKEY_USERS'; HKCC = 'HKEY_CURRENT_CONFIG' }
+    $p = ($Path -replace '^Microsoft\.PowerShell\.Core\\', '') -replace '^Registry::', ''
+    if ($p -match '^(HKCU|HKLM|HKCR|HKU|HKCC)(?::\\?|\\|$)(.*)$') { return 'Registry::' + $roots[$Matches[1]] + '\' + $Matches[2] }
+    if ($p -match '^(HKEY_[A-Za-z_]+)(?:\\(.*))?$') { return 'Registry::' + $Matches[1].ToUpperInvariant() + '\' + $Matches[2] }
+    return $Path
+}
+
+function New-WCShredFailure {
+    # Tagged so Remove-ItemSecure can tell "this erase did not take" from the
+    # Group Policy refusal, which must always propagate.
+    param([Parameter(Mandatory = $true)][string]$Message)
+    $exception = [System.InvalidOperationException]::new($Message)
+    $exception.Data['WCShredFailed'] = $true
+    return $exception
+}
+
+function Assert-WCRegistryKeyNotHiveRoot {
+    # Defence in depth behind the path checks: a hive root's name has no backslash.
+    param([Parameter(Mandatory = $true)]$Key)
+    if ($Key.Name -notlike '*\*') {
+        $name = $Key.Name
+        $Key.Close()
+        throw "Refusing to erase a registry hive root: $name"
+    }
+}
+
+function Get-WCRegistryKeyIfPresent {
+    # Opens a key read-only. $null means the key is absent; any other failure
+    # (access denied, bad path) throws so a protected key is not mistaken for a
+    # deleted one.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue -ErrorVariable getError
+    if ($null -ne $key) { return $key }
+    if ($getError -and $getError[0].CategoryInfo.Category -ne 'ObjectNotFound') {
+        throw (New-WCShredFailure "Could not open registry key '$Path': $($getError[0].Exception.Message)")
+    }
+    return $null
 }
 
 function Invoke-7Erase {
@@ -1243,11 +1533,29 @@ function Invoke-7Erase {
     # Wrap erase body so depth counter and TRIM flush run on every exit path
     # (return, throw, or fall-through).
     try {
-        # Convert to provider path — use -LiteralPath so brackets/wildcards in
-        # folder names are not expanded, causing silent early return with no deletion.
-        $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
-        if (-not $resolved) { throw "Path not found: $Path" }
-        $Path = $resolved.ProviderPath
+        if ($Type -eq "Registry" -or $Type -eq "RegistryProperty") {
+            # A registry ProviderPath ("HKEY_CURRENT_USER\...") carries no provider
+            # prefix, so no registry cmdlet can resolve it again. Keep a form they can.
+            $Path = ConvertTo-WCRegistryProviderPath -Path $Path
+            if ($Path -notmatch '^Registry::HKEY_[A-Z_]+\\') { throw "Not a registry path: $Path" }
+            $subPath = ($Path -replace '^Registry::HKEY_[A-Z_]+\\', '').TrimEnd('\')
+            if ($subPath -eq '') { throw "Refusing to erase a registry hive root: $Path" }
+            if (@($subPath -split '\\' | Where-Object { $_ -in @('', '.', '..') }).Count -gt 0) {
+                throw "Refusing a registry path with empty or relative segments: $Path"
+            }
+            $Path = $Path.TrimEnd('\')
+            # The guard at the top saw the caller's spelling; HKU:\<sid>\..., HKCU:Software\...
+            # and Registry::HKLM\... only become recognisable once normalised.
+            if ($Type -eq 'RegistryProperty' -and $Name) { Assert-WCNotDomainPolicy -Path $Path -Name $Name }
+            elseif ($Type -eq 'Registry') { Assert-WCNotDomainPolicy -Path $Path -Subtree }
+        }
+        else {
+            # Convert to provider path — use -LiteralPath so brackets/wildcards in
+            # folder names are not expanded, causing silent early return with no deletion.
+            $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
+            if (-not $resolved) { throw "Path not found: $Path" }
+            $Path = $resolved.ProviderPath
+        }
 
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 
@@ -1351,71 +1659,85 @@ function Invoke-7Erase {
             return @{ status = "ok"; deleted = $true; type = "file" }
         }
         elseif ($Type -eq "Registry") {
-            $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+            $item = Get-WCRegistryKeyIfPresent -Path $Path
             if ($null -eq $item) { return }
+            Assert-WCRegistryKeyNotHiveRoot -Key $item
+            try { $valueNames = @($item.GetValueNames()) } finally { $item.Close() }
+
+            # One stubborn value or subkey must not stop its siblings being erased;
+            # the read-back below decides whether the erase worked.
+            $lastError = $null
 
             # Overwrite all values in this key
-            foreach ($valName in $item.GetValueNames()) {
-                Invoke-7Erase -Path $Path -Type "RegistryProperty" -Name $valName
+            foreach ($valName in $valueNames) {
+                try { Invoke-7Erase -Path $Path -Type "RegistryProperty" -Name $valName }
+                catch { $lastError = $_.Exception.Message }
             }
 
             # Recursively erase subkeys
-            Get-ChildItem -LiteralPath $Path | ForEach-Object {
-                Invoke-7Erase -Path $_.PSPath -Type "Registry"
+            foreach ($child in @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue)) {
+                try { Invoke-7Erase -Path $child.PSPath -Type "Registry" }
+                catch { $lastError = $_.Exception.Message }
             }
 
             Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+            # Read back independently of the cmdlets above, which are silenced.
+            if ($null -ne (Get-WCRegistryKeyIfPresent -Path $Path)) {
+                $detail = if ($lastError) { " ($lastError)" } else { '' }
+                throw (New-WCShredFailure "Shred failed - registry key still present: $Path$detail")
+            }
         }
         elseif ($Type -eq "RegistryProperty") {
             if (-not $Name) { return }
 
+            # Read the kind from the key itself so every path spelling works
+            # and the overwrite keeps the value's type.
+            $regKey = Get-WCRegistryKeyIfPresent -Path $Path
+            if ($null -eq $regKey) { return }
+            Assert-WCRegistryKeyNotHiveRoot -Key $regKey
             try {
-                # Use native GetValueKind() for absolute type precision
-                $regKey = $null
-                try {
-                    $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(($Path -replace '^HKCU:\\', ''), $true)
-                    if (-not $regKey) {
-                        $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(($Path -replace '^HKLM:\\', ''), $true)
-                    }
-                    if (-not $regKey) { return }
-
-                    $valueKind = $regKey.GetValueKind($Name)
-
-                    for ($i = 0; $i -lt $Passes; $i++) {
-                        $randomValue = $null
-                        switch ($valueKind) {
-                            'DWord' {
-                                $bytes = [Byte[]]::new(4)
-                                $rng.GetBytes($bytes)
-                                $randomValue = [BitConverter]::ToInt32($bytes, 0)
-                            }
-                            'QWord' {
-                                $bytes = [Byte[]]::new(8)
-                                $rng.GetBytes($bytes)
-                                $randomValue = [BitConverter]::ToInt64($bytes, 0)
-                            }
-                            'Binary' {
-                                $randomValue = New-Object byte[] 64
-                                $rng.GetBytes($randomValue)
-                            }
-                            'MultiString' {
-                                $randomValue = @([Guid]::NewGuid().ToString(), [Guid]::NewGuid().ToString())
-                            }
-                            Default {
-                                # String, ExpandString, or Unknown
-                                $randomValue = [Guid]::NewGuid().ToString()
-                            }
-                        }
-                        Set-ItemProperty -LiteralPath $Path -Name $Name -Value $randomValue -ErrorAction SilentlyContinue
-                    }
-                }
-                finally {
-                    if ($regKey) { $regKey.Close() }
-                }
-
-                Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
+                if (@($regKey.GetValueNames()) -notcontains $Name) { return }
+                $valueKind = [string]$regKey.GetValueKind($Name)
             }
-            catch {}
+            finally { $regKey.Close() }
+
+            if ($valueKind -notin @('String', 'ExpandString', 'Binary', 'DWord', 'MultiString', 'QWord')) { $valueKind = 'String' }
+
+            for ($i = 0; $i -lt $Passes; $i++) {
+                $randomValue = $null
+                switch ($valueKind) {
+                    'DWord' {
+                        $bytes = [Byte[]]::new(4)
+                        $rng.GetBytes($bytes)
+                        $randomValue = [BitConverter]::ToInt32($bytes, 0)
+                    }
+                    'QWord' {
+                        $bytes = [Byte[]]::new(8)
+                        $rng.GetBytes($bytes)
+                        $randomValue = [BitConverter]::ToInt64($bytes, 0)
+                    }
+                    'Binary' {
+                        $randomValue = New-Object byte[] 64
+                        $rng.GetBytes($randomValue)
+                    }
+                    'MultiString' {
+                        $randomValue = @([Guid]::NewGuid().ToString(), [Guid]::NewGuid().ToString())
+                    }
+                    Default {
+                        # String or ExpandString
+                        $randomValue = [Guid]::NewGuid().ToString()
+                    }
+                }
+                # An overwrite that fails must not stop the delete; the read-back decides.
+                Set-ItemProperty -LiteralPath $Path -Name $Name -Value $randomValue -Type $valueKind -ErrorAction SilentlyContinue
+            }
+
+            Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
+            $after = Get-WCRegistryKeyIfPresent -Path $Path
+            if ($null -ne $after) {
+                try { $stillThere = @($after.GetValueNames()) -contains $Name } finally { $after.Close() }
+                if ($stillThere) { throw (New-WCShredFailure "Shred failed - registry value still present: $Path [$Name]") }
+            }
         }
     }
     finally {

@@ -6,6 +6,7 @@
 //! journal then keeps the table current, and [`FileIndexHost`] runs all of it for a service.
 mod build;
 mod disk;
+mod gate;
 mod host;
 mod index;
 mod live;
@@ -17,6 +18,7 @@ mod testing;
 
 pub use build::build;
 pub use host::{EligibleVolume, FileIndexHost, HostAnswer, HostKind, HostOrder, HostQuery};
+pub use gate::{AllowAll, FolderGate, Verdict};
 pub use index::VolumeIndex;
 
 /// One result, ready to show.

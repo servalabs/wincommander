@@ -71,6 +71,8 @@ mod context_menu_shred;
 mod context_scrub_failure;
 mod context_scrub_notification;
 mod context_scrub_outcome;
+mod contingency_key;
+mod contingency_settings;
 mod datastore;
 #[cfg(all(windows, feature = "experimental-settings-generation"))]
 pub mod settings_generation_lab;
@@ -107,12 +109,16 @@ mod fleet_contact_relay;
 mod fleet_local_arming;
 mod fleet_state_wake;
 mod flow_bridge;
-mod flow_bundle;
-mod flow_capabilities;
-mod flow_engine;
-mod flow_health;
+mod flow_camera;
+mod flow_manual;
+mod flow_probe;
+mod flow_world;
 mod glasses_detector;
 mod gpo_policy;
+mod rollout_admin;
+mod rollout_policy;
+mod rollout_provision;
+mod rollout_update;
 #[cfg(all(
     windows,
     any(
@@ -124,7 +130,6 @@ mod gpo_policy;
 #[path = "updater/hybrid_free_anchor.rs"]
 mod hybrid_update_anchor;
 mod dead_mans_switch;
-mod investigator_install;
 mod license;
 mod local_clipboard_rules;
 mod log;
@@ -276,6 +281,18 @@ pub fn run_license_seat_release_if_requested(args: &[String]) -> Option<i32> {
         eprintln!("Could not release this device's licence seat: {}", failure.message);
     }
     Some(code)
+}
+
+/// `--provision`: the unattended licence / update / Pro / enrolment pass for AD rollouts (Lane 2).
+/// Handled before any window or CLI starts; returns the exit code.
+pub fn run_provision_if_requested(args: &[String]) -> Option<i32> {
+    rollout_provision::run_provision_if_requested(args)
+}
+
+/// `--policy-report`: print what the policy engine sees on this PC as JSON. Read-only, no window, no
+/// administrator rights needed. Handled before any window or CLI starts; returns the exit code.
+pub fn run_policy_report(args: &[String]) -> i32 {
+    gpo_policy::report::run_cli(args)
 }
 
 struct TrayShieldState {
@@ -847,7 +864,10 @@ fn set_capture_protection(
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<CaptureProtectionStatus, String> {
-    crate::license::require_paid("capture protection")?;
+    // Turning it off never needs a licence.
+    if enabled {
+        crate::license::require_paid("capture protection")?;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::HWND;
@@ -1621,7 +1641,6 @@ fn setup_tauri_cli_runtime(app: &mut tauri::App) -> Result<(), Box<dyn std::erro
     app.manage(CalcModeState::new(false));
 
     updater::init_headless(app.handle());
-    flow_engine::init_headless(app.handle());
 
     let initialization_script = cli::tauri_initialization_script()?;
     let page_load_script = initialization_script.clone();
@@ -2688,8 +2707,8 @@ pub fn run() {
             // Re-arm the VPN-drop kill switch if it was armed before restart.
             vpn_kill_switch::init_if_armed(app.handle());
 
-            // Initialize the Flow Engine — starts trigger listeners for all enabled flows
-            flow_engine::init(app.handle());
+            // Arm the contingency key (F12 pressed three times).
+            contingency_key::init(app.handle());
 
             // Initialize the v2 flows bridge (Pro-backed engine): subscribe the
             // Free-side event sources (settings-changed, gaze, monitors) and
@@ -2897,11 +2916,6 @@ pub fn run() {
             pro_install::get_defender_status,
             pro_install::fetch_pro_manifest,
             pro_install::delete_pro_binary,
-            investigator_install::fetch_investigator_manifest,
-            investigator_install::get_investigator_install_status,
-            investigator_install::install_investigator_product,
-            investigator_install::launch_investigator_product,
-            investigator_install::delete_investigator_product,
             // ── F-1 Paste monitor (clipboard credential watcher) ──
             paste_monitor::start_paste_monitor,
             paste_monitor::stop_paste_monitor,
@@ -3114,6 +3128,9 @@ pub fn run() {
             usb_guard::set_usb_autosandbox_config,
             usb_guard::get_usb_autosandbox_recent,
             usb_guard::clear_usb_autosandbox_recent,
+            usb_guard::set_usb_policy_block,
+            usb_guard::stop_usb_policy_block,
+            usb_guard::usb_policy_block_status,
             // ── #10 AI Security Advisor — FREE context assembler ──
             advisor::advisor_build_context,
             // ── Network guard quick-toggles (PAID) ──
@@ -3147,6 +3164,13 @@ pub fn run() {
             backend::run_bleachbit_clean,
             // ── F9 Group Policy / ADMX managed-policy overlay (Free-side, read-only) ──
             gpo_policy::get_managed_policy,
+            gpo_policy::get_policy_lock,
+            // ── 3.7.0 AD rollout skeleton (Lane 3 / Lane 4; stubs until those lanes land) ──
+            rollout_policy::get_effective_policy,
+            rollout_policy::is_setting_locked_cmd,
+            rollout_admin::admin_mode_status,
+            rollout_admin::admin_mode_unlock,
+            rollout_admin::admin_mode_lock,
             // ── Unified Settings ──
             settings::get_settings,
             settings::set_settings,
@@ -3339,24 +3363,8 @@ pub fn run() {
             system_metrics::get_scan_drive_list,
             // ── Storage capability probe (free, READ-ONLY secure-erase detection) ──
             storage_probe::probe_drive_capabilities,
-            // ── Flow Engine ──
-            flow_engine::get_flows,
-            flow_engine::save_flow,
-            flow_engine::delete_flow,
-            flow_engine::toggle_flow,
-            flow_engine::get_flow_executions,
-            flow_engine::fire_flow,
-            flow_engine::list_usb_devices,
-            flow_engine::list_backend_commands,
-            flow_engine::preflight_validate_flow,
-            flow_engine::reload_flows,
-            flow_bundle::export_flow_bundle,
-            flow_bundle::verify_flow_bundle,
-            flow_bundle::import_flow_bundle,
-            flow_bundle::get_flow_signer_pubkey,
-            flow_capabilities::probe_flow_capabilities,
-            flow_health::get_flow_health,
-            // ── Flows v2 (Pro-backed engine bridge) ──
+            // ── Flows (Pro-backed engine bridge) ──
+            flow_bridge::list_backend_commands,
             flow_bridge::flow_list_rules,
             flow_bridge::flow_save_rule,
             flow_bridge::flow_delete_rule,

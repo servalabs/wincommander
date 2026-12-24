@@ -4,6 +4,9 @@ import { useAppState } from "../../context/AppContext";
 import { useCameraPresence } from "../../hooks/useCameraPresence";
 import { reportSettingsWriteFailure } from "../../lib/settingsWriteRecovery";
 import useVisibility from "../../hooks/useVisibility";
+import { useRolloutAccess } from "../../lib/rolloutStore";
+import { areUpdatesManagedByIt, policyExcludedFindingIds } from "../../lib/rolloutPolicy";
+import UpdatesManagedByIt from "../../components/UpdatesManagedByIt";
 import { executeBackendCommand, useBackend } from "../../hooks/useBackend";
 import { useServiceChanges } from "../../hooks/useServiceChanges";
 import { beginOperation } from "../../context/OperationContext";
@@ -142,9 +145,15 @@ export default function DashboardPanel() {
   });
   // One gate for every toggle this dashboard lists or applies; rebuilt on any
   // persona, density, capability, module or licence change.
+  const rolloutAccess = useRolloutAccess();
   const toggleAudience = useMemo(
-    () => getToggleAudience(appSettings, { canUse, dependencies: visibility.dependencies }),
-    [appSettings, canUse, visibility.dependencies],
+    () => getToggleAudience(appSettings, {
+      canUse,
+      dependencies: visibility.dependencies,
+      rollout: rolloutAccess,
+      isAdmin: systemInfo?.isAdmin,
+    }),
+    [appSettings, canUse, visibility.dependencies, rolloutAccess, systemInfo?.isAdmin],
   );
   const toggleAudienceRef = useRef(toggleAudience);
   toggleAudienceRef.current = toggleAudience;
@@ -348,7 +357,9 @@ export default function DashboardPanel() {
   // Attention shows a single row instead of a separate Free + Pro row; its Fix
   // opens the combined Free→Pro UpdateFlowDialog. "available" = auto-update OFF,
   // "staged" = downloaded+verified, "ready" = installed, awaiting relaunch.
+  const updatesManagedByIt = areUpdatesManagedByIt(rolloutAccess);
   const combinedUpdateFinding = useMemo<ScanFinding | null>(() => {
+    if (updatesManagedByIt) return null;
     if (!freeUpdatePending && !proUpdateAvailable) return null;
     return {
       id: "wincommander-update",
@@ -360,10 +371,11 @@ export default function DashboardPanel() {
       severity: "warning",
       safeDefault: true,
     };
-  }, [freeUpdatePending, proUpdateAvailable, updater.version, updater.currentVersion]);
+  }, [updatesManagedByIt, freeUpdatePending, proUpdateAvailable, updater.version, updater.currentVersion]);
   // pro-sidecar now covers ONLY not-installed / unverifiable-repair — an actual
   // Pro version upgrade is represented by combinedUpdateFinding above.
   const proFinding = useMemo<ScanFinding | null>(() => {
+    if (updatesManagedByIt) return null;
     if (!canUpdatePro || !pro.status || pro.manifestError) return null;
     if (!pro.status.installed) {
       return {
@@ -393,7 +405,7 @@ export default function DashboardPanel() {
       };
     }
     return null;
-  }, [canUpdatePro, pro.manifest?.sha256, pro.manifestError, pro.status]);
+  }, [updatesManagedByIt, canUpdatePro, pro.manifest?.sha256, pro.manifestError, pro.status]);
   const registryDriftFindings = useMemo<ScanFinding[]>(() => {
     if (!appSettings) return [];
     const level = toggleAudience.density === "expert" ? "advanced" : "standard";
@@ -446,8 +458,10 @@ export default function DashboardPanel() {
     },
     [radar.report?.findings, registryDriftFindings, missingEngineFindings, pendingUpdateFindings, combinedUpdateFinding, proFinding, fixAttempts, toggleAudience]
   );
+  // FixAllExclude* policy: these findings are neither listed nor fixed, and the person cannot restore them.
+  const policyExcludedIds = useMemo(() => policyExcludedFindingIds(rolloutAccess.policy), [rolloutAccess.policy]);
   const activeFindings = useMemo(() => allFindings.filter((f) => {
-    if (ignoredFindingIds.includes(f.id)) return false;
+    if (ignoredFindingIds.includes(f.id) || policyExcludedIds.includes(f.id)) return false;
     // An app-update item must drop out of Needs Attention / Fix All the instant
     // it's claimed by an in-flight upgrade — whether that upgrade was queued
     // from the Apps panel, the Update-All button, or Fix Everything — so it's
@@ -462,7 +476,7 @@ export default function DashboardPanel() {
       }
     }
     return true;
-  }), [allFindings, ignoredFindingIds, queuedAppUpdateIds, isAppUpdateTaskRunning, fixAllInProgress]);
+  }), [allFindings, ignoredFindingIds, policyExcludedIds, queuedAppUpdateIds, isAppUpdateTaskRunning, fixAllInProgress]);
   const radarReport = useMemo(
     () => (radar.report ? { ...radar.report, findings: activeFindings } : null),
     [radar.report, activeFindings],
@@ -490,8 +504,8 @@ export default function DashboardPanel() {
     [registryDriftFindings],
   );
   const automaticFixCandidates = useMemo(
-    () => automaticFixAllCandidates(activeFindings, ignoredFindingIds, toggleAudience),
-    [activeFindings, ignoredFindingIds, toggleAudience],
+    () => automaticFixAllCandidates(activeFindings, [...ignoredFindingIds, ...policyExcludedIds], toggleAudience),
+    [activeFindings, ignoredFindingIds, policyExcludedIds, toggleAudience],
   );
   const automaticFixFingerprint = automaticFixAllFingerprint(automaticFixCandidates);
   // A failed automatic operation must not retry forever. A changed finding set
@@ -1028,7 +1042,7 @@ export default function DashboardPanel() {
                   />
                   {!hideCenterChrome && (
                     <div className="dashboard-radar-updates">
-                      <UpdaterStatus />
+                      {updatesManagedByIt ? <UpdatesManagedByIt /> : <UpdaterStatus />}
                     </div>
                   )}
                   </div>

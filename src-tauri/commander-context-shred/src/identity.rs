@@ -109,7 +109,7 @@ impl ObjectPin {
     pub(super) fn open_attribute_handle(&self, path: &Path) -> Result<File, String> {
         let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)
             .map_err(|error| format!("cannot open erase target attributes: {error}"))?;
         self.verify(&file)?;
         Ok(file)
@@ -153,7 +153,7 @@ impl ObjectPin {
         Ok(file)
     }
 
-    pub(super) fn delete_directory(self) -> Result<(), String> {
+    pub(super) fn delete_directory(&self) -> Result<(), String> {
         self.verify(&self.file)?;
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         if unsafe { SetFileInformationByHandle(self.file.as_raw_handle(), FileDispositionInfo,

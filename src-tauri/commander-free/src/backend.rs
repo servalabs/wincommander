@@ -44,6 +44,8 @@ mod process;
 #[path = "backend_icon_cache.rs"]
 mod icon_cache;
 
+#[path = "backend/app_removal.rs"]
+mod app_removal;
 #[path = "backend_fix_scope.rs"]
 mod fix_scope;
 
@@ -5235,6 +5237,9 @@ pub async fn run_backend_script(
     command: String,
     mut params: HashMap<String, String>,
 ) -> Result<serde_json::Value, String> {
+    // 3.7.0 rollout: policy-hidden trace wipes are refused here, not only hidden on screen.
+    // Fleet-origin calls use `run_backend_script_unlocked_with_origin`, which this does not cover.
+    crate::rollout_admin::require_backend_call_allowed(&command, &params)?;
     authorize_backend_script(&app, &command, &mut params).await?;
     if matches!(
         command.as_str(),
@@ -6964,19 +6969,21 @@ fn context_shred_icon_value(app_exe: &std::path::Path) -> Result<String, String>
 /// than attaching file selection directly to the long-lived desktop process.
 /// The helper has an explicit asInvoker manifest and lives in Tauri's stable
 /// resources directory.
-/// During `tauri dev`, the helper is built beside the debug desktop executable
-/// instead. Keeping this resolution local avoids pointing a developer's
-/// Explorer verb at an old installed build (or at the elevated release EXE).
+/// During `tauri dev`, the helper is built in the Cargo debug directory, but the
+/// protected dev runner launches a staged copy of the desktop executable from
+/// ProgramData, so the build directory is checked when there is no sibling.
+/// Neither route points a developer's Explorer verb at an installed build.
 fn context_shred_helper_path_for_mode(
     app_exe: &std::path::Path,
     is_debug_build: bool,
+    debug_build_directory: &std::path::Path,
 ) -> Result<PathBuf, String> {
     let install_directory = app_exe
         .parent()
         .ok_or("Cannot determine the WinCommander install directory")?;
 
     // A development build must never reuse an installed/package resource. It
-    // has its own helper beside `wincommander-free.exe`, built by setup:dev.
+    // has its own helper, built by setup:dev.
     // Check this first: Tauri can leave resource folders from another build in
     // a target directory, and choosing one would make Explorer test stale code.
     if is_debug_build {
@@ -6984,9 +6991,14 @@ fn context_shred_helper_path_for_mode(
         if dev_helper.is_file() {
             return Ok(dev_helper);
         }
+        let built_helper = debug_build_directory.join(CONTEXT_SHRED_HELPER);
+        if built_helper.is_file() {
+            return Ok(built_helper);
+        }
         return Err(format!(
-            "WinCommander context-delete helper is missing: {}. Run `bun run build:context-shred:debug` before enabling the Explorer Delete integration.",
-            dev_helper.display()
+            "WinCommander context-delete helper is missing: {} and {}. Run `bun run build:context-shred:debug` before enabling the Explorer Delete integration.",
+            dev_helper.display(),
+            built_helper.display()
         ));
     }
 
@@ -7004,7 +7016,10 @@ fn context_shred_helper_path_for_mode(
 }
 
 fn context_shred_helper_path(app_exe: &std::path::Path) -> Result<PathBuf, String> {
-    context_shred_helper_path_for_mode(app_exe, cfg!(debug_assertions))
+    let debug_build_directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .with_file_name("target")
+        .join("debug");
+    context_shred_helper_path_for_mode(app_exe, cfg!(debug_assertions), &debug_build_directory)
 }
 
 #[cfg(test)]
@@ -7031,7 +7046,7 @@ mod context_shred_verb_tests {
         std::fs::write(&helper, b"helper").unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, false).unwrap(),
+            context_shred_helper_path_for_mode(&app, false, temporary.path()).unwrap(),
             helper
         );
     }
@@ -7057,7 +7072,25 @@ mod context_shred_verb_tests {
         std::fs::write(&helper, b"helper").unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, true).unwrap(),
+            context_shred_helper_path_for_mode(&app, true, &temporary.path().join("none")).unwrap(),
+            helper
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn context_shred_helper_is_found_in_the_build_directory_for_a_staged_app() {
+        let temporary = tempfile::tempdir().unwrap();
+        let staged = temporary.path().join("dev-fleet");
+        let build = temporary.path().join("debug");
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::create_dir(&build).unwrap();
+        let helper = build.join(CONTEXT_SHRED_HELPER);
+        std::fs::write(&helper, b"helper").unwrap();
+
+        assert_eq!(
+            context_shred_helper_path_for_mode(&staged.join("wincommander-free.exe"), true, &build)
+                .unwrap(),
             helper
         );
     }
@@ -7071,6 +7104,7 @@ mod context_shred_verb_tests {
         let resources = temporary.path().join("resources");
         std::fs::create_dir(&resources).unwrap();
         std::fs::write(&debug_helper, b"debug helper").unwrap();
+        let build = temporary.path().join("debug");
         std::fs::write(
             resources.join(CONTEXT_SHRED_HELPER),
             b"stale packaged helper",
@@ -7078,7 +7112,7 @@ mod context_shred_verb_tests {
         .unwrap();
 
         assert_eq!(
-            context_shred_helper_path_for_mode(&app, true).unwrap(),
+            context_shred_helper_path_for_mode(&app, true, &build).unwrap(),
             debug_helper
         );
     }
@@ -8670,14 +8704,32 @@ const FORCE_STOP_PRIVACY_SHIELD_SCRIPT: &str = r#"
                 $_.SessionId -eq $currentSessionId -and $_.CommandLine -match '(?:^|\s)--wc-privacy-shield(?=\s|$)'
             })
             foreach ($target in $targets) {
-                $verified = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $target.ProcessId) -ErrorAction Stop
-                if (-not $verified -or $verified.SessionId -ne $currentSessionId -or
-                    $verified.Name -notin @('python.exe', 'pythonw.exe') -or
-                    $verified.CommandLine -notmatch '(?:^|\s)--wc-privacy-shield(?=\s|$)') {
-                    throw 'Detector identity changed before stop'
+                # Open the handle first: while it is held Windows cannot reuse
+                # this PID, so the identity read below describes what Kill() ends.
+                $held = $null
+                $handle = $null
+                try {
+                    $held = Get-Process -Id $target.ProcessId -ErrorAction Stop
+                    $handle = $held.Handle
+                } catch {}
+                try {
+                    $verified = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $target.ProcessId) -ErrorAction Stop
+                    if (-not $handle) {
+                        # Gone is fine; still listed but not openable is unknown.
+                        if ($verified) { throw 'Detector identity unavailable' }
+                        continue
+                    }
+                    if ($held.HasExited) { continue }
+                    if (-not $verified -or $verified.SessionId -ne $currentSessionId -or
+                        $verified.Name -notin @('python.exe', 'pythonw.exe') -or
+                        $verified.CommandLine -notmatch '(?:^|\s)--wc-privacy-shield(?=\s|$)') {
+                        throw 'Detector identity changed before stop'
+                    }
+                    try { $held.Kill() } catch { if (-not $held.HasExited) { throw } }
+                    if (-not $held.WaitForExit(5000)) { throw 'Detector stop unconfirmed' }
+                } finally {
+                    if ($held -is [System.IDisposable]) { $held.Dispose() }
                 }
-                Stop-Process -Id $verified.ProcessId -Force -ErrorAction Stop
-                Wait-Process -Id $verified.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
             }
             $remaining = @(Get-CimInstance -ClassName Win32_Process `
                 -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction Stop | Where-Object {
@@ -8704,6 +8756,16 @@ mod shield_force_stop_safety_tests {
     use std::os::windows::process::CommandExt;
 
     fn run_fixture(include_local: bool, deny_stop: bool, cim_error: bool) -> std::process::Output {
+        run_fixture_with(include_local, deny_stop, cim_error, "")
+    }
+
+    /// `overrides` runs after the default mocks, to model a stale or reused PID.
+    fn run_fixture_with(
+        include_local: bool,
+        deny_stop: bool,
+        cim_error: bool,
+        overrides: &str,
+    ) -> std::process::Output {
         let fixture = format!(
             r#"
             $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -8720,18 +8782,29 @@ mod shield_force_stop_safety_tests {
               if ($Filter -match '^ProcessId=(\d+)$') {{ return @($global:items | Where-Object {{ $_.ProcessId -eq [int]$Matches[1] }}) }}
               return $global:items
             }}
-            function Stop-Process {{ [CmdletBinding()] param($Id,[switch]$Force)
-              if ({}) {{ throw 'access denied' }}
-              $global:stopped += $Id
-              $global:items = @($global:items | Where-Object {{ $_.ProcessId -ne $Id }})
+            $global:denied = {}
+            function Stop-Process {{ [CmdletBinding()] param($Id,[switch]$Force) throw 'stop must use the held handle' }}
+            function New-HeldProcess($Id) {{
+              $process = [pscustomobject]@{{ Id=$Id; Handle=1; HasExited=$false }}
+              $process | Add-Member ScriptMethod Kill {{
+                if ($global:denied) {{ throw 'access denied' }}
+                $victim = $this.Id
+                $global:stopped += $victim
+                $global:items = @($global:items | Where-Object {{ $_.ProcessId -ne $victim }})
+                $this.HasExited = $true
+              }}
+              $process | Add-Member ScriptMethod WaitForExit {{ param($Milliseconds) return $this.HasExited }}
+              return $process
             }}
-            function Wait-Process {{ [CmdletBinding()] param($Id,$Timeout) }}
+            function Get-Process {{ [CmdletBinding()] param($Id) return New-HeldProcess $Id }}
+            {}
             {}
             Write-Output ('selected:' + ($global:stopped -join ','))
         "#,
             if include_local { "$true" } else { "$false" },
             if cim_error { "$true" } else { "$false" },
             if deny_stop { "$true" } else { "$false" },
+            overrides,
             super::FORCE_STOP_PRIVACY_SHIELD_SCRIPT,
         );
         std::process::Command::new("powershell.exe")
@@ -8754,6 +8827,57 @@ mod shield_force_stop_safety_tests {
         let absent = run_fixture(false, false, false);
         assert!(absent.status.success());
         assert!(String::from_utf8_lossy(&absent.stdout).contains("selected:"));
+    }
+
+    fn stdout_of(result: &std::process::Output) -> String {
+        String::from_utf8_lossy(&result.stdout).into_owned()
+    }
+
+    #[test]
+    fn force_stop_never_ends_a_process_that_reused_the_listed_pid() {
+        // The listing saw a detector; by the time the handle is open the PID
+        // names something else.
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id)
+              $global:items = @([pscustomobject]@{ Name='python.exe'; SessionId=$sid; CommandLine='unrelated.py'; ProcessId=$Id })
+              return New-HeldProcess $Id
+            }
+        "#);
+        assert!(!result.status.success());
+        assert!(stdout_of(&result).contains("stop_unconfirmed"));
+        assert!(!stdout_of(&result).contains("selected:9002"));
+    }
+
+    #[test]
+    fn force_stop_accepts_a_detector_that_exited_before_its_handle_opened() {
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id)
+              $global:items = @($global:items | Where-Object { $_.ProcessId -ne $Id })
+              throw 'no such process'
+            }
+        "#);
+        assert!(result.status.success(), "{}", stdout_of(&result));
+        assert!(stdout_of(&result).contains("confirmed_stopped"));
+    }
+
+    #[test]
+    fn force_stop_refuses_a_listed_detector_without_a_handle() {
+        let result = run_fixture_with(true, false, false, r#"
+            function Get-Process { [CmdletBinding()] param($Id) return [pscustomobject]@{ Handle=$null } }
+        "#);
+        assert!(!result.status.success());
+        assert!(stdout_of(&result).contains("stop_unconfirmed"));
+    }
+
+    #[test]
+    fn force_stop_ignores_a_stale_marker_pointing_at_another_process() {
+        let result = run_fixture_with(false, false, false, r#"
+            function Test-Path { [CmdletBinding()] param($LiteralPath) return $true }
+            function Get-Content { [CmdletBinding()] param($LiteralPath,[switch]$Raw) return '9001' }
+            function Remove-Item { [CmdletBinding()] param($LiteralPath,[switch]$Force) throw 'stale marker is not ours to remove here' }
+        "#);
+        assert!(result.status.success(), "{}", stdout_of(&result));
+        assert_eq!(stdout_of(&result).lines().last().map(str::trim), Some("selected:"));
     }
 
     #[test]
@@ -9843,8 +9967,8 @@ async fn full_lockdown_with_plan(
     // Phase 2 — only runs if user opted in to `include_app`. Hands off
     // to the existing lockdown() which spawns a detached
     // PowerShell that waits for the app to exit, then multi-pass-clears
-    // %APPDATA%, runs the NSIS uninstaller, and clears registry
-    // footprints. lockdown doesn't return (the app exits).
+    // WinCommander's data folders, and clears registry footprints.
+    // lockdown doesn't return (the app exits).
     let include_app = match DESTRUCT_STEPS.iter().find(|s| s.id == "include_app") {
         Some(def) => is_step_enabled(def),
         None => true,
@@ -9993,7 +10117,7 @@ async fn run_configured_destruct_steps(
     emit_destruct_summary(app, &outcomes, license_warning.as_deref());
 }
 
-/// Lockdown: deactivate license (optional), erase app data/registry, run uninstaller, exit.
+/// Lockdown: deactivate license (optional), erase app data/registry, exit.
 ///
 /// Top-level callers (CalculatorGate destroy PIN, distress phrase, dead-man's switch) hit this
 /// command directly, so it runs the FULL configured destruct cascade before the app-removal
@@ -10068,6 +10192,15 @@ async fn lockdown_impl_with_config(
     // KT: run the destruct cascade ONLY for top-level triggers. full_lockdown
     // already ran it before delegating here for app removal — re-running would
     // double-execute every cleaner (slow + duplicate progress events).
+    // The saved hosts are the only RDP credentials the removal script may delete.
+    let rdp_hosts = match settings::read_settings() {
+        Ok(s) => app_removal::credential_hosts(&s.app.rdp_nodes),
+        Err(e) => {
+            crate::log_message("warn", &format!("[Lockdown] saved RDP hosts unreadable, their logins stay: {e}"));
+            Vec::new()
+        }
+    };
+
     if run_destruct_steps {
         crate::log_message(
             "warn",
@@ -10085,184 +10218,11 @@ async fn lockdown_impl_with_config(
         let _ = crate::license::deactivate_license_internal().await;
     }
 
-    let exe_path = std::env::current_exe().map_err(|e| format!("Could not get exe path: {}", e))?;
-    let exe_dir = exe_path
-        .parent()
-        .ok_or("Could not get exe directory")?
-        .to_string_lossy()
-        .to_string();
-    let current_pid = std::process::id();
-
-    // Escape single-quotes for PowerShell string literals
-    let exe_dir_ps = exe_dir.replace('\'', "''");
-
-    let shutdown_cmd = if shutdown_system {
-        "shutdown /s /t 5"
-    } else {
-        ""
-    };
-
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$pid = {pid}
-
-# WAITING FOR APP EXIT BEFORE DESTRUCTION
-$timeout = 10
-while ((Get-Process -Id $pid -ErrorAction SilentlyContinue) -and ($timeout -gt 0)) {{
-    Start-Sleep -Seconds 1
-    $timeout--
-}}
-Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
-
-# STANDALONE SECURE ERASE (Injected because app modules are about to be deleted)
-function Invoke-WcDirectErase {{
-    param([string]$Path)
-    if (!(Test-Path $Path)) {{ return }}
-    try {{
-        $file = Get-Item -LiteralPath $Path -Force
-        if ($file.PSIsContainer) {{
-            Get-ChildItem -LiteralPath $Path -Recurse -Force | Where-Object {{ -not $_.PSIsContainer }} | ForEach-Object {{ Invoke-WcDirectErase -Path $_.FullName }}
-            $guid = [Guid]::NewGuid().ToString()
-            Rename-Item -LiteralPath $Path -NewName $guid -Force
-            Remove-Item -LiteralPath (Join-Path (Split-Path $Path) $guid) -Recurse -Force
-        }} else {{
-            $size = $file.Length
-            $stream = [System.IO.File]::Open($Path, 'Open', 'Write', 'None')
-            $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-            for ($i = 0; $i -lt 7; $i++) {{
-                $buffer = New-Object byte[] 65536
-                $written = 0
-                while ($written -lt $size) {{
-                    $toWrite = [Math]::Min($buffer.Length, $size - $written)
-                    $rng.GetBytes($buffer)
-                    $stream.Write($buffer, 0, $toWrite)
-                    $written += $toWrite
-                }}
-                $stream.Position = 0
-            }}
-            $stream.Close()
-            $guid = [Guid]::NewGuid().ToString()
-            Rename-Item -LiteralPath $Path -NewName $guid -Force
-            Remove-Item -LiteralPath (Join-Path (Split-Path $Path) $guid) -Force
-        }}
-    }} catch {{ Remove-Item -LiteralPath $Path -Recurse -Force }}
-}}
-
-# Run NSIS silent uninstaller if present
-# NSIS re-spawns itself from %TEMP% then exits; -Wait only waits for the stub.
-# Poll until the re-spawned child (Au_.tmp) also finishes, then continue.
-$uninstallers = @(
-    "$env:LOCALAPPDATA\Programs\WinCommander\Uninstall WinCommander.exe",
-    "$env:ProgramFiles\WinCommander\Uninstall WinCommander.exe",
-    "$env:ProgramFiles(x86)\WinCommander\Uninstall WinCommander.exe",
-    "{exe_dir}\Uninstall WinCommander.exe"
-)
-foreach ($u in $uninstallers) {{
-    if (Test-Path $u) {{
-        Start-Process -FilePath $u -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue
-        # Wait for NSIS child (Au_.tmp) to finish — up to 60 s
-        $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline) {{
-            $running = Get-Process -ErrorAction SilentlyContinue | Where-Object {{
-                try {{ $_.MainModule.FileName -like '*\Au_.tmp' }} catch {{ $false }}
-            }}
-            if (-not $running) {{ break }}
-            Start-Sleep -Milliseconds 500
-        }}
-        break
-    }}
-}}
-
-# Erase app data directories securely. %ProgramData% now holds the per-machine
-# license cache, PIN hashes, encrypted settings + the extracted Pro sidecar, so
-# it MUST be wiped first or the crown jewels survive a "destroy".
-Invoke-WcDirectErase -Path "$env:ProgramData\WinCommander"
-Invoke-WcDirectErase -Path "$env:APPDATA\WinCommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\WinCommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\com.servalabs.wincommander"
-Invoke-WcDirectErase -Path "$env:LOCALAPPDATA\Programs\WinCommander"
-
-# Erase registry footprint (HKCU)
-# Context menu entries — use reg.exe because PowerShell's Remove-Item treats the
-# literal '*' in the key path as a wildcard and silently fails to find the key.
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\Background\shell\WinCommanderShred" /f 2>$null
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderScrub" /f 2>$null
-reg delete "HKCU\Software\Classes\*\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\AllFilesystemObjects\shell\WinCommanderSafeCopy" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\shell\WinCommanderSafePaste" /f 2>$null
-reg delete "HKCU\Software\Classes\Directory\Background\shell\WinCommanderSafePaste" /f 2>$null
-Remove-Item -Path 'HKCU:\Software\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\com.servalabs.wincommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-# Protocol handlers
-Get-ChildItem 'HKCU:\Software\Classes' -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '*WinCommander*' }} | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-# Erase registry footprint (HKLM — requires admin, fails silently otherwise)
-Remove-Item -Path 'HKLM:\Software\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WinCommander' -Recurse -Force -ErrorAction SilentlyContinue
-
-# Remove scheduled tasks created by the app
-Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -like '*WinCommander*' -or $_.TaskName -like '*WC-*' -or $_.TaskName -eq 'System Update Service' -or $_.TaskName -like 'System_AutoErase_*' -or $_.TaskName -like 'System_SSDSanitize_*' -or $_.TaskName -like 'System_BtGet_*' }} | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
-
-# Remove firewall rules created by the app
-Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayName -like '*WC-*' -or $_.DisplayName -like '*WinCommander*' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-
-# Clear ONLY the credentials the app created: RDP auto-login entries saved by
-# set_rdp_credentials as `TERMSRV/<host>`. Scoped to TERMSRV/* so a panic wipe
-# never deletes the user's unrelated stored credentials (mapped drives, work
-# accounts, other apps) — those are not ours to destroy.
-$creds = cmdkey /list 2>&1
-$creds | Select-String 'Target:' | ForEach-Object {{
-    if ($_ -like '*TERMSRV/*') {{
-        $t = ($_ -replace '.*Target:\s*','').Trim()
-        if ($t) {{ cmdkey /delete:$t 2>&1 | Out-Null }}
-    }}
-}}
-
-# Schedule forced removal of install directory and potential shutdown
-$exeDir = '{exe_dir}'
-$batchPath = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'destruct_' + [System.IO.Path]::GetRandomFileName() + '.bat')
-$batchContent = "@echo off`r`n" +
-                "timeout /t 8 /nobreak >nul`r`n" +
-                "mkdir `"%TEMP%\empty_wc`" 2>nul`r`n" +
-                "if exist `"$exeDir`" robocopy `"%TEMP%\empty_wc`" `"$exeDir`" /MIR /NFL /NDL /NJH /NJS >nul 2>&1`r`n" +
-                "if exist `"$exeDir`" rd /S /Q `"$exeDir`" >nul 2>&1`r`n" +
-                "rd /S /Q `"%TEMP%\empty_wc`" >nul 2>&1`r`n" +
-                "{shutdown_cmd}`r`n" +
-                "del `"%~f0`""
-
-[System.IO.File]::WriteAllText($batchPath, $batchContent)
-Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"$batchPath`"" -WindowStyle Hidden
-"#,
-        pid = current_pid,
-        exe_dir = exe_dir_ps,
-        shutdown_cmd = shutdown_cmd
-    );
-
-    let (mut cmd, ps_exe) = build_powershell_command();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn PowerShell ({}): {}", ps_exe, e))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(script.as_bytes())
-            .map_err(|e| format!("Failed to write lockdown script: {}", e))?;
-        // stdin dropped here → EOF sent to PowerShell
-    }
-
-    // Detach stdout/stderr so the child doesn't block on full pipe buffers
-    child.stdout.take();
-    child.stderr.take();
-
-    // Fire-and-forget the cleanup — exit immediately so the batch can delete files
-    drop(child);
+    app_removal::launch(rdp_hosts, shutdown_system)
+        .await
+        .inspect_err(|e| {
+            crate::log_message("error", &format!("[Lockdown] app removal not started: {e}"));
+        })?;
     app.exit(0);
     Ok(())
 }

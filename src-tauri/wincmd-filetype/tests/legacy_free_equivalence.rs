@@ -47,6 +47,9 @@ fn zip_with(first: &[u8], tail: &[u8]) -> Vec<u8> {
     [b"PK\x03\x04".as_slice(), &[0u8; 26], first, b"....", tail].concat()
 }
 
+/// A case name, the ftyp major brand and its compatible brands.
+type Brand = (&'static str, &'static [u8], &'static [&'static [u8]]);
+
 fn heads() -> Vec<(&'static str, Vec<u8>)> {
     let mut all: Vec<(&str, Vec<u8>)> = vec![
         ("jpeg", b"\xFF\xD8\xFF\xE0\0\x10JFIF\0".to_vec()),
@@ -137,7 +140,7 @@ fn heads() -> Vec<(&'static str, Vec<u8>)> {
             zip_with(b"mimetypeapplication/vnd.oasis.opendocument.graphics", b""),
         ),
     ];
-    let brands: [(&str, &[u8], &[&[u8]]); 8] = [
+    let brands: [Brand; 8] = [
         ("heic", b"heic", &[b"mif1", b"heic"]),
         ("heif-mif1", b"mif1", &[b"mif1", b"heic"]),
         ("avif", b"avif", &[b"avif", b"mif1"]),

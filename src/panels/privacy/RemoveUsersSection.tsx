@@ -94,7 +94,7 @@ export default function RemoveUsersSection({ usersToRemove, onPatch }: Props) {
       </div>
 
       <p className="sd-remove-users-warning">
-        Selected accounts and all their data are permanently deleted when lockdown fires.
+        When lockdown fires, the files in each selected account's profile folder are overwritten once, then the profile and the account are deleted. This cannot be undone. Old data may remain on SSDs, and backups, shadow copies and cloud copies are not touched.
         Built-in and signed-in accounts are always skipped.
       </p>
 

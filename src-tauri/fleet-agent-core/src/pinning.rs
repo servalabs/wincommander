@@ -352,12 +352,63 @@ mod tests {
         assert!(response.is_ok(), "hybrid platform-trusted TLS connection failed: {response:?}");
     }
 
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    async fn attempt(
+        server: Arc<rustls::ServerConfig>,
+        client: reqwest::Client,
+    ) -> (bool, Option<rustls::NamedGroup>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let socket: TcpStream = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(error) => panic!("local TLS test accept failed: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let connection = rustls::ServerConnection::new(server).unwrap();
+            let mut tls = rustls::StreamOwned::new(connection, socket);
+            let mut request = [0u8; 4096];
+            if tls.read(&mut request).is_ok() {
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                );
+                let _ = tls.flush();
+            }
+            tls.conn
+                .negotiated_key_exchange_group()
+                .map(|group| group.name())
+        });
+        let response = client
+            .get(format!("https://127.0.0.1:{}/", address.port()))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await;
+        let group = thread.join().unwrap();
+        (response.is_ok_and(|r| r.status().is_success()), group)
+    }
+
     #[tokio::test]
     async fn live_tls_pin_accepts_matching_server_and_rejects_mismatch() {
         use rustls::pki_types::PrivatePkcs8KeyDer;
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        use std::time::{Duration, Instant};
 
         let CertifiedKey { cert, signing_key } =
             generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
@@ -390,56 +441,6 @@ mod tests {
                 )
                 .unwrap(),
         );
-
-        async fn attempt(
-            server: Arc<rustls::ServerConfig>,
-            client: reqwest::Client,
-        ) -> (bool, Option<rustls::NamedGroup>) {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let address = listener.local_addr().unwrap();
-            let thread = std::thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(20);
-                let socket: TcpStream = loop {
-                    match listener.accept() {
-                        Ok((socket, _)) => break socket,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                && Instant::now() < deadline =>
-                        {
-                            std::thread::sleep(Duration::from_millis(10))
-                        }
-                        Err(error) => panic!("local TLS test accept failed: {error}"),
-                    }
-                };
-                socket.set_nonblocking(false).unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(20)))
-                    .unwrap();
-                socket
-                    .set_write_timeout(Some(Duration::from_secs(20)))
-                    .unwrap();
-                let connection = rustls::ServerConnection::new(server).unwrap();
-                let mut tls = rustls::StreamOwned::new(connection, socket);
-                let mut request = [0u8; 4096];
-                if tls.read(&mut request).is_ok() {
-                    let _ = tls.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
-                    );
-                    let _ = tls.flush();
-                }
-                tls.conn
-                    .negotiated_key_exchange_group()
-                    .map(|group| group.name())
-            });
-            let response = client
-                .get(format!("https://127.0.0.1:{}/", address.port()))
-                .timeout(Duration::from_secs(20))
-                .send()
-                .await;
-            let group = thread.join().unwrap();
-            (response.is_ok_and(|r| r.status().is_success()), group)
-        }
 
         let pinned = || build_client(Some(SpkiPinSet::new(vec![SpkiPin(pin)]).unwrap())).unwrap();
         assert_eq!(
@@ -502,6 +503,63 @@ mod tests {
         #[cfg(feature = "required-hybrid-tls")]
         assert!(!attempt(hybrid.clone(), build_required_hybrid_client(None).unwrap()).await.0);
         assert!(!attempt(hybrid, build_client(None).unwrap()).await.0);
+    }
+
+    /// The client behind `spawn_fleet_client` follows the TLS profile: hybrid
+    /// only where `required-hybrid-tls` is enabled, classical-capable otherwise.
+    #[tokio::test]
+    async fn fleet_loop_client_follows_the_tls_profile() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+
+        let CertifiedKey { cert, signing_key } =
+            generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+                .unwrap();
+        let cert = CertificateDer::from(cert.der().to_vec());
+        let pin = spki_sha256(&cert).unwrap();
+        let make_server = |group, versions: &[&'static rustls::SupportedProtocolVersion]| {
+            let mut provider = aws_lc_rs::default_provider();
+            provider.kx_groups = vec![group];
+            let key = PrivatePkcs8KeyDer::from(signing_key.serialize_der());
+            Arc::new(
+                rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                    .with_protocol_versions(versions)
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(vec![cert.clone()], key.into())
+                    .unwrap(),
+            )
+        };
+        let hybrid = make_server(aws_lc_rs::kx_group::X25519MLKEM768, &[&rustls::version::TLS13]);
+        let classical_tls13 = make_server(aws_lc_rs::kx_group::X25519, &[&rustls::version::TLS13]);
+        let classical_tls12 = make_server(aws_lc_rs::kx_group::X25519, &[&rustls::version::TLS12]);
+        let pins = |pin: [u8; 32]| Some(SpkiPinSet::new(vec![SpkiPin(pin)]).unwrap());
+        let loop_client = |pin: [u8; 32]| crate::transport::fleet_loop_client(pins(pin)).unwrap();
+        let mut wrong = pin;
+        wrong[0] ^= 1;
+
+        #[cfg(feature = "required-hybrid-tls")]
+        {
+            assert_eq!(
+                attempt(hybrid.clone(), loop_client(pin)).await,
+                (true, Some(rustls::NamedGroup::X25519MLKEM768))
+            );
+            assert!(!attempt(classical_tls13.clone(), loop_client(pin)).await.0);
+            assert!(!attempt(classical_tls12.clone(), loop_client(pin)).await.0);
+            assert!(!attempt(hybrid.clone(), loop_client(wrong)).await.0);
+        }
+        #[cfg(not(feature = "required-hybrid-tls"))]
+        {
+            assert!(attempt(hybrid.clone(), loop_client(pin)).await.0);
+            assert!(attempt(classical_tls13.clone(), loop_client(pin)).await.0);
+            assert!(attempt(classical_tls12.clone(), loop_client(pin)).await.0);
+            assert!(!attempt(hybrid.clone(), loop_client(wrong)).await.0);
+        }
+
+        // The classical constructor that remains public still accepts a
+        // classical-only server in every configuration.
+        let classical_client = || build_client_without_redirects(pins(pin)).unwrap();
+        assert!(attempt(classical_tls13, classical_client()).await.0);
+        assert!(attempt(classical_tls12, classical_client()).await.0);
     }
 
     /// Generate a self-signed cert for `name` and return (DER cert, SPKI SHA-256 hash).

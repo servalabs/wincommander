@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { ALL_TOGGLES, getRadarDriftToggles, getToggleById } from "../registry";
-import { setByPath, type ToggleDef } from "../types/toggles";
+import { ALL_TOGGLES, getRadarDriftToggles } from "../registry";
+import { setByPath } from "../types/toggles";
 import type { AppSettings, ThreatPersona } from "../types/settings";
-import type { CapabilityBundle, Density } from "../types/persona";
 import {
   getToggleAudience,
   isToggleApplicable,
@@ -10,65 +9,14 @@ import {
   isToggleOfferedTo,
   isToggleRowVisible,
   isToggleShownTo,
+  isToggleUsableBy,
   TOGGLE_SECTION_PLACEMENT,
 } from "./toggleAudience";
+import { ACCESS_OPEN, deriveAccess } from "./rolloutPolicy";
 import { buildRadarReport } from "./radarScan";
 import { automaticFixAllCandidates } from "./automaticFixAll";
 import { mayAutoHeal } from "./autoHeal";
-
-const PERSONAS: ThreatPersona[] = ["casual", "secure"];
-const DENSITIES: Density[] = ["guided", "expert"];
-const PROFILE_SETS: CapabilityBundle[][] = [
-  ["privacy"],
-  ["network"],
-  ["privacy", "network", "monitoring", "safeguards"],
-];
-const ALL_LICENSED = () => true;
-const UNCHECKED = "__unchecked__";
-
-function toggle(id: string): ToggleDef {
-  const found = getToggleById(id);
-  if (!found) throw new Error(`missing toggle ${id}`);
-  return found;
-}
-
-/** Every toggle is wanted ON but reported OFF, so each one would become a
- *  recommendation and a drift finding if any path let it through. */
-function settingsFor(
-  persona: ThreatPersona,
-  density: Density,
-  capabilities: CapabilityBundle[],
-  isServerSku = true,
-): AppSettings {
-  const settings: Record<string, unknown> = {
-    app: {
-      persona,
-      density,
-      experienceLevel: density === "expert" ? "advanced" : "standard",
-      capabilities,
-      modules: { privacy: true, tweaks: true, network: true, cleanup: true },
-      firstRunComplete: true,
-      autoHeal: true,
-    },
-    ideal: {},
-    current: {},
-  };
-  for (const t of ALL_TOGGLES) {
-    setByPath(settings, t.settingsPath, t.checkedWhen ?? true);
-    setByPath(settings, t.currentPath, t.checkedWhen !== undefined ? UNCHECKED : false);
-  }
-  setByPath(settings, "current.tweaks.server.isServerSku", isServerSku);
-  return settings as unknown as AppSettings;
-}
-
-function toggleFindingIds(settings: AppSettings): Set<string> {
-  return new Set(buildRadarReport({ appSettings: settings, canUse: ALL_LICENSED }).findings
-    .map((finding) => finding.id.replace(/^drift:/, ""))
-    .filter((id) => getToggleById(id)));
-}
-
-const AUDIENCES = PERSONAS.flatMap((persona) => DENSITIES.flatMap((density) =>
-  PROFILE_SETS.flatMap((profiles) => [true, false].map((isServerSku) => ({ persona, density, profiles, isServerSku })))));
+import { ALL_LICENSED, AUDIENCES, DENSITIES, PERSONAS, PROFILE_SETS, settingsFor, toggle, toggleFindingIds } from "./toggleAudienceTestKit";
 
 describe("Needs Attention / Fix All never offer a toggle the panels hide", () => {
   for (const { persona, density, profiles, isServerSku } of AUDIENCES) {
@@ -185,6 +133,18 @@ describe("Secure + Expert only toggles", () => {
     expect(isFindingOfferedTo(audience, "drift:remoteAssistance")).toBe(false);
   });
 
+  test("no toggle that cuts remote access (RDP, Remote Assistance) is offered by Fix All", () => {
+    // Blocking incoming Remote Desktop is a manual machine-wide button in Privacy, not a
+    // toggle; a bulk Fix All must never lock admins out of a managed PC.
+    const cutsRemoteAccess = /remote.?assistance|remote.?desktop|rdp.?(lock|block|deny)|fDenyTS|termservice/i;
+    const offending = ALL_TOGGLES.filter(
+      (t) =>
+        !t.excludeFromFixAll &&
+        [t.id, t.enableCmd, t.disableCmd, t.settingsPath].some((v) => typeof v === "string" && cutsRemoteAccess.test(v)),
+    ).map((t) => t.id);
+    expect(offending).toEqual([]);
+  });
+
   test("no Fix All exclusion is contradicted by a radar opt-in", () => {
     expect(ALL_TOGGLES.filter((t) => t.excludeFromFixAll && t.radar).map((t) => t.id)).toEqual([]);
   });
@@ -252,5 +212,75 @@ describe("product applicability", () => {
       const audience = getToggleAudience(withOffice(value), { canUse: ALL_LICENSED });
       expect(isToggleOfferedTo(audience, officeLog)).toBe(true);
     }
+  });
+});
+
+describe("3.7.0 rollout: Fix All on a managed PC", () => {
+  const AVAILABLE = { active: false, available: true, idleMinutes: 10 };
+  const managed = (extra: Record<string, { value: boolean; source: "group" | "fleet" }> = {}) => deriveAccess({
+    values: { HideShred: { value: true, source: "group" }, ...extra },
+    lockedByGroup: ["HideShred"],
+    lockedByFleet: [],
+  }, AVAILABLE);
+
+  test("Casual Fix All does not touch Disable Clipboard Sync, and keeps the rest of the privacy set", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN });
+    expect(isToggleOfferedTo(audience, toggle("cloudClipboard"))).toBe(false);
+    expect(isToggleOfferedTo(audience, toggle("telemetry"))).toBe(true);
+    // Clipboard features are Secure only (clipboardPersona.test.ts): Casual does not see the row either.
+    expect(isToggleShownTo(audience, toggle("cloudClipboard"))).toBe(false);
+  });
+
+  test("Secure Fix All still offers Disable Clipboard Sync", () => {
+    const settings = settingsFor("secure", "expert", PROFILE_SETS[2]);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN });
+    expect(isToggleOfferedTo(audience, toggle("cloudClipboard"))).toBe(true);
+  });
+
+  test("a value Group Policy or Fleet locked is never offered or auto-healed", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const locked = deriveAccess({
+      values: { LockTelemetryOff: { value: true, source: "fleet" } },
+      lockedByGroup: [],
+      lockedByFleet: ["LockTelemetryOff"],
+    }, AVAILABLE);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: locked });
+    expect(isToggleOfferedTo(audience, toggle("telemetry"))).toBe(false);
+    expect(isToggleUsableBy(audience, toggle("telemetry"))).toBe(false);
+    expect(isFindingOfferedTo(audience, "telemetry")).toBe(false);
+    expect(isFindingOfferedTo(audience, "drift:telemetry")).toBe(false);
+  });
+
+  test("administrator-only items are skipped for staff and offered in an elevated administrator window", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const adminOnly = ALL_TOGGLES.find((t) => t.needsAdmin && t.tier === "free" && !t.excludeFromFixAll
+      && isToggleUsableBy(getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN }), t));
+    if (!adminOnly) throw new Error("no administrator-only toggle to test with");
+    const staff = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: managed(), isAdmin: false });
+    expect(staff.skipAdminOnly).toBe(true);
+    expect(isToggleOfferedTo(staff, adminOnly)).toBe(false);
+
+    const adminWindow = getToggleAudience(settings, {
+      canUse: ALL_LICENSED,
+      rollout: deriveAccess(managed().policy, { active: true, available: true }),
+      isAdmin: true,
+    });
+    expect(adminWindow.skipAdminOnly).toBe(false);
+    expect(isToggleOfferedTo(adminWindow, adminOnly)).toBe(true);
+  });
+
+  test("an ordinary PC keeps offering administrator items as before", () => {
+    const settings = settingsFor("casual", "guided", PROFILE_SETS[0]);
+    const audience = getToggleAudience(settings, { canUse: ALL_LICENSED, rollout: ACCESS_OPEN, isAdmin: false });
+    expect(audience.skipAdminOnly).toBe(false);
+  });
+
+  test("Service Profile and clipboard-history cleanup are not registry toggles, so they pass through unchanged", () => {
+    const audience = getToggleAudience(settingsFor("casual", "guided", PROFILE_SETS[0]), {
+      canUse: ALL_LICENSED, rollout: managed(), isAdmin: false,
+    });
+    expect(isFindingOfferedTo(audience, "services-profile")).toBe(true);
+    expect(isFindingOfferedTo(audience, "disk-cleanup")).toBe(true);
   });
 });

@@ -40,8 +40,10 @@ pub(super) fn split(mut value: Value) -> (Value, Value) {
                 || secret.as_str().is_some_and(str::is_empty)
                 || secret.as_array().is_some_and(Vec::is_empty)
                 || (*path == ["app", "contingency"]
-                    && serde_json::to_value(crate::flow_engine::ContingencySettings::default())
-                        .is_ok_and(|default| secret == default));
+                    && serde_json::to_value(
+                        crate::contingency_settings::ContingencySettings::default(),
+                    )
+                    .is_ok_and(|default| secret == default));
             if !empty {
                 set_path(&mut secrets, path, secret);
             }
@@ -188,11 +190,12 @@ mod tests {
     fn default_automation_fields_do_not_become_secret_edits() {
         let defaults = json!({"app": {
             "flows": [], "proFlows": [],
-            "contingency": crate::flow_engine::ContingencySettings::default()
+            "contingency": crate::contingency_settings::ContingencySettings::default()
         }});
         assert_eq!(split(defaults).1, split(json!({})).1);
         let mut customized =
-            serde_json::to_value(crate::flow_engine::ContingencySettings::default()).unwrap();
+            serde_json::to_value(crate::contingency_settings::ContingencySettings::default())
+                .unwrap();
         customized["hmacKey"] = json!("synthetic-key");
         let (_, secrets) = split(json!({"app": {"contingency": customized}}));
         assert_eq!(secrets["app"]["contingency"]["hmacKey"], "synthetic-key");

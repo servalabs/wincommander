@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use wincmd_fileindex::ntfs::journal::{self, Position};
-use wincmd_fileindex::{EligibleVolume, FileIndexHost, HostAnswer, HostQuery};
+use wincmd_fileindex::{AllowAll, EligibleVolume, FileIndexHost, HostAnswer, HostQuery};
 
 /// How long a step may take to show up; a refresh runs when the table is two seconds old.
 const STEP_TIMEOUT: Duration = Duration::from_secs(12);
@@ -31,7 +31,7 @@ impl Run {
             now_unix: now,
             ..HostQuery::default()
         };
-        match self.host.search(&request) {
+        match self.host.search(&request, &mut AllowAll) {
             HostAnswer::Ready { hits, .. } => hits
                 .into_iter()
                 .map(|hit| (hit.path.to_lowercase(), hit.size))
@@ -117,11 +117,14 @@ fn main() {
     let started = Instant::now();
     run.step("index for the volume is built", |run| {
         !matches!(
-            run.host.search(&HostQuery {
-                text: "zq9".into(),
-                limit: 1,
-                ..HostQuery::default()
-            }),
+            run.host.search(
+                &HostQuery {
+                    text: "zq9".into(),
+                    limit: 1,
+                    ..HostQuery::default()
+                },
+                &mut AllowAll
+            ),
             HostAnswer::Building
         )
     });

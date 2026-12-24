@@ -300,6 +300,14 @@ pub(crate) mod machine_security;
 /// `%ProgramData%` from the shell known-folder registry. The environment
 /// variable is caller-controlled and must not steer an elevated process.
 pub fn program_data_dir() -> Result<PathBuf, String> {
+    // Test builds only (compiled out of every shipped binary): a child test process points machine state at a
+    // scratch folder, so a test never writes into the real ProgramData of the PC that runs it.
+    #[cfg(test)]
+    {
+        if let Some(root) = std::env::var_os("WINCMD_TEST_PROGRAM_DATA") {
+            return Ok(PathBuf::from(root));
+        }
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Shell::FOLDERID_ProgramData;
@@ -510,7 +518,7 @@ fn acquire_machine_state_lock_with_timeout(resource: &str, timeout_ms: u32) -> R
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        use windows_sys::Win32::System::Threading::{CreateMutexExW, WaitForSingleObject};
 
         const WAIT_OBJECT_0: u32 = 0;
         const WAIT_ABANDONED: u32 = 0x80;
@@ -518,7 +526,10 @@ fn acquire_machine_state_lock_with_timeout(resource: &str, timeout_ms: u32) -> R
         let name: Vec<u16> = format!("Global\\WinCommander_{resource}_lock\0")
             .encode_utf16()
             .collect();
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        // Ask only to wait and release: a mutex made with a restricted DACL
+        // refuses the full access CreateMutexW requests.
+        const ACCESS: u32 = 0x0010_0001; // SYNCHRONIZE | MUTEX_MODIFY_STATE
+        let handle = unsafe { CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, ACCESS) };
         if handle.is_null() {
             return Err("machine-state lock is unavailable".to_string());
         }

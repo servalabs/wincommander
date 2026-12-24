@@ -26,6 +26,8 @@ import VaultOperationNotice, { type VaultNoticeTone } from "./shared/VaultOperat
 import { vaultMountResultConfirmed } from "@/panels/fleet/vaultOperationConfirmation";
 import { runOperation } from "../context/OperationContext";
 import { displayEraseDetail } from "../lib/cryptoEraseReceipt";
+import { isFeatureShown } from "../lib/rolloutPolicy";
+import { useRolloutAccess } from "../lib/rolloutStore";
 import { DESTRUCT_STEPS, isStepEnabled } from "../types/lockdownSteps";
 import { sidebarHiddenActions, DEFAULT_BORROWED_EXTRAS } from "../lib/visibilityDefaults";
 import { requestDestructiveCapability } from "../hooks/destructiveAuthz";
@@ -177,8 +179,13 @@ function RightSidebar() {
     // while Lockdown is off. If the user opts in, reveal the regular control
     // for the rest of the tour even when a sidebar visibility preference had
     // hidden it; the preference resumes as soon as the tour closes.
-    const showLockdownControl = lockdownVisibleInRail && (!hiddenActions.has("lockdown") || lockdownChoiceTourActive);
-    const showLockdownImpression = lockdownChoiceTourActive && !lockdownVisibleInRail;
+    // Policy (HideLockdown / HideShred) outranks the person's own rail choices; an administrator
+    // session shows them again.
+    const rollout = useRolloutAccess();
+    const lockdownAllowedByPolicy = isFeatureShown(rollout, "lockdown");
+    const shredAllowedByPolicy = isFeatureShown(rollout, "shred");
+    const showLockdownControl = lockdownAllowedByPolicy && lockdownVisibleInRail && (!hiddenActions.has("lockdown") || lockdownChoiceTourActive);
+    const showLockdownImpression = lockdownAllowedByPolicy && lockdownChoiceTourActive && !lockdownVisibleInRail;
     // Do not wait for the delayed dependency/vault probes before making the
     // emergency control available. Both backend operations are idempotent and
     // report an empty/not-installed state safely, while the old probe-derived
@@ -1134,7 +1141,7 @@ function RightSidebar() {
                         Opens the shred dialog which accepts files AND folders,
                         single or multiple. Borrow-mode visibility follows the
                         Secret Settings table (hidden by default). */}
-                    {!hiddenActions.has("delete") && (
+                    {shredAllowedByPolicy && !hiddenActions.has("delete") && (
                     <div className="action-item" data-tip="Secure file/folder deletion">
                         <ActionBtn
                             className="action-btn"

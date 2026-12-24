@@ -3,6 +3,8 @@
 This document owns repository-wide responsiveness behavior, measurement scope,
 and public performance evidence. It does not define product capabilities or
 architecture; see [FEATURES.md](FEATURES.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+It describes the current source (3.7.0, not yet released), not the latest
+published release (v3.6.9).
 
 ## Responsiveness design
 
@@ -309,10 +311,10 @@ re-enter the window callback while its keyboard-state mutex is held. This
 dependency requirement does not establish installed RDP/session-transition
 acceptance or a timing benchmark.
 
-No reproducible public baseline, device-class budget, or benchmark result is
-currently published. Treat responsiveness statements as design descriptions,
-not measured performance claims. This document owns that gap; it is not
-qualified elsewhere.
+No reproducible public baseline or device-class budget is currently published.
+The figures above come from single development machines. Treat other
+responsiveness statements as design descriptions, not measured performance
+claims. This document owns that gap.
 
 The loading logo covers document/module loading, not time before WebView2
 creates the document. A recorded dashboard render milestone is not proof that

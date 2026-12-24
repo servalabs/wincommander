@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `svc.file_index.search`: the SYSTEM service's side of file name search.
 //!
-//! The service alone decides which volumes are indexed and which other users' profile
-//! folders a caller may not see. Nothing in the request can influence either: the caller's
-//! SID and elevation come from the authenticated pipe peer, never from the arguments.
+//! The service alone decides which volumes are indexed, which other users' profile
+//! folders a caller may not see, and which folders the caller cannot list (checked by
+//! Windows as the caller, see `access`). Nothing in the request can influence any of them:
+//! the caller's SID, elevation and token come from the authenticated pipe peer, never from
+//! the arguments.
 //! Search text, paths and file names are user data and are never logged.
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wincmd_fileindex::{FileIndexHost, HostAnswer, HostQuery};
+use wincmd_fileindex::{AllowAll, FileIndexHost, FolderGate, HostAnswer, HostQuery};
 use wincmd_shared::file_index::FileIndexSearchRequest;
 
 use crate::pipe::AuthenticatedPipePeer;
 
+#[path = "file_index_host_access.rs"]
+pub(crate) mod access;
 #[path = "file_index_host_map.rs"]
 mod map;
 #[path = "file_index_host_profiles.rs"]
@@ -69,12 +73,12 @@ impl Caller {
 
 /// The engine as the handler sees it; tests substitute one that records its calls.
 pub(crate) trait Engine {
-    fn search(&self, query: &HostQuery) -> HostAnswer;
+    fn search(&self, query: &HostQuery, gate: &mut dyn FolderGate) -> HostAnswer;
 }
 
 impl Engine for FileIndexHost {
-    fn search(&self, query: &HostQuery) -> HostAnswer {
-        FileIndexHost::search(self, query)
+    fn search(&self, query: &HostQuery, gate: &mut dyn FolderGate) -> HostAnswer {
+        FileIndexHost::search(self, query, gate)
     }
 }
 
@@ -97,6 +101,7 @@ pub(crate) fn run(
     caller: Option<Caller>,
     engine: &dyn Engine,
     read_profiles: &dyn Fn() -> Result<Vec<(String, String)>, ()>,
+    caller_gate: Option<&mut dyn FolderGate>,
     now_unix: u64,
 ) -> Result<serde_json::Value, HostError> {
     let caller = caller.ok_or(NO_IDENTITY)?;
@@ -112,21 +117,45 @@ pub(crate) fn run(
         profiles::excluded_profile_folders(&listed, &caller.sid, false)
     };
 
+    // An administrator needs no per-folder check. For anyone else a gate that could not be
+    // built stops the search: running without one would show every folder's names.
+    let mut open = AllowAll;
+    let gate: &mut dyn FolderGate = match (caller.is_admin, caller_gate) {
+        (true, _) => &mut open,
+        (false, Some(gate)) => gate,
+        (false, None) => return Err(UNAVAILABLE),
+    };
+
     let query = map::host_query(&request, excluded_folders, now_unix);
-    let response = map::wire_response(engine.search(&query));
+    let response = map::wire_response(engine.search(&query, gate));
     serde_json::to_value(response).map_err(|_| UNAVAILABLE)
 }
 
-/// The dispatch entry. The engine may wait on disk and on a refresh, so it runs off the
-/// async reactor.
+/// The dispatch entry. The engine may wait on disk and on a refresh, and the gate opens
+/// folders as the caller, so both run off the async reactor.
 pub(crate) async fn handle(
     args: serde_json::Value,
     peer: Option<&AuthenticatedPipePeer>,
     caller_privileged: bool,
 ) -> Result<serde_json::Value, HostError> {
     let caller = Caller::from_peer(peer, caller_privileged);
+    // The caller's token is copied here, where the peer is alive, because the search runs on
+    // another thread. Administrators get no gate and never need one.
+    let mut gate = match (&caller, peer) {
+        (Some(caller), Some(peer)) if !caller.is_admin => {
+            access::CallerFolderGate::from_peer_token(peer.token(), access::SEARCH_BUDGET)
+        }
+        _ => None,
+    };
     tokio::task::spawn_blocking(move || {
-        run(args, caller, shared_host(), &profiles::read_profile_list, now_unix())
+        run(
+            args,
+            caller,
+            shared_host(),
+            &profiles::read_profile_list,
+            gate.as_mut().map(|gate| gate as &mut dyn FolderGate),
+            now_unix(),
+        )
     })
     .await
     .map_err(|_| UNAVAILABLE)?

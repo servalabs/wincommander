@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   canApproveWithPointer,
+  isUsbHidApprovalGateOn,
   isValidVisualChallenge,
   pendingApprovals,
   type PendingUsbHidApproval,
@@ -26,6 +27,23 @@ const pending = (status: PendingUsbHidApproval["status"]): PendingUsbHidApproval
 });
 
 describe("USB HID approval boundary", () => {
+  test("shows the gate on only while the sidecar has it configured", () => {
+    const status = {
+      running: false,
+      configured: false,
+      approvalTtlSecs: 60,
+      pendingCount: 0,
+      containmentFailedCount: 0,
+      reactive: true as const,
+      firstKeystrokePrevention: false as const,
+      prebootPrevention: false as const,
+    };
+    expect(isUsbHidApprovalGateOn(true, status)).toBe(false);
+    expect(isUsbHidApprovalGateOn(true, { ...status, configured: true })).toBe(true);
+    expect(isUsbHidApprovalGateOn(false, { ...status, configured: true })).toBe(false);
+    expect(isUsbHidApprovalGateOn(true, null)).toBe(false);
+  });
+
   test("only offers unresolved devices for approval", () => {
     expect(pendingApprovals([
       pending("pending"),

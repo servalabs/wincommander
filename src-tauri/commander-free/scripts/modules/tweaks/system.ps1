@@ -53,27 +53,36 @@ function Enable-WindowsUpdate {
     $oobeSchedulerPath = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe'
     $doSettingsPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings'
 
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'FlightSettingsMaxPauseDays'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseUpdatesStartTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseFeatureUpdatesStartTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseFeatureUpdatesEndTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseQualityUpdatesStartTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseQualityUpdatesEndTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseUpdatesExpiryTime'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseState'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'PauseUpdateStatus'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'HideMCTLink'
-    Invoke-7Erase -Path $wuPath -Type RegistryProperty -Name 'RestartNotificationsAllowed2'
-    Invoke-7Erase -Path $reservePath -Type RegistryProperty -Name 'ShippedWithReserves'
-    Invoke-7Erase -Path $upgradePath -Type RegistryProperty -Name 'UpgradeAvailable'
-    Invoke-7Erase -Path $devHomePath -Type RegistryProperty -Name 'workCompleted'
-    Invoke-7Erase -Path $outlookPath -Type RegistryProperty -Name 'workCompleted'
-    Invoke-7Erase -Path $oobeSchedulerPath -Type RegistryProperty -Name 'BlockedOobeUpdaters'
-    Invoke-7Erase -Path $doSettingsPath -Type RegistryProperty -Name 'DownloadMode'
+    # Windows owns some of these values, so one that cannot be removed must not
+    # stop the services below from being restored; it is reported at the end.
+    $notRemoved = @()
+    foreach ($target in @(
+        @{ Path = $wuPath; Name = 'FlightSettingsMaxPauseDays' },
+        @{ Path = $wuPath; Name = 'PauseUpdatesStartTime' },
+        @{ Path = $wuPath; Name = 'PauseFeatureUpdatesStartTime' },
+        @{ Path = $wuPath; Name = 'PauseFeatureUpdatesEndTime' },
+        @{ Path = $wuPath; Name = 'PauseQualityUpdatesStartTime' },
+        @{ Path = $wuPath; Name = 'PauseQualityUpdatesEndTime' },
+        @{ Path = $wuPath; Name = 'PauseUpdatesExpiryTime' },
+        @{ Path = $wuPath; Name = 'PauseState' },
+        @{ Path = $wuPath; Name = 'PauseUpdateStatus' },
+        @{ Path = $wuPath; Name = 'HideMCTLink' },
+        @{ Path = $wuPath; Name = 'RestartNotificationsAllowed2' },
+        @{ Path = $reservePath; Name = 'ShippedWithReserves' },
+        @{ Path = $upgradePath; Name = 'UpgradeAvailable' },
+        @{ Path = $devHomePath; Name = 'workCompleted' },
+        @{ Path = $outlookPath; Name = 'workCompleted' },
+        @{ Path = $oobeSchedulerPath; Name = 'BlockedOobeUpdaters' },
+        @{ Path = $doSettingsPath; Name = 'DownloadMode' }
+    )) {
+        try { Invoke-7Erase -Path $target.Path -Type RegistryProperty -Name $target.Name }
+        catch { $notRemoved += "$($target.Name) ($($_.Exception.Message))" }
+    }
 
     Set-Service -Name 'wuauserv' -StartupType Manual -ErrorAction SilentlyContinue
     Start-Service -Name 'UsoSvc' -ErrorAction SilentlyContinue
     Start-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
+    if ($notRemoved.Count) { throw "Windows Update is running again, but these pause values could not be removed: $($notRemoved -join '; ')" }
     @{ status = 'enabled' }
 }
 
