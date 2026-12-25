@@ -1208,15 +1208,34 @@ impl VaultMountBroker {
                 caller_sid,
                 Some(caller_authentication_id),
             ) {
+                // A re-authentication mid-RDP-session can hand the same
+                // Windows account a new logon LUID without ending the old
+                // one, so the caller's own mount is recorded under a logon
+                // that no longer matches. A private per-user Vault has
+                // exactly one legitimate owner SID: recover the recorded
+                // owner's own stale-logon mount instead of refusing their
+                // own data, mirroring the recovery the dismount RPC already
+                // grants a recorded owner (see `dismount_permission`).
+                let recorded_owner_recovery = existing.presentation == VaultPresentation::PerUser
+                    && existing.caller_sid == caller_sid;
+                if !recorded_owner_recovery {
+                    request.zeroize_secrets();
+                    return Err(VaultMountReason::NotAuthorized);
+                }
+                let cleanup =
+                    self.dismount_entry_locked_for_authorized_member(store, &entry_id, true, false, true);
+                if cleanup.state != VaultMountState::Unmounted {
+                    request.zeroize_secrets();
+                    return Err(cleanup.reason.unwrap_or(VaultMountReason::DismountFailed));
+                }
+            } else {
                 request.zeroize_secrets();
-                return Err(VaultMountReason::NotAuthorized);
+                if existing.cleanup_required {
+                    return Err(VaultMountReason::DismountFailed);
+                }
+                self.attest_existing_mount(&existing, caller_token)?;
+                return Err(VaultMountReason::AlreadyMounted);
             }
-            request.zeroize_secrets();
-            if existing.cleanup_required {
-                return Err(VaultMountReason::DismountFailed);
-            }
-            self.attest_existing_mount(&existing, caller_token)?;
-            return Err(VaultMountReason::AlreadyMounted);
         }
         match self.has_container_conflict(store, &record.container_identity, &record.container_path) {
             Ok(false) => {}
@@ -4246,18 +4265,21 @@ mod tests {
         recovered: Vec<u8>,
         cleanup_fails: bool,
         cleanup_contexts: Vec<(u8, Option<String>, VaultPresentation, u32, String)>,
+        // Tracks whether the single fixed test slot (12) is currently
+        // observable, independent of the dismounted/recovered call logs
+        // above: those logs are permanent history, but a later mount()
+        // re-creates the native slot and must make it observable again.
+        slot_absent: bool,
     }
     struct MountBroker(Arc<Mutex<BrokerEvents>>);
     impl AuthenticatedVaultBroker for MountBroker {
         fn observed_slots(&self) -> Result<HashMap<u8, String>, String> {
             let events = self.0.lock().unwrap();
-            Ok(
-                if events.dismounted.contains(&12) || events.recovered.contains(&12) {
-                    HashMap::new()
-                } else {
-                    HashMap::from([(12, "test-mount:12".into())])
-                },
-            )
+            Ok(if events.slot_absent {
+                HashMap::new()
+            } else {
+                HashMap::from([(12, "test-mount:12".into())])
+            })
         }
         fn mount(
             &self,
@@ -4275,6 +4297,7 @@ mod tests {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned),
             );
+            events.slot_absent = false;
             Ok(InternalMountReply {
                 drive_letter: "P:".into(),
                 internal_drive: 12,
@@ -4284,6 +4307,7 @@ mod tests {
         fn dismount(&self, request: BrokerDismountRequest<'_>) -> Result<(), VaultMountReason> {
             let mut events = self.0.lock().unwrap();
             events.dismounted.push(request.internal_drive);
+            events.slot_absent = true;
             events.cleanup_contexts.push((
                 request.internal_drive,
                 request.presented_drive_letter.map(str::to_owned),
@@ -4306,6 +4330,7 @@ mod tests {
         ) -> Result<(), VaultMountReason> {
             let mut events = self.0.lock().unwrap();
             events.recovered.push(request.internal_drive);
+            events.slot_absent = true;
             events.cleanup_contexts.push((
                 request.internal_drive,
                 request.presented_drive_letter.map(str::to_owned),
@@ -5619,6 +5644,101 @@ mod tests {
         let events = events.lock().unwrap();
         assert_eq!(events.mounted, 1);
         assert!(events.dismounted.is_empty());
+    }
+
+    #[test]
+    fn cross_logon_remount_recovers_the_same_owners_stale_logon_mount() {
+        let store = mount_store(
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let events = Arc::new(Mutex::new(BrokerEvents::default()));
+        let broker = VaultMountBroker::with_broker_and_attestor(
+            Box::new(MountBroker(events.clone())),
+            caller_can_list_root,
+        );
+        let record = personal_record();
+        let mut first_request = personal_request();
+        let first = broker.mount_personal_authorized(
+            41,
+            &store,
+            &record,
+            &mut first_request,
+            std::ptr::null_mut(),
+            7,
+            &record.owner_sid,
+            (590439, 0),
+        );
+        assert_eq!(first, Ok(("P:".into(), 12, true, None)));
+
+        // A mid-session re-authentication minted a new logon LUID for the
+        // same account without ending the old one; the old mount is still
+        // recorded and still live.
+        let mut second_request = personal_request();
+        let second = broker.mount_personal_authorized(
+            42,
+            &store,
+            &record,
+            &mut second_request,
+            std::ptr::null_mut(),
+            7,
+            &record.owner_sid,
+            (591063, 0),
+        );
+        assert_eq!(second, Ok(("P:".into(), 12, true, None)));
+
+        let events = events.lock().unwrap();
+        assert_eq!(events.mounted, 2);
+        assert_eq!(events.recovered, vec![12]);
+        assert!(events.dismounted.is_empty());
+    }
+
+    #[test]
+    fn cross_logon_remount_does_not_recover_a_machine_scope_mount() {
+        let store = mount_store(
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let events = Arc::new(Mutex::new(BrokerEvents::default()));
+        let broker = VaultMountBroker::with_broker_and_attestor(
+            Box::new(MountBroker(events.clone())),
+            caller_can_list_root,
+        );
+        let mut record = personal_record();
+        record.scope = VaultPresentation::Machine;
+        let mut first_request = personal_request();
+        first_request.presentation = VaultPresentation::Machine;
+        let first = broker.mount_personal_authorized(
+            41,
+            &store,
+            &record,
+            &mut first_request,
+            std::ptr::null_mut(),
+            7,
+            &record.owner_sid,
+            (590439, 0),
+        );
+        assert_eq!(first, Ok(("P:".into(), 12, true, None)));
+
+        // A shared machine-presentation mount can be in concurrent use from
+        // another session; a mismatched logon must not auto-recover it.
+        let mut second_request = personal_request();
+        second_request.presentation = VaultPresentation::Machine;
+        let second = broker.mount_personal_authorized(
+            42,
+            &store,
+            &record,
+            &mut second_request,
+            std::ptr::null_mut(),
+            7,
+            &record.owner_sid,
+            (591063, 0),
+        );
+        assert_eq!(second, Err(VaultMountReason::NotAuthorized));
+
+        let events = events.lock().unwrap();
+        assert_eq!(events.mounted, 1);
+        assert!(events.recovered.is_empty());
     }
 
     #[test]
