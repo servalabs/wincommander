@@ -118,6 +118,85 @@ fn duplicate_policy_mount_reply_does_not_dismount_existing_slot() {
 }
 
 #[test]
+fn cross_logon_remount_recovers_the_same_owners_stale_logon_mount_via_mount_authorized() {
+    struct FixtureResolver;
+    impl PrincipalResolver for FixtureResolver {
+        fn resolve_sid(&self, _: &str) -> Result<String, crate::vault_access::VaultError> {
+            Ok("S-1-5-21-1-2-3-1001".into())
+        }
+    }
+    let files = Arc::new(Mutex::new(HashMap::new()));
+    let store = VaultAccessStore::open(
+        Box::new(MountFs { files, fail_next_active_write: Arc::new(AtomicBool::new(false)) }),
+        Box::new(FixtureResolver), Box::new(MountAcl), PathBuf::from("/policy"),
+    );
+    dismount_policy_fixture(&store, VaultPresentation::PerUser);
+    let events = Arc::new(Mutex::new(BrokerEvents::default()));
+    let broker = VaultMountBroker::with_broker(Box::new(MountBroker(events.clone())));
+
+    let mut password = "fixture".to_owned();
+    let mut hidden = None;
+    let first = broker.mount_authorized(1, &store, "managed", &mut password, &mut hidden,
+        VaultVolumeRole::Outer, std::ptr::null_mut(), 7, "S-1-5-21-owner", (590439, 0), VaultAccess::Write);
+    assert_eq!(first.state, VaultMountState::Mounted, "{first:?}");
+
+    // Same account, same Terminal Services session, but a different logon
+    // LUID -- the exact mid-session re-authentication pattern that produced
+    // the real-world bug: the caller's own mount is recorded under a logon
+    // that no longer matches.
+    let mut password2 = "fixture".to_owned();
+    let mut hidden2 = None;
+    let second = broker.mount_authorized(2, &store, "managed", &mut password2, &mut hidden2,
+        VaultVolumeRole::Outer, std::ptr::null_mut(), 7, "S-1-5-21-owner", (591063, 0), VaultAccess::Write);
+    assert_eq!(second.state, VaultMountState::Mounted, "{second:?}");
+    assert_eq!(second.reason, None);
+    let events = events.lock().unwrap();
+    assert_eq!(events.mounted, 2);
+    assert!(!events.recovered.is_empty());
+}
+
+#[test]
+fn cross_logon_remount_recovers_the_same_owners_stale_mount_in_a_different_session() {
+    struct FixtureResolver;
+    impl PrincipalResolver for FixtureResolver {
+        fn resolve_sid(&self, _: &str) -> Result<String, crate::vault_access::VaultError> {
+            Ok("S-1-5-21-1-2-3-1001".into())
+        }
+    }
+    let files = Arc::new(Mutex::new(HashMap::new()));
+    let store = VaultAccessStore::open(
+        Box::new(MountFs { files, fail_next_active_write: Arc::new(AtomicBool::new(false)) }),
+        Box::new(FixtureResolver), Box::new(MountAcl), PathBuf::from("/policy"),
+    );
+    dismount_policy_fixture(&store, VaultPresentation::PerUser);
+    let events = Arc::new(Mutex::new(BrokerEvents::default()));
+    let broker = VaultMountBroker::with_broker(Box::new(MountBroker(events.clone())));
+
+    let mut password = "fixture".to_owned();
+    let mut hidden = None;
+    let first = broker.mount_authorized(1, &store, "managed", &mut password, &mut hidden,
+        VaultVolumeRole::Outer, std::ptr::null_mut(), 7, "S-1-5-21-owner", (590439, 0), VaultAccess::Write);
+    assert_eq!(first.state, VaultMountState::Mounted, "{first:?}");
+
+    // Same account, but a genuinely different Terminal Services session (not
+    // just a new logon LUID in the same session) -- this is what a full
+    // sign-out and back in produces, and is exactly the scenario the
+    // original bug report's "sign out and back in" workaround relied on.
+    // dismount_authorized_locked's owner_recovery gate only requires the SID
+    // to match, so the mount path must recover here too, not just when the
+    // session happens to be reused.
+    let mut password2 = "fixture".to_owned();
+    let mut hidden2 = None;
+    let second = broker.mount_authorized(2, &store, "managed", &mut password2, &mut hidden2,
+        VaultVolumeRole::Outer, std::ptr::null_mut(), 9, "S-1-5-21-owner", (591063, 0), VaultAccess::Write);
+    assert_eq!(second.state, VaultMountState::Mounted, "{second:?}");
+    assert_eq!(second.reason, None);
+    let events = events.lock().unwrap();
+    assert_eq!(events.mounted, 2);
+    assert!(!events.recovered.is_empty());
+}
+
+#[test]
 fn managed_mount_rejects_same_named_personal_mount_before_engine_dispatch() {
     struct FixtureResolver;
     impl PrincipalResolver for FixtureResolver {
