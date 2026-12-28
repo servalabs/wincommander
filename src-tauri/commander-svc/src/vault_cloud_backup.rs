@@ -135,15 +135,23 @@ impl VaultMountBroker {
         if active.cleanup_required || !self.live_mount_matches(&active)? {
             return Err(VaultMountReason::MountStateUnknown);
         }
+        // See mount_authorized_locked: a mid-session re-authentication, or a
+        // full sign-out and back in, can hand the same account a new logon
+        // LUID that lands in a different Terminal Services session. This
+        // function already rebinds the recorded identity to the current
+        // caller below, so tolerating that stale-logon case on SID match
+        // alone here is safe and self-healing, not just permissive.
+        let recorded_owner_recovery =
+            active.presentation == VaultPresentation::PerUser && active.caller_sid == caller_sid;
         if active.personal {
             if active.authentication_id.is_none()
-                || !same_backup_mount_owner(
+                || !(same_backup_mount_owner(
                     &active,
                     caller_session,
                     caller_sid,
                     authenticated_logon_id(caller_token),
                     linked_authentication_id(caller_token),
-                )
+                ) || recorded_owner_recovery)
                 || active.access != VaultAccess::Write
             {
                 return Err(VaultMountReason::NotAuthorized);
@@ -167,12 +175,12 @@ impl VaultMountBroker {
             }
             if active.presentation == VaultPresentation::PerUser
                 && (active.authentication_id.is_none()
-                    || !same_mount_owner(
+                    || !(same_mount_owner(
                         &active,
                         caller_session,
                         caller_sid,
                         authenticated_logon_id(caller_token),
-                    ))
+                    ) || recorded_owner_recovery))
             {
                 return Err(VaultMountReason::NotAuthorized);
             }

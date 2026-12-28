@@ -1208,22 +1208,56 @@ impl VaultMountBroker {
                 caller_sid,
                 Some(caller_authentication_id),
             ) {
-                // A re-authentication mid-RDP-session can hand the same
-                // Windows account a new logon LUID without ending the old
-                // one, so the caller's own mount is recorded under a logon
-                // that no longer matches. A private per-user Vault has
-                // exactly one legitimate owner SID: recover the recorded
-                // owner's own stale-logon mount instead of refusing their
-                // own data, mirroring the recovery the dismount RPC already
-                // grants a recorded owner (see `dismount_permission`).
+                // A re-authentication mid-RDP-session, or a full sign-out and
+                // back in, can hand the same Windows account a new logon
+                // LUID that lands in a different Terminal Services session
+                // entirely, so the caller's own mount can be recorded under
+                // a logon/session that no longer matches on either axis. A
+                // private per-user Vault has exactly one legitimate owner:
+                // the Windows account SID. Mirroring dismount_authorized_
+                // locked's owner_recovery gate, SID match is what authorizes
+                // recovering the recorded owner's own stale-logon mount
+                // instead of refusing their own data; this branch only runs
+                // when same_mount_owner is already false, so no additional
+                // session_id/LUID equality is required here. A different SID
+                // is a genuinely different person and still falls through to
+                // NotAuthorized below.
                 let recorded_owner_recovery = existing.presentation == VaultPresentation::PerUser
                     && existing.caller_sid == caller_sid;
                 if !recorded_owner_recovery {
                     request.zeroize_secrets();
                     return Err(VaultMountReason::NotAuthorized);
                 }
-                let cleanup =
-                    self.dismount_entry_locked_for_authorized_member(store, &entry_id, true, false, true);
+                let owner_logon_ended = self.owner_logon_ended(&existing);
+                let recovery_request = AuthorizedDismount {
+                    operation_id,
+                    entry_id: &entry_id,
+                    caller_token,
+                    caller_authentication_id: Some(caller_authentication_id),
+                    caller_session: session_id,
+                    caller_sid,
+                    caller_elevated: false,
+                };
+                if let Err(reason) = self.pause_expired_owner_binding(
+                    &recovery_request,
+                    &existing,
+                    owner_logon_ended,
+                    |mount| {
+                        syncthing_lifecycle_call(
+                            "vault.syncthing.pause",
+                            operation_id,
+                            &entry_id,
+                            mount,
+                            Some(caller_token),
+                        )
+                    },
+                ) {
+                    request.zeroize_secrets();
+                    return Err(reason);
+                }
+                let cleanup = self.dismount_entry_locked_for_authorized_member(
+                    store, &entry_id, true, owner_logon_ended, true,
+                );
                 if cleanup.state != VaultMountState::Unmounted {
                     request.zeroize_secrets();
                     return Err(cleanup.reason.unwrap_or(VaultMountReason::DismountFailed));
@@ -1575,28 +1609,88 @@ impl VaultMountBroker {
                 &caller_sid,
                 Some(caller_authentication_id),
             ) {
-                zeroize_mount_secrets(password, hidden_protection_password);
-                return denied(entry_id, VaultMountReason::NotAuthorized);
-            }
-            zeroize_mount_secrets(password, hidden_protection_password);
-            if existing.cleanup_required {
-                return failed(
+                // A mid-session re-authentication (or a full sign-out and
+                // back in) can hand the same Windows account a new logon
+                // LUID, and the new logon may land in a different Terminal
+                // Services session entirely — so the caller's own mount can
+                // be recorded under a logon/session that no longer matches
+                // on either axis. A private per-user Vault has exactly one
+                // legitimate owner: the Windows account SID. Mirroring
+                // dismount_authorized_locked's owner_recovery gate, SID
+                // match is what authorizes recovering the recorded owner's
+                // own stale-logon mount instead of refusing their own data;
+                // this branch only runs when same_mount_owner is already
+                // false (session, SID or LUID differs), so no additional
+                // session_id/LUID equality is required here. A different SID
+                // is a genuinely different person and still falls through to
+                // NotAuthorized below. Machine-presentation vaults are
+                // authorized through machine_presentation_attestation
+                // instead, so this recovery is restricted to PerUser.
+                let recorded_owner_recovery = existing.presentation == VaultPresentation::PerUser
+                    && existing.caller_sid == caller_sid;
+                if !recorded_owner_recovery {
+                    zeroize_mount_secrets(password, hidden_protection_password);
+                    return denied(entry_id, VaultMountReason::NotAuthorized);
+                }
+                let owner_logon_ended = self.owner_logon_ended(&existing);
+                let recovery_request = AuthorizedDismount {
+                    operation_id,
                     entry_id,
-                    Some(presentation),
-                    VaultMountReason::DismountFailed,
+                    caller_token,
+                    caller_authentication_id: Some(caller_authentication_id),
+                    caller_session: session_id,
+                    caller_sid: &caller_sid,
+                    caller_elevated: false,
+                };
+                if let Err(reason) = self.pause_expired_owner_binding(
+                    &recovery_request,
+                    &existing,
+                    owner_logon_ended,
+                    |mount| {
+                        syncthing_lifecycle_call(
+                            "vault.syncthing.pause",
+                            operation_id,
+                            entry_id,
+                            mount,
+                            Some(caller_token),
+                        )
+                    },
+                ) {
+                    zeroize_mount_secrets(password, hidden_protection_password);
+                    return failed(entry_id, Some(presentation), reason);
+                }
+                let cleanup = self.dismount_entry_locked_for_authorized_member(
+                    store, entry_id, true, owner_logon_ended, true,
                 );
+                if cleanup.state != VaultMountState::Unmounted {
+                    zeroize_mount_secrets(password, hidden_protection_password);
+                    return failed(
+                        entry_id,
+                        Some(presentation),
+                        cleanup.reason.unwrap_or(VaultMountReason::DismountFailed),
+                    );
+                }
+            } else {
+                zeroize_mount_secrets(password, hidden_protection_password);
+                if existing.cleanup_required {
+                    return failed(
+                        entry_id,
+                        Some(presentation),
+                        VaultMountReason::DismountFailed,
+                    );
+                }
+                if let Err(reason) = self.attest_existing_mount(&existing, caller_token) {
+                    return failed(entry_id, Some(presentation), reason);
+                }
+                return VaultMountResult {
+                    entry_id: entry_id.to_owned(),
+                    state: VaultMountState::Failed,
+                    presentation: Some(existing.presentation),
+                    drive_letter: Some(existing.drive_letter),
+                    reason: Some(VaultMountReason::AlreadyMounted),
+                    sync_warning: None,
+                };
             }
-            if let Err(reason) = self.attest_existing_mount(&existing, caller_token) {
-                return failed(entry_id, Some(presentation), reason);
-            }
-            return VaultMountResult {
-                entry_id: entry_id.to_owned(),
-                state: VaultMountState::Failed,
-                presentation: Some(existing.presentation),
-                drive_letter: Some(existing.drive_letter),
-                reason: Some(VaultMountReason::AlreadyMounted),
-                sync_warning: None,
-            };
         }
         let Some(container_path) = plan.container.to_str() else {
             zeroize_mount_secrets(password, hidden_protection_password);
@@ -2490,14 +2584,23 @@ impl VaultMountBroker {
         };
         let eligible_policy_owner =
             !active.personal && store.is_exclusive_per_user_policy_owner(&entry_id, caller_sid);
+        let same_owner_now = same_mount_owner(
+            &active,
+            caller_session,
+            caller_sid,
+            authenticated_logon_id(caller_token),
+        );
+        // See mount_authorized_locked: a mid-session re-authentication, or a
+        // full sign-out and back in, can hand the same account a new logon
+        // LUID that lands in a different Terminal Services session, so this
+        // read-only eligibility check must not reject the recorded owner's
+        // own stale-logon mount just because the session or LUID changed.
+        let recorded_owner_recovery = !same_owner_now
+            && active.presentation == VaultPresentation::PerUser
+            && active.caller_sid == caller_sid;
         if !(active.personal || eligible_policy_owner)
             || active.presentation != VaultPresentation::PerUser
-            || !same_mount_owner(
-                &active,
-                caller_session,
-                caller_sid,
-                authenticated_logon_id(caller_token),
-            )
+            || !(same_owner_now || recorded_owner_recovery)
             || !self.live_mount_matches(&active)?
         {
             return Err(VaultMountReason::NotAuthorized);
