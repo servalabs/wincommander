@@ -76,7 +76,7 @@ wincmd-pq-experiment = { path = "../wincmd-pq-experiment", features = ["experime
 windows-service = "0.8"
 # Low-level Windows APIs: security, pipes, tokens.
 # Match the MAJOR version already in Cargo.lock (0.61.x) so no duplicate.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   # NtOpenFile: the caller's folder-listing check for file-name search.
   "Wdk_Foundation",
   "Wdk_Storage_FileSystem",
